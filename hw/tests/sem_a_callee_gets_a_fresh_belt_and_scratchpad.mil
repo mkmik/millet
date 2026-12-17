@@ -1,0 +1,20 @@
+; from millet-sim/tests/semantics.rs::a_callee_gets_a_fresh_belt_and_scratchpad
+.func main(0) -> 0
+    a0  con 111
+
+    m   spill s0, b0
+
+    f   call probe
+
+    f   sys 0
+
+.func probe(0) -> 1
+    m   fill s0
+
+    a0  nop
+
+    a0  nop
+
+    a0  isnone b0
+
+    f   retn b0

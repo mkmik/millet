@@ -12,3 +12,30 @@ jobs:
       - run: cargo build --workspace --all-targets
       - run: cargo test --workspace
       - run: cargo fmt --all -- --check
+
+  # The RTL core against msim on every program: stdout, status, belt trace.
+  hw:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y verilator
+      - run: make -C hw test
+
+  # The yosys netlist of five programs, simulated, against msim
+  # (hw/Makefile, gls-quick). Ubuntu's yosys is far older than the one this
+  # was built with, so yosys and Verilator come from a fixed OSS CAD Suite
+  # release (change the date to upgrade). It is a plain download: YosysHQ's
+  # setup action looks the release up through the GitHub API first, and
+  # that hit the runner's rate limit.
+  gls:
+    runs-on: ubuntu-latest
+    env:
+      OSS_CAD: "2026-12-17"
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -sSfL "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/$OSS_CAD/oss-cad-suite-linux-x64-${OSS_CAD//-/}.tgz" \
+            | tar -xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/oss-cad-suite/bin" >> "$GITHUB_PATH"
+      - run: yosys -V && verilator --version
+      - run: make -C hw gls-quick

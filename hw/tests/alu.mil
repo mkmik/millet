@@ -1,0 +1,329 @@
+; alu.mil — every ALU op on edge values. Every result is also written to
+; stdout as a 16-byte record (see put), so a test that sees only the output,
+; like the netlist simulation, still checks each one.
+
+.def CUR 0x5000                 ; the address of the next free record
+.def BUF 0x5008                 ; the records
+
+.data 0x5000
+.u64 BUF
+
+.func main(0) -> 0
+    f   call shifts
+
+    f   call arith
+
+    f   call compares
+
+    f   call muldiv
+
+    f   call tags
+
+    f   call branches
+
+    f   call dump
+
+    a0  con 0 -> z
+
+    f   sys 0
+
+.func shifts(0) -> 0
+    a0  con -1 -> m1
+    a1  con 63 -> s63
+
+    a0  con 1 -> one
+    a1  con 64 -> s64
+
+    a0  shl %one, %s63 -> min           ; INT_MIN
+    a1  shr %m1, %one -> max            ; INT_MAX
+
+    a0  sar %min, %s63 -> sarmin        ; -1
+    a1  shr %min, %s63 -> shrmin        ; 1
+
+    a0  shl %max, %s64 -> shl64         ; amount is mod 64
+    a1  sar %max, %s64 -> sar64
+
+    a0  con -5 -> m5
+    a1  con 65 -> s65
+
+    a0  sar %m5, %one -> sar5           ; -3
+    a1  shr %m5, %s65 -> shr65          ; logical, by 1
+
+    f   call put, %min
+
+    f   call put, %max
+
+    f   call put, %sarmin
+
+    f   call put, %shrmin
+
+    f   call put, %shl64
+
+    f   call put, %sar64
+
+    f   call put, %sar5
+
+    f   call put, %shr65
+
+    f   retn
+
+.func arith(0) -> 0
+    a0  con -1 -> m1
+    a1  con 1 -> one
+
+    a0  con 63 -> s63
+    a1  con 0x7fffff -> big
+
+    a0  shl %one, %s63 -> min
+    a1  shl %big, %s63 -> hi
+
+    a0  sub %min, %one -> wrap          ; INT_MAX
+    a1  add %min, %m1 -> wrap2
+
+    a0  and %big, %m1 -> and1
+    a1  or  %hi, %big -> or1
+
+    a0  xor %or1, %m1 -> xor1
+    a1  sub %one, %big -> neg
+
+    f   call put, %min
+
+    f   call put, %hi
+
+    f   call put, %wrap
+
+    f   call put, %wrap2
+
+    f   call put, %and1
+
+    f   call put, %or1
+
+    f   call put, %xor1
+
+    f   call put, %neg
+
+    f   retn
+
+.func compares(0) -> 0
+    a0  con -1 -> m1
+    a1  con 1 -> one
+
+    a0  eq  %m1, %m1 -> eq1
+    a1  ne  %m1, %one -> ne1
+
+    a0  lt  %m1, %one -> lt1            ; signed: 1
+    a1  ltu %m1, %one -> ltu0           ; unsigned: 0
+
+    a0  le  %one, %one -> le1
+    a1  leu %one, %m1 -> leu1
+
+    a0  le  %one, %m1 -> le0
+    a1  eq  %one, %m1 -> eq0
+
+    f   call put, %eq1
+
+    f   call put, %ne1
+
+    f   call put, %lt1
+
+    f   call put, %ltu0
+
+    f   call put, %le1
+
+    f   call put, %leu1
+
+    f   call put, %le0
+
+    f   call put, %eq0
+
+    f   retn
+
+.func muldiv(0) -> 0
+    a0  con -7 -> m7
+    a1  con 2 -> two
+
+    a0  mul %m7, %two -> p1             ; -14
+    a1  div %m7, %two -> q1             ; -3 (truncates)
+
+    a0  rem %m7, %two -> r1             ; -1 (sign of the dividend)
+    a1  divu %m7, %two -> q2
+
+    a0  remu %m7, %two -> r2
+    a1  con 0 -> zero
+
+    a0  div %m7, %zero -> dz            ; NaR
+    a1  remu %m7, %zero -> dz2          ; NaR
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  mul %p1, %p1 -> sq              ; 196
+    a1  rem %q1, %m7 -> r3
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    f   call put, %p1
+
+    f   call put, %q1
+
+    f   call put, %r1
+
+    f   call put, %q2
+
+    f   call put, %r2
+
+    f   call put, %dz
+
+    f   call put, %dz2
+
+    f   call put, %sq
+
+    f   call put, %r3
+
+    f   retn
+
+.func tags(0) -> 0
+    a0  con 0x123456
+    a1  con -1 -> m1
+
+    a0  con 63 -> s63
+    a1  con 1 -> one
+
+    a0  shl %one, %s63 -> min
+    a1  none -> nn
+
+    a0  div %min, %m1 -> ovf            ; signed overflow: NaR
+    a1  add %nn, %one -> nn2            ; None propagates
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  isnar %ovf -> isn
+    a1  isnone %nn2 -> isno
+
+    a0  add %ovf, %nn2 -> nwin          ; None beats NaR
+    a1  add %ovf, %one -> narp          ; NaR propagates, payload intact
+
+    a0  pick %nn, %one, %one -> pnone   ; a poisoned condition propagates
+    a1  pick %isn, %narp, %one -> pnar  ; selected NaR survives
+
+    a0  pick %isno, %one, %narp -> pok  ; unselected NaR dies
+
+    f   call put, %ovf
+
+    f   call put, %nn2
+
+    f   call put, %isn
+
+    f   call put, %isno
+
+    f   call put, %nwin
+
+    f   call put, %narp
+
+    f   call put, %pnone
+
+    f   call put, %pnar
+
+    f   call put, %pok
+
+    f   retn
+
+.func branches(0) -> 0
+    a0  con 7 -> seven
+    a1  con 0 -> zero
+
+    f   brf %seven, br_bad              ; 7 is true: falls through
+
+    f   brf %zero, br_ok                ; 0 is false: taken
+
+.ebb br_bad(0)                          ; either brf went the wrong way
+    a0  con 0xbad -> bad
+
+    f   call put, %bad
+
+    f   retn
+
+.ebb br_ok(0)
+    a0  con 0x600d -> good
+
+    f   call put, %good
+
+    f   retn
+
+; dump(): writes the records put has collected to stdout.
+.func dump(0) -> 0
+    a0  con CUR -> cur
+
+    m   load %cur, 0, 8, zero, 3 -> end
+    a0  con BUF -> buf
+
+    a0  nop
+
+    a0  nop
+
+    a0  sub %end, %buf -> len
+
+    a0  con BUF -> ptr
+    a1  con 1 -> fd
+
+    f   sys 1                           ; write(fd, ptr, len)
+
+    f   retn
+
+; put(v): appends a record of two 8-byte words: v's bits, then a tag
+; (0 plain, 1 NaR, 2 None). A NaR or None v is recorded as bits 0, because
+; storing it would fault or be skipped; the NaR's payload is not recorded.
+.func put(v) -> 0
+    a0  con CUR -> cur
+    a1  isnar %v -> nar
+
+    m   load %cur, 0, 8, zero, 3 -> at
+    a0  isnone %v -> non
+    a1  con 0 -> zero
+
+    a0  add %non, %non -> non2
+    a1  con 16 -> size
+
+    a0  or %nar, %non2 -> tag
+
+    m   store %at, 8, 8, %tag
+    a0  pick %tag, %zero, %v -> bits    ; a poisoned v is not selected, so it dies
+    a1  add %at, %size -> next
+
+    m   store %at, 0, 8, %bits
+
+    m   store %cur, 0, 8, %next
+    f   retn

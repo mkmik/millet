@@ -1,0 +1,128 @@
+; mem.mil — every load width and extension, unaligned and negative offsets, a
+; load straddling into an unbacked page (NaR), and stores that back a page.
+; Every result is also written to stdout as a 16-byte record (see put), so a
+; test that sees only the output, like the netlist simulation, checks each one.
+
+.def CUR 0x5000                 ; the address of the next free record
+.def BUF 0x5008                 ; the records
+
+.data 0x5000
+.u64 BUF
+
+.data 0x1000
+.u8 0x87, 0x86, 0x85, 0x84, 0x83, 0x82, 0x81, 0x80
+.u8 0xf7, 0xf6, 0xf5, 0xf4, 0xf3, 0xf2, 0xf1, 0xf0
+
+.data 0x1ffc
+.u8 1, 2, 3, 4                  ; the last bytes of a backed page
+
+.func main(0) -> 0
+    a0  con 0x1000 -> p
+    a1  con 0x1ffe -> edge
+
+    m   load %p, 0, 1, sign, 3 -> l1s
+
+    m   load %p, 0, 1, zero, 3 -> l1z
+
+    m   load %p, 1, 2, sign, 3 -> l2s
+
+    m   load %p, 3, 4, sign, 4 -> l4s
+
+    m   load %p, 5, 8, zero, 5 -> l8u   ; straddles the two words
+
+    m   load %p, 9, 4, zero, 3 -> l4z
+
+    m   load %edge, 0, 4, zero, 3 -> nar ; runs off the backed page
+
+    m   load %edge, 0, 2, sign, 3 -> l2e ; stays on it
+
+    a0  con 0x3008 -> q
+
+    m   store %q, -8, 2, %p             ; backs page 3
+
+    m   load %q, -8, 8, zero, 3 -> st2
+
+    m   store %p, 2, 1, %q
+
+    m   load %p, 0, 8, zero, 3 -> st1
+
+    m   store %q, -5, 8, %p             ; unaligned 8-byte store
+
+    m   load %q, -8, 8, zero, 3 -> st3
+
+    a0  nop
+
+    a0  nop
+
+    f   call put, %l1s
+
+    f   call put, %l1z
+
+    f   call put, %l2s
+
+    f   call put, %l4s
+
+    f   call put, %l8u
+
+    f   call put, %l4z
+
+    f   call put, %nar
+
+    f   call put, %l2e
+
+    f   call put, %st2
+
+    f   call put, %st1
+
+    f   call put, %st3
+
+    f   call dump
+
+    a0  con 0 -> z
+
+    f   sys 0
+
+; dump(): writes the records put has collected to stdout.
+.func dump(0) -> 0
+    a0  con CUR -> cur
+
+    m   load %cur, 0, 8, zero, 3 -> end
+    a0  con BUF -> buf
+
+    a0  nop
+
+    a0  nop
+
+    a0  sub %end, %buf -> len
+
+    a0  con BUF -> ptr
+    a1  con 1 -> fd
+
+    f   sys 1                           ; write(fd, ptr, len)
+
+    f   retn
+
+; put(v): appends a record of two 8-byte words: v's bits, then a tag
+; (0 plain, 1 NaR, 2 None). A NaR or None v is recorded as bits 0, because
+; storing it would fault or be skipped; the NaR's payload is not recorded.
+.func put(v) -> 0
+    a0  con CUR -> cur
+    a1  isnar %v -> nar
+
+    m   load %cur, 0, 8, zero, 3 -> at
+    a0  isnone %v -> non
+    a1  con 0 -> zero
+
+    a0  add %non, %non -> non2
+    a1  con 16 -> size
+
+    a0  or %nar, %non2 -> tag
+
+    m   store %at, 8, 8, %tag
+    a0  pick %tag, %zero, %v -> bits    ; a poisoned v is not selected, so it dies
+    a1  add %at, %size -> next
+
+    m   store %at, 0, 8, %bits
+
+    m   store %cur, 0, 8, %next
+    f   retn

@@ -1,0 +1,28 @@
+; from millet-sim/tests/semantics.rs::call_latency_is_frame_local
+.data 0x1000
+.u64 0x1234
+
+.func main(0) -> 0
+    a0  con 0x1000
+
+    m   load b0, 0, 8, zero, 3
+    f   call slow
+
+    a0  or b0, b0
+
+    a0  nop
+
+    f   conform b1
+
+    f   sys 0
+
+.func slow(0) -> 0
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    f   retn

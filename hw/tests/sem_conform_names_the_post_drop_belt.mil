@@ -1,0 +1,7 @@
+; from millet-sim/tests/semantics.rs::conform_names_the_post_drop_belt
+.func main(0) -> 0
+    a0  con 7
+    a1  con 9
+    f   conform b1
+
+    f   sys 0

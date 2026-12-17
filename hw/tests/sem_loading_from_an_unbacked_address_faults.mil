@@ -1,0 +1,11 @@
+; from millet-sim/tests/semantics.rs::loading_from_an_unbacked_address_faults
+.func main(0) -> 0
+    a0  con 0x7f0000
+
+    m   load b0, 0, 8, zero, 3
+
+    a0  nop
+
+    a0  nop
+
+    f   sys 0

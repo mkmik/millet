@@ -1,0 +1,65 @@
+; frames.mil — three arguments and three results, a caller's scratchpad and
+; in-flight mul surviving a call whose callee uses the same slot, and a
+; recursion 40 frames deep.
+
+.func main(0) -> 0
+    a0  con 111 -> a
+    a1  con 7 -> b
+
+    m   spill s5, %a
+    a0  mul %a, %b -> ab                    ; lands after the call returns
+
+    f   call three, %a, %b, %a -> r1, r2, r3
+
+    m   fill s5 -> back                     ; the caller's 111, not the callee's
+    a0  con 40 -> n
+
+    f   call rec, %n -> sum                 ; 820
+
+    a0  add %r1, %r3 -> t1
+
+    a0  add %t1, %back -> t2
+    a1  add %ab, %sum -> t3
+
+    a0  add %t2, %t3 -> total
+
+    f   sys 0
+
+.func three(x, y, z) -> 3
+    m   spill s5, %y
+    a0  add %x, %y -> s1
+    a1  add %y, %z -> s2
+
+    m   fill s5 -> f5
+    a0  add %z, %x -> s3
+
+    a0  nop
+
+    a0  nop
+
+    a0  add %s1, %f5 -> s1b
+
+    f   retn %s1b, %s2, %s3
+
+.func rec(n) -> 1
+    a0  con 0 -> zero
+
+    a0  eq %n, %zero -> c
+
+    f   conform %c, %n
+
+    f   brt b0, rec_base
+
+.ebb rec_go(c, n)
+    a0  con 1 -> one
+
+    a0  sub %n, %one -> n1
+
+    f   call rec, %n1 -> r
+
+    a0  add %r, %n -> s
+
+    f   retn %s
+
+.ebb rec_base(c, n)
+    f   retn %n
