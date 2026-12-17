@@ -20,3 +20,15 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y verilator
       - run: make -C hw test
+
+  # The yosys netlist of five programs, simulated, against msim
+  # (hw/Makefile, gls-quick). Ubuntu's yosys is far older than the one this
+  # was built with, so yosys and Verilator come from YosysHQ's OSS CAD Suite.
+  gls:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: YosysHQ/setup-oss-cad-suite@c7845bc0d335c8076aa22047e85972caa8a916df # v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: make -C hw gls-quick

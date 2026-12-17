@@ -110,8 +110,9 @@ From `hw/`:
 ```
 make test                             # 1. core RTL vs msim, all 35 programs
 make top  PROG=../examples/fib.mil    # 2. the whole board design, UART included, in RTL
-make gls  PROG=../examples/fib.mil    # 3. the synthesized netlist vs msim
-make gls-all                          #    the same for every program
+make gls  PROG=tests/alu.mil          # 3. the synthesized netlist vs msim
+make gls-quick                        #    the same for the five programs CI runs
+make gls-all                          #    every program but io.mil and fib.mil
 make bit  PROG=../examples/fib.mil    # 4. place, route, bitstream (CLKDIV=1: 50 MHz)
 make load PROG=../examples/fib.mil    #    program the board over USB
 ```

@@ -4,7 +4,8 @@
 #   make top    PROG=x.mil  board-level RTL (UART and all) vs msim
 #   make synth  PROG=x.mil  yosys: netlist + utilisation
 #   make gls    PROG=x.mil  the synthesized netlist, simulated, vs msim
-#   make gls-all            the same for every program (slow: one synthesis each)
+#   make gls-all            the same for every program but io and fib (one synthesis each)
+#   make gls-quick          the same for the five programs CI runs
 #   make bit    PROG=x.mil  nextpnr-xilinx + prjxray: bitstream (docker)
 #   make load   PROG=x.mil  program the board's FPGA over USB (volatile)
 #
@@ -27,7 +28,7 @@ IMAGE  := regymm/openxc7
 DOCKER := docker run --rm --platform linux/amd64 -v $(ROOT):$(ROOT) -w $(CURDIR) $(IMAGE)
 DB     := /nextpnr-xilinx/xilinx/external/prjxray-db/artix7
 
-.PHONY: all test top synth gls gls-all bit load chipdb tools clean
+.PHONY: all test top synth gls gls-all gls-quick bit load chipdb tools clean
 all: test top gls bit
 
 tools:
@@ -75,10 +76,19 @@ $(P)/obj_gls/Vtb_top: $(P)/au_top.json sim/tb_top.sv sim/bram_models.v $(B)/cell
 gls: tools $(P)/obj_gls/Vtb_top
 	sim/run_top.sh $(P)/obj_gls/Vtb_top $(PROG)
 
-# Everything but io.mil, which needs stdin and fd 2 kept apart from fd 1.
-GLS_PROGS ?= $(filter-out %/io.mil,$(wildcard $(ROOT)/examples/*.mil $(CURDIR)/tests/*.mil))
+# Every program but io.mil, which needs stdin and fd 2 kept apart from fd 1,
+# and fib.mil, which takes 91 s at this level and uses nothing the others don't.
+GLS_PROGS ?= $(filter-out %/io.mil %/fib.mil,$(wildcard $(ROOT)/examples/*.mil $(CURDIR)/tests/*.mil))
+# What CI runs: ALU and mul/div, loads and stores, calls and the scratchpad,
+# indirect branches and calls, and a fault.
+GLS_QUICK := tests/alu.mil tests/mem.mil tests/frames.mil $(ROOT)/examples/dispatch.mil \
+             tests/sem_division_by_zero_faults.mil
 gls-all:
-	@for p in $(GLS_PROGS); do $(MAKE) -s gls PROG=$$p 2>&1 | grep -E '^(ok|FAIL)'; done
+	@mkdir -p $(B); fail=0; for p in $(GLS_PROGS); do \
+	  if $(MAKE) -s gls PROG=$$p > $(B)/gls.log 2>&1; then grep '^ok' $(B)/gls.log; \
+	  else fail=1; echo "FAIL $$p"; tail -20 $(B)/gls.log; fi; done; exit $$fail
+gls-quick:
+	@$(MAKE) -s gls-all GLS_PROGS="$(GLS_QUICK)"
 
 # ---- place, route, bitstream (openXC7 in docker) --------------------------------
 

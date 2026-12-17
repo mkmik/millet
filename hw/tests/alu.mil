@@ -19,6 +19,8 @@
 
     f   call tags
 
+    f   call branches
+
     f   call dump
 
     a0  con 0 -> z
@@ -256,6 +258,28 @@
     f   call put, %pnar
 
     f   call put, %pok
+
+    f   retn
+
+.func branches(0) -> 0
+    a0  con 7 -> seven
+    a1  con 0 -> zero
+
+    f   brf %seven, br_bad              ; 7 is true: falls through
+
+    f   brf %zero, br_ok                ; 0 is false: taken
+
+.ebb br_bad(0)                          ; either brf went the wrong way
+    a0  con 0xbad -> bad
+
+    f   call put, %bad
+
+    f   retn
+
+.ebb br_ok(0)
+    a0  con 0x600d -> good
+
+    f   call put, %good
 
     f   retn
 
