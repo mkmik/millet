@@ -23,12 +23,19 @@ jobs:
 
   # The yosys netlist of five programs, simulated, against msim
   # (hw/Makefile, gls-quick). Ubuntu's yosys is far older than the one this
-  # was built with, so yosys and Verilator come from YosysHQ's OSS CAD Suite.
+  # was built with, so yosys and Verilator come from a fixed OSS CAD Suite
+  # release (change the date to upgrade). It is a plain download: YosysHQ's
+  # setup action looks the release up through the GitHub API first, and
+  # that hit the runner's rate limit.
   gls:
     runs-on: ubuntu-latest
+    env:
+      OSS_CAD: "2026-12-17"
     steps:
       - uses: actions/checkout@v4
-      - uses: YosysHQ/setup-oss-cad-suite@c7845bc0d335c8076aa22047e85972caa8a916df # v4
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          curl -sSfL "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/$OSS_CAD/oss-cad-suite-linux-x64-${OSS_CAD//-/}.tgz" \
+            | tar -xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/oss-cad-suite/bin" >> "$GITHUB_PATH"
+      - run: yosys -V && verilator --version
       - run: make -C hw gls-quick

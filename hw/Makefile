@@ -66,6 +66,7 @@ synth: $(P)/au_top.json
 # Gate level: the yosys netlist against yosys' Xilinx cell models, except the
 # block RAMs, which yosys only declares; sim/bram_models.v stands in for them.
 $(B)/cells_sim.v:
+	mkdir -p $(B)
 	awk '/^module RAMB(18|36)E1/{skip=1} !skip{print} /^endmodule/{skip=0}' \
 	  $$(yosys-config --datdir)/xilinx/cells_sim.v > $@
 
@@ -83,10 +84,10 @@ GLS_PROGS ?= $(filter-out %/io.mil %/fib.mil,$(wildcard $(ROOT)/examples/*.mil $
 # indirect branches and calls, and a fault.
 GLS_QUICK := tests/alu.mil tests/mem.mil tests/frames.mil $(ROOT)/examples/dispatch.mil \
              tests/sem_division_by_zero_faults.mil
-gls-all:
-	@mkdir -p $(B); fail=0; for p in $(GLS_PROGS); do \
-	  if $(MAKE) -s gls PROG=$$p > $(B)/gls.log 2>&1; then grep '^ok' $(B)/gls.log; \
-	  else fail=1; echo "FAIL $$p"; tail -20 $(B)/gls.log; fi; done; exit $$fail
+JOBS ?= 4                                  # programs synthesized and simulated at once
+gls-all: tools $(B)/cells_sim.v
+	@printf '%s\n' $(GLS_PROGS) | xargs -P $(JOBS) -I{} sh -c 'l=$(B)/$$(basename {} .mil).gls.log; \
+	  if $(MAKE) -s gls PROG={} > $$l 2>&1; then grep "^ok" $$l; else echo "FAIL {}"; tail -20 $$l; exit 1; fi'
 gls-quick:
 	@$(MAKE) -s gls-all GLS_PROGS="$(GLS_QUICK)"
 
