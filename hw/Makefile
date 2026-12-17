@@ -36,9 +36,11 @@ tools:
 # ---- simulation ---------------------------------------------------------------
 
 $(B)/obj_core/Vtb_core: $(CORE) sim/tb_core.sv
+	mkdir -p $(B)
 	verilator $(VFLAGS) --top-module tb_core $^ --Mdir $(B)/obj_core -o Vtb_core
 
 $(B)/obj_top/Vtb_top: $(TOP) sim/tb_top.sv
+	mkdir -p $(B)
 	verilator $(VFLAGS) --top-module tb_top $^ --Mdir $(B)/obj_top -o Vtb_top
 
 test: tools $(B)/obj_core/Vtb_core
