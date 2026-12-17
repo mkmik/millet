@@ -1,0 +1,167 @@
+; alu.mil — every ALU op on edge values. Nothing is printed: the RTL trace
+; has to match msim's bit for bit, which checks every value as it lands.
+
+.func main(0) -> 0
+    f   call shifts
+
+    f   call arith
+
+    f   call compares
+
+    f   call muldiv
+
+    f   call tags
+
+    a0  con 0 -> z
+
+    f   sys 0
+
+.func shifts(0) -> 0
+    a0  con -1 -> m1
+    a1  con 63 -> s63
+
+    a0  con 1 -> one
+    a1  con 64 -> s64
+
+    a0  shl %one, %s63 -> min           ; INT_MIN
+    a1  shr %m1, %one -> max            ; INT_MAX
+
+    a0  sar %min, %s63 -> sarmin        ; -1
+    a1  shr %min, %s63 -> shrmin        ; 1
+
+    a0  shl %max, %s64 -> shl64         ; amount is mod 64
+    a1  sar %max, %s64 -> sar64
+
+    a0  con -5 -> m5
+    a1  con 65 -> s65
+
+    a0  sar %m5, %one -> sar5           ; -3
+    a1  shr %m5, %s65 -> shr65          ; logical, by 1
+
+    f   retn
+
+.func arith(0) -> 0
+    a0  con -1 -> m1
+    a1  con 1 -> one
+
+    a0  con 63 -> s63
+    a1  con 0x7fffff -> big
+
+    a0  shl %one, %s63 -> min
+    a1  shl %big, %s63 -> hi
+
+    a0  sub %min, %one -> wrap          ; INT_MAX
+    a1  add %min, %m1 -> wrap2
+
+    a0  and %big, %m1 -> and1
+    a1  or  %hi, %big -> or1
+
+    a0  xor %or1, %m1 -> xor1
+    a1  sub %one, %big -> neg
+
+    f   retn
+
+.func compares(0) -> 0
+    a0  con -1 -> m1
+    a1  con 1 -> one
+
+    a0  eq  %m1, %m1 -> eq1
+    a1  ne  %m1, %one -> ne1
+
+    a0  lt  %m1, %one -> lt1            ; signed: 1
+    a1  ltu %m1, %one -> ltu0           ; unsigned: 0
+
+    a0  le  %one, %one -> le1
+    a1  leu %one, %m1 -> leu1
+
+    a0  le  %one, %m1 -> le0
+    a1  eq  %one, %m1 -> eq0
+
+    f   retn
+
+.func muldiv(0) -> 0
+    a0  con -7 -> m7
+    a1  con 2 -> two
+
+    a0  mul %m7, %two -> p1             ; -14
+    a1  div %m7, %two -> q1             ; -3 (truncates)
+
+    a0  rem %m7, %two -> r1             ; -1 (sign of the dividend)
+    a1  divu %m7, %two -> q2
+
+    a0  remu %m7, %two -> r2
+    a1  con 0 -> zero
+
+    a0  div %m7, %zero -> dz            ; NaR
+    a1  remu %m7, %zero -> dz2          ; NaR
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  mul %p1, %p1 -> sq              ; 196
+    a1  rem %q1, %m7 -> r3
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    f   retn
+
+.func tags(0) -> 0
+    a0  con 0x123456
+    a1  con -1 -> m1
+
+    a0  con 63 -> s63
+    a1  con 1 -> one
+
+    a0  shl %one, %s63 -> min
+    a1  none -> nn
+
+    a0  div %min, %m1 -> ovf            ; signed overflow: NaR
+    a1  add %nn, %one -> nn2            ; None propagates
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  isnar %ovf -> isn
+    a1  isnone %nn2 -> isno
+
+    a0  add %ovf, %nn2 -> nwin          ; None beats NaR
+    a1  add %ovf, %one -> narp          ; NaR propagates, payload intact
+
+    a0  pick %nn, %one, %one -> pnone   ; a poisoned condition propagates
+    a1  pick %isn, %narp, %one -> pnar  ; selected NaR survives
+
+    a0  pick %isno, %one, %narp -> pok  ; unselected NaR dies
+
+    f   retn

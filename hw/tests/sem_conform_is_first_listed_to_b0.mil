@@ -1,0 +1,10 @@
+; from millet-sim/tests/semantics.rs::conform_is_first_listed_to_b0
+.func main(0) -> 0
+    a0  con 3
+    a1  con 4
+                ; a0 drops first, so b0=4 and b1=3
+
+    f   conform b1, b0
+                ; first-listed b1 becomes b0
+
+    f   sys 0

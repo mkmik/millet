@@ -1,0 +1,8 @@
+; from millet-sim/tests/semantics.rs::indirect_branch_must_deliver_the_entry_arity
+.func main(0) -> 0
+    a0  con &needs_two
+
+    f   bri b0
+
+.ebb needs_two(2)
+    f   sys 0

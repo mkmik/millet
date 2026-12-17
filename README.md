@@ -2,7 +2,8 @@
 
 Explorations on the Mill ISA — a minimum-viable Mill-like ISA with an
 assembler and a simulator. `PRD.md` is the specification; `docs/ISA.md` is the
-opcode table as built; this file is how to drive it.
+opcode table as built; this file is how to drive it. `hw/` runs the same
+images on an FPGA (an Alchitry Au); `hw/README.md` covers that.
 
 There are no registers. Every value lives on a 16-position belt and is named
 by how recently it was produced. You place every operation in a specific slot

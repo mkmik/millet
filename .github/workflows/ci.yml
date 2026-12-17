@@ -12,3 +12,11 @@ jobs:
       - run: cargo build --workspace --all-targets
       - run: cargo test --workspace
       - run: cargo fmt --all -- --check
+
+  # The RTL core against msim on every program: stdout, status, belt trace.
+  hw:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y verilator
+      - run: make -C hw test

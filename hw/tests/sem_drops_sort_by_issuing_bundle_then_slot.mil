@@ -1,0 +1,16 @@
+; from millet-sim/tests/semantics.rs::drops_sort_by_issuing_bundle_then_slot
+.data 0x1000
+.u64 42
+
+.func main(0) -> 0
+    a0  con 0x1000
+
+    m   load b0, 0, 8, zero, 3
+
+    a0  nop
+
+    a0  con 5
+
+    f   conform b1
+
+    f   sys 0

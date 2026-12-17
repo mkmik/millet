@@ -1,0 +1,3 @@
+; from millet-sim/tests/semantics.rs::halt_is_an_abnormal_stop
+.func main(0) -> 0
+    f   halt

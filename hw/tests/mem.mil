@@ -1,0 +1,51 @@
+; mem.mil — every load width and extension, unaligned and negative offsets, a
+; load straddling into an unbacked page (NaR), and stores that back a page.
+
+.data 0x1000
+.u8 0x87, 0x86, 0x85, 0x84, 0x83, 0x82, 0x81, 0x80
+.u8 0xf7, 0xf6, 0xf5, 0xf4, 0xf3, 0xf2, 0xf1, 0xf0
+
+.data 0x1ffc
+.u8 1, 2, 3, 4                  ; the last bytes of a backed page
+
+.func main(0) -> 0
+    a0  con 0x1000 -> p
+    a1  con 0x1ffe -> edge
+
+    m   load %p, 0, 1, sign, 3 -> l1s
+
+    m   load %p, 0, 1, zero, 3 -> l1z
+
+    m   load %p, 1, 2, sign, 3 -> l2s
+
+    m   load %p, 3, 4, sign, 4 -> l4s
+
+    m   load %p, 5, 8, zero, 5 -> l8u   ; straddles the two words
+
+    m   load %p, 9, 4, zero, 3 -> l4z
+
+    m   load %edge, 0, 4, zero, 3 -> nar ; runs off the backed page
+
+    m   load %edge, 0, 2, sign, 3 -> l2e ; stays on it
+
+    a0  con 0x3008 -> q
+
+    m   store %q, -8, 2, %p             ; backs page 3
+
+    m   load %q, -8, 8, zero, 3 -> st2
+
+    m   store %p, 2, 1, %q
+
+    m   load %p, 0, 8, zero, 3 -> st1
+
+    m   store %q, -5, 8, %p             ; unaligned 8-byte store
+
+    m   load %q, -8, 8, zero, 3 -> st3
+
+    a0  nop
+
+    a0  nop
+
+    a0  con 0 -> z
+
+    f   sys 0
