@@ -57,9 +57,9 @@ bundle — so a trace shows identical bits.
 
 | resource | used | XC7A35T |
 |---|---|---|
-| LUTs | 3.1k–7.5k | 20,800 |
-| flip-flops | 2.0k–2.6k | 41,600 |
-| block RAM (36 Kb) | 21–23, plus up to 3 half-size (18 Kb) | 50 |
+| LUTs | 3.1k–7.7k | 20,800 |
+| flip-flops | 2.0k–2.7k | 41,600 |
+| block RAM (36 Kb) | 21–23, plus up to 5 half-size (18 Kb) | 50 |
 | DSP | 0 | 90 |
 
 The numbers depend on the program. The program sits in block RAM as fixed
@@ -131,7 +131,9 @@ The levels:
    yosys' cell models. yosys' block RAM models are empty placeholders, so
    `sim/bram_models.v` supplies working ones for the configurations
    synthesis uses. This checks synthesis, including how the memories were
-   mapped to block RAM.
+   mapped to block RAM. Like level 2 it sees only the serial output and the
+   status line, not the belt, so `hw/tests/alu.mil` and `hw/tests/mem.mil`
+   write every result they compute to stdout.
 4. **Place and route** reports timing in `build/<prog>/pnr.log`. nextpnr-xilinx
    writes no back-annotated netlist, so there is no timing simulation after
    routing.

@@ -1,5 +1,12 @@
-; alu.mil — every ALU op on edge values. Nothing is printed: the RTL trace
-; has to match msim's bit for bit, which checks every value as it lands.
+; alu.mil — every ALU op on edge values. Every result is also written to
+; stdout as a 16-byte record (see put), so a test that sees only the output,
+; like the netlist simulation, still checks each one.
+
+.def CUR 0x5000                 ; the address of the next free record
+.def BUF 0x5008                 ; the records
+
+.data 0x5000
+.u64 BUF
 
 .func main(0) -> 0
     f   call shifts
@@ -11,6 +18,8 @@
     f   call muldiv
 
     f   call tags
+
+    f   call dump
 
     a0  con 0 -> z
 
@@ -38,6 +47,22 @@
     a0  sar %m5, %one -> sar5           ; -3
     a1  shr %m5, %s65 -> shr65          ; logical, by 1
 
+    f   call put, %min
+
+    f   call put, %max
+
+    f   call put, %sarmin
+
+    f   call put, %shrmin
+
+    f   call put, %shl64
+
+    f   call put, %sar64
+
+    f   call put, %sar5
+
+    f   call put, %shr65
+
     f   retn
 
 .func arith(0) -> 0
@@ -59,6 +84,22 @@
     a0  xor %or1, %m1 -> xor1
     a1  sub %one, %big -> neg
 
+    f   call put, %min
+
+    f   call put, %hi
+
+    f   call put, %wrap
+
+    f   call put, %wrap2
+
+    f   call put, %and1
+
+    f   call put, %or1
+
+    f   call put, %xor1
+
+    f   call put, %neg
+
     f   retn
 
 .func compares(0) -> 0
@@ -76,6 +117,22 @@
 
     a0  le  %one, %m1 -> le0
     a1  eq  %one, %m1 -> eq0
+
+    f   call put, %eq1
+
+    f   call put, %ne1
+
+    f   call put, %lt1
+
+    f   call put, %ltu0
+
+    f   call put, %le1
+
+    f   call put, %leu1
+
+    f   call put, %le0
+
+    f   call put, %eq0
 
     f   retn
 
@@ -124,6 +181,24 @@
 
     a0  nop
 
+    f   call put, %p1
+
+    f   call put, %q1
+
+    f   call put, %r1
+
+    f   call put, %q2
+
+    f   call put, %r2
+
+    f   call put, %dz
+
+    f   call put, %dz2
+
+    f   call put, %sq
+
+    f   call put, %r3
+
     f   retn
 
 .func tags(0) -> 0
@@ -164,4 +239,67 @@
 
     a0  pick %isno, %one, %narp -> pok  ; unselected NaR dies
 
+    f   call put, %ovf
+
+    f   call put, %nn2
+
+    f   call put, %isn
+
+    f   call put, %isno
+
+    f   call put, %nwin
+
+    f   call put, %narp
+
+    f   call put, %pnone
+
+    f   call put, %pnar
+
+    f   call put, %pok
+
+    f   retn
+
+; dump(): writes the records put has collected to stdout.
+.func dump(0) -> 0
+    a0  con CUR -> cur
+
+    m   load %cur, 0, 8, zero, 3 -> end
+    a0  con BUF -> buf
+
+    a0  nop
+
+    a0  nop
+
+    a0  sub %end, %buf -> len
+
+    a0  con BUF -> ptr
+    a1  con 1 -> fd
+
+    f   sys 1                           ; write(fd, ptr, len)
+
+    f   retn
+
+; put(v): appends a record of two 8-byte words: v's bits, then a tag
+; (0 plain, 1 NaR, 2 None). A NaR or None v is recorded as bits 0, because
+; storing it would fault or be skipped; the NaR's payload is not recorded.
+.func put(v) -> 0
+    a0  con CUR -> cur
+    a1  isnar %v -> nar
+
+    m   load %cur, 0, 8, zero, 3 -> at
+    a0  isnone %v -> non
+    a1  con 0 -> zero
+
+    a0  add %non, %non -> non2
+    a1  con 16 -> size
+
+    a0  or %nar, %non2 -> tag
+
+    m   store %at, 8, 8, %tag
+    a0  pick %tag, %zero, %v -> bits    ; a poisoned v is not selected, so it dies
+    a1  add %at, %size -> next
+
+    m   store %at, 0, 8, %bits
+
+    m   store %cur, 0, 8, %next
     f   retn
