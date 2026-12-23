@@ -17,7 +17,7 @@
 module au_top #(
     parameter CLK_HZ = 100_000_000,
     parameter BAUD   = 115_200,
-    parameter CLK_DIV_LOG2 = 2      // the core runs at CLK_HZ / 2^CLK_DIV_LOG2
+    parameter CLK_DIV_LOG2 = 1      // the core runs at CLK_HZ / 2^CLK_DIV_LOG2
 ) (
     input  wire       clk,
     input  wire       rst_n,
@@ -25,9 +25,9 @@ module au_top #(
     output wire       usb_tx,
     output wire [7:0] led
 );
-    // The core routes at about 54 MHz, short of the 100 MHz oscillator, so
-    // everything runs on a divided clock: 25 MHz by default, for a 2x margin;
-    // CLK_DIV_LOG2 = 1 gives 50 MHz with almost none.
+    // The core routes at a little over 50 MHz, short of the 100 MHz
+    // oscillator, so everything runs on a divided clock: 50 MHz.
+    // CLK_DIV_LOG2 = 2 gives 25 MHz, for a 2x margin.
     // ponytail: a counter into a BUFG rather than a PLL — it simulates at gate
     // level with the stock cell models; use a PLLE2 for other ratios.
     localparam DIV = CLK_HZ / (1 << CLK_DIV_LOG2) / BAUD;

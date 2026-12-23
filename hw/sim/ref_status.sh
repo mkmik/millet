@@ -8,7 +8,7 @@ ref_status() {
     line=$(grep '^msim: fault' "$2") || { echo "exit $1"; return; }
     case $line in                       # F_* in rtl/millet_core.v
         *"ran off the end"*)                               n=1 ;;
-        *"is not legal there"*|*illegal*)                  n=2 ;;
+        *"is not legal there"*|*illegal*|*"unknown opcode"*) n=2 ;;
         *" consumed "*)                                    n=3 ;;
         *"branch target out of range"*)                    n=4 ;;
         *"calli target"*|*"call target out of range"*)     n=5 ;;

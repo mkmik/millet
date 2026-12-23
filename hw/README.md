@@ -25,36 +25,66 @@ port, which is where `sys write` and `sys read` go. Only `au.xdc` and
 
 ## How it works
 
-The ISA is defined one bundle at a time: every read sees the belt as it was
-when the bundle started, and every drop happens at the end. The hardware keeps
-that contract but spends as many clock cycles on each bundle as it needs —
-about 26 on average. That trade is what makes it small: there is one ALU, one
-memory port, and the belt shifts by one position per clock.
+The core (`rtl/millet_core.v`) is a pipeline. It starts a new bundle every
+clock, and all four slots of a bundle run at the same time: two ALUs, one
+memory unit, and the branch unit. A bundle passes through six stages, one
+clock each, with up to six bundles inside at once:
 
-A bundle goes through these steps (`rtl/millet_core.v`):
+1. **F, fetch.** Read the bundle, and predict where the next one is.
+2. **D, decode.** Work out which value each belt position stands for, and
+   what the belt looks like after this bundle.
+3. **R, read.** Read the operands.
+4. **X, execute.** Both ALUs compute, the memory address is added up, and a
+   branch finds out whether it was predicted right.
+5. **Y, memory.** Loads read, stores write, faults stop the program.
+6. **Z, write.** Results go to the registers.
 
-1. **Fetch** the bundle. If it starts an EBB, cut the belt down to that EBB's
-   arity.
-2. **A0, A1, M**: read operands, compute, and add each result to a *pending
-   list* along with the bundle it is due in. `mul` and `div` take 64 clocks
-   (one bit per clock), and loads and stores move one byte per clock.
-3. **F**: branch, call, return, `sys`, or `halt`.
-4. **Retire**: walk the pending list in issue order and drop whatever is due
-   now. Issue order is exactly the drop order PRD §3.1 asks for, so no
-   sorting is needed. What is not due yet moves down to fill the gaps.
-5. **Reshape**: `conform` / `rescue`, applied to the belt after the drops.
-6. Exit, return, branch, or go on to the next bundle.
+**No scheduling hardware.** A processor that finds parallel instructions by
+itself needs hardware to compare them all with each other, to rename
+registers and to put results back in order. Millet does not need any of that.
+The bundle says which operations run together, and the ISA says how many
+bundles later each result lands. The core only has to have each result ready
+by then. An ALU result is ready for the next bundle: it goes from one ALU
+straight to the input of either ALU, without waiting to be written first.
 
-Nothing writes to the belt before step 4, so the reads in steps 2 and 3 see
-the entry belt without keeping a copy of it.
+**The belt holds names, not values.** Values stay in three groups of 64
+registers, one group for each slot that makes results (A0, A1, M). The belt
+is 16 short register numbers. When a result drops, the numbers move by one
+position; the 64-bit values stay where they are. `conform` and `rescue`
+reorder the numbers. All of this happens in stage D, in one clock, for up to
+six drops.
 
-**Calls.** A call saves the caller's belt, scratchpad-valid mask and
-bookkeeping to a frame stack in block RAM, then runs the callee to completion
-inside step 3, just as `msim` does. Each frame keeps its own bundle counter,
-so the caller's in-flight results wait in the pending list while the callee
-runs, and become due in the same caller bundle they would have without the
-call (PRD §6.2). The callee's pending entries go above the caller's, and are
-thrown away when it returns.
+**Calls.** Each frame has its own run of registers. A call puts the 16 names
+and the list of results in flight in a small memory, in one clock, and gives
+the callee the registers after the caller's. A return takes the caller's
+names back. Arguments and results are copied by the A slots the call or
+return bundle leaves empty. When the registers run out, the oldest frame's
+values move to block RAM (a *spill*), and come back when a return reaches
+that frame.
+
+**Branches.** Fetch guesses which way a conditional branch goes from what it
+did before (1024 two-bit counters, chosen by the address and the last eight
+branches). A wrong guess costs 4 clocks. A right guess, a jump, a call and a
+return cost none.
+
+**Clocks in which no bundle starts:**
+
+| reason | clocks |
+|---|---|
+| a branch was guessed wrong | 4 |
+| a call or return has more to copy than its bundle has empty A slots | 1 or 2 |
+| a return right behind a call | 1 or 2 |
+| two or more old results (loads of delay 4 and up, divisions) land in one bundle | 2 for each one more |
+| a division is not done when its bundle comes, or another one starts | up to about 40 |
+| `bri`, `calli` | 3 |
+| `sys`, and returning to a frame that was spilled | until the pipeline is empty, then a few steps |
+
+`make test` prints how many clocks each program took, and
+`build/tests/<program>/hw.stats` says what they went to.
+
+**Division** does two bits per clock beside the pipeline, one at a time, and
+skips leading zeros. The quotient and remainder of the same two numbers, in
+one bundle, are one division.
 
 **Values** are 66 bits: 64 data bits plus a 2-bit tag (plain, None, NaR). A
 NaR carries the same payload `msim` gives it — what failed, and in which
@@ -64,24 +94,41 @@ bundle — so a trace shows identical bits.
 
 | resource | used | XC7A35T |
 |---|---|---|
-| LUTs | 8.2k | 20,800 |
-| flip-flops | 2.9k | 41,600 |
-| block RAM (36 Kb) | 34 | 50 |
-| DSP | 0 | 90 |
+| LUTs | 20.8k | 20,800 |
+| flip-flops | 6.1k | 41,600 |
+| block RAM (36 Kb) | 35 | 50 |
+| DSP | 14 | 90 |
 
-The whole ISA is there, whatever program runs: synthesis cannot delete
-logic for opcodes a program never uses, as it could when each bitstream held
-one program (those builds took 3k–7.6k LUTs). The program memories are twice
+The core needs as many LUTs as the XC7A35T is sold with, and no placer packs
+a chip that full. It still goes on the board: the XC7A35T is the same silicon
+as the XC7A50T (32,600 LUTs), and nextpnr uses all of it. AMD does not
+promise that the extra part works in a chip sold as an XC7A35T.
+
+About 3.4k of the LUTs are small memories, mostly the registers: a pipeline
+that starts four operations per clock reads many of them at once, and each
+value read at once needs a copy of its own.
+
+The whole ISA is there, whatever program runs. The program memories are twice
 as deep as a program can use: the lower half holds the monitor, the upper
 half the program it loads. That costs block RAM, not LUTs.
 
-The board has a 100 MHz oscillator, and the core runs at a quarter of it,
-25 MHz. After routing, nextpnr puts the core at 55 MHz, so there is about
-twice the needed margin. That is an estimate, not sign-off, and the design
-has not run on a board yet. At roughly 26 clocks per bundle, 25 MHz is close
-to a million bundles per second: `fib(20)` (175k bundles) takes about 0.2 s.
+The board has a 100 MHz oscillator, and the core runs at half of it, 50 MHz.
+nextpnr's result depends on the random positions it starts from: the same
+netlist comes out anywhere between 41 and 52 MHz, and with some starts
+routing never ends. `make bit` starts four at once and takes the first that
+reaches 50 MHz, so the margin is small. That is nextpnr's estimate, and the
+design has not run on a board yet. If it misbehaves there,
+`make bit CLKDIV=2` builds for 25 MHz.
 
-`CLKDIV=1` builds for 50 MHz instead, which leaves almost no margin.
+| program | bundles | operations | clocks | time at 50 MHz |
+|---|---|---|---|---|
+| `examples/fib.mil` (recursive calls) | 175,188 | 186,127 | 196,730 | 3.9 ms |
+| `examples/ilp/life.mil` | 58,694 | 104,508 | 61,840 | 1.2 ms |
+| `examples/ilp/mandel.mil` | 919,899 | 1,408,892 | 924,143 | 18.5 ms |
+
+`life` and `mandel` are written for two ALUs, and finish 1.7 and 1.5
+operations per clock. The times leave out the serial port, which sends a
+character in 87 µs.
 
 ## Differences from msim
 
@@ -91,8 +138,7 @@ them behaves exactly as it does in `msim`.
 | | msim | hardware |
 |---|---|---|
 | memory | 2⁶⁴ bytes, sparse | 32 KB at address 0; a store or `sys read` above that faults (`F_MEM`) |
-| call depth | 200,000 | 63 (`F_DEPTH`) |
-| results in flight | unbounded | 511, all frames together (`F_PEND`) |
+| call depth | 200,000 | 63, and 2048 values in the frames that were spilled (`F_DEPTH`) |
 | code / EBBs / functions | unbounded | 1024 each (`mhex` refuses more) |
 | `sys read` | one `read()` call | waits for the first byte, then takes only bytes that are already waiting |
 | end of input | `sys read` returns 0, `getc` all ones | never comes: the serial port stays open |
@@ -101,12 +147,8 @@ them behaves exactly as it does in `msim`.
 
 A memory page (4 KB) counts as backed when a `.data` section covers it or
 something has been stored to it, just as in `msim`. Loads from other pages
-produce a NaR. The first store to a page zeroes the page (4096 clocks), so
-it reads as zero apart from what was stored, whatever ran before.
-
-The pending list holds 511 entries shared by all frames, one for each result
-that has not dropped yet. A result's entry is free again as soon as it drops,
-so only results in flight at the same moment count, a caller's included.
+produce a NaR. Loading a program zeroes all of the memory first (4096 clocks),
+so a page reads as zero apart from what was stored, whatever ran before.
 
 ## Building and testing
 
@@ -117,13 +159,14 @@ From `hw/`:
 
 ```
 make test                             # 1. core RTL vs msim, all 41 programs; the monitor's protocol
+make fuzz                             #    the same on 300 random programs (SEED=, N=)
 make top  PROG=../examples/fib.mil    # 2. the whole board design: load through the monitor, run, in RTL
 make reload                           #    two programs in a row
 make pty                              #    the board RTL on a pseudo-terminal, for mdb
 make gls  PROG=tests/alu.mil          # 3. the same on the synthesized netlist
 make gls-quick                        #    the same for the six programs CI runs
 make gls-all                          #    every program but io.mil, byteio.mil and fib.mil
-make bit                              # 4. place, route, bitstream (CLKDIV=1: 50 MHz)
+make bit                              # 4. place, route, bitstream (CLKDIV=2: 25 MHz)
 make flash                            #    write it to the board's flash (`make load`: until power-off)
 make run  PROG=../examples/fib.mil PORT=/dev/cu.usbserial-XXXX2
 ```
@@ -137,6 +180,10 @@ The levels:
    For a fault it also compares which one it was and in which bundle.
    `sim/test_mon.py` then sends the monitor good and bad packets on `msim` and
    checks its exact replies.
+   `make fuzz` (`sim/fuzz.py`) makes the same comparison on random programs.
+   They do what the assembler would refuse, or what nobody would write:
+   results that land after a branch, a call or a return, operands that are not
+   there, faults on paths that were guessed wrong.
    `hw/tests/` holds the inline programs from `millet-sim/tests/semantics.rs`
    plus ALU, memory, I/O and call-frame programs written for this.
 2. **Board RTL** (`sim/tb_top.sv`) drives only the board's pins and plays
@@ -152,16 +199,19 @@ The levels:
    mapped to block RAM. Like level 2 it sees only the serial output and the
    stop reply, not the belt, so `hw/tests/alu.mil` and `hw/tests/mem.mil`
    write every result they compute to stdout.
-4. **Place and route** reports timing in `build/net/pnr.log`. nextpnr-xilinx
-   writes no back-annotated netlist, so there is no timing simulation after
-   routing.
+4. **Place and route** (`pnr.sh`) runs once for each of `SEEDS`, all at the
+   same time, and takes the first result that reaches the clock.
+   `build/net/pnr.log` has its timing; the build fails if none gets there.
+   nextpnr-xilinx writes no back-annotated netlist, so there is no timing
+   simulation after routing.
 
-Synthesis (about 30 s) and place and route (about 2 minutes) happen once,
-not per program. `make chipdb` builds the nextpnr device database once (about
-5 minutes) the first time it is needed. `millet-asm`'s `mhex` binary converts
-an image into `prog.rsp`, the packets that load it through the monitor, and
-into `$readmemh` files. The core testbench preloads a program from those
-files; synthesis puts the monitor's into the block RAM's initial contents.
+Synthesis (about 45 s) and place and route (about 4 minutes, longer if Docker
+has to emulate x86) happen once, not per program. `make chipdb` builds the
+nextpnr device database once (about 5 minutes) the first time it is needed.
+`millet-asm`'s `mhex` binary converts an image into `prog.rsp`, the packets
+that load it through the monitor, and into `$readmemh` files. The core
+testbench preloads a program from those files; synthesis puts the monitor's
+into the block RAM's initial contents.
 
 `make reload` runs two programs one after the other on the board RTL. The
 second must see memory as `msim` would, not what the first one stored.
@@ -229,7 +279,7 @@ Everything is in one address space, all of it written with `M`:
 |---|---|
 | `0` – `7fff` | RAM |
 | `10000` + 16 × *i* | bundle *i*: the A0, A1, M, F words, little-endian |
-| `20000` + *i* | bundle *i*'s EBB byte: `0x20` + arity where an EBB starts |
+| `20000` + 4 × *i* | bundle *i*'s link word: where its branch or call goes, and the arity if an EBB starts there (`link` in `millet-asm/src/board.rs`) |
 | `30000` + 4 × *i* | EBB table entry *i* |
 | `40000` + 4 × *i* | function table entry *i* |
 | `50000` | the counts of bundles, EBBs and functions, and the entry bundle, 2 bytes each |

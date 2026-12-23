@@ -3,6 +3,7 @@
 #   make test               core RTL vs msim on every program: stdout, status, belt trace;
 #                           and the monitor's protocol, on msim
 #   make top    PROG=x.mil  board-level RTL: load x through the monitor, run it, compare with msim
+#   make fuzz               core RTL vs msim on random programs (SEED=, N=)
 #   make reload             board-level RTL: two programs in a row, the second sees fresh memory
 #   make pty                board-level RTL on a pseudo-terminal: run programs with mdb against it
 #   make synth              yosys: the netlist + utilisation
@@ -22,20 +23,20 @@ B      := build
 PROG   ?= $(ROOT)/examples/hello.mil
 P      := $(B)/net
 BIN    := $(ROOT)/target/release
-CORE   := rtl/millet_core.v rtl/muldiv.v
+CORE   := rtl/millet_core.v rtl/alu.v rtl/divider.v
 TOP    := $(CORE) rtl/uart.v rtl/au_top.v
 MONHEX := $(B)/mon/code.hex                # the monitor, which au_top's block RAM starts out holding
-VFLAGS := --binary --timing -O3 -Wno-fatal
+VFLAGS := --binary --timing -O3 -Wno-fatal --default-language 1800-2017
 PART   := xc7a35tftg256-1
 CHIPDB := $(B)/chipdb/$(PART).bin
 # core clock = 100 MHz >> CLKDIV
-CLKDIV ?= 2
+CLKDIV ?= 1
 FREQ   := $(shell echo $$((100 >> $(CLKDIV))))
 IMAGE  := regymm/openxc7
 DOCKER := docker run --rm --platform linux/amd64 -v $(ROOT):$(ROOT) -w $(CURDIR) $(IMAGE)
 DB     := /nextpnr-xilinx/xilinx/external/prjxray-db/artix7
 
-.PHONY: all test top reload pty synth gls gls-all gls-quick bit load flash run chipdb tools clean
+.PHONY: all test fuzz top reload pty synth gls gls-all gls-quick bit load flash run chipdb tools clean
 all: test top reload gls bit
 
 tools:
@@ -47,7 +48,7 @@ tools:
 $(MONHEX): mon.mil | tools
 	$(BIN)/mhex mon.mil $(B)/mon
 
-$(B)/obj_core/Vtb_core: $(CORE) sim/tb_core.sv
+$(B)/obj_core/Vtb_core: $(CORE) sim/tb_core.sv sim/trace.sv
 	mkdir -p $(B)
 	verilator $(VFLAGS) --top-module tb_core $^ --Mdir $(B)/obj_core -o Vtb_core
 
@@ -58,6 +59,12 @@ $(B)/obj_top/Vtb_top: $(TOP) sim/tb_top.sv sim/pty.cpp
 test: tools $(B)/obj_core/Vtb_core
 	sim/run_tests.sh $(B)/obj_core/Vtb_core
 	python3 sim/test_mon.py $(BIN)/msim mon.mil
+
+# Random programs that also do what the assembler would refuse.
+SEED ?= 1
+N    ?= 300
+fuzz: tools $(B)/obj_core/Vtb_core
+	python3 sim/fuzz.py $(B)/obj_core/Vtb_core $(BIN) $(SEED) $(N)
 
 top: tools $(MONHEX) $(B)/obj_top/Vtb_top
 	sim/run_top.sh $(B)/obj_top/Vtb_top $(PROG)
@@ -85,9 +92,15 @@ $(P)/clkdiv: FORCE
 	@echo $(CLKDIV) | cmp -s - $@ || echo $(CLKDIV) > $@
 FORCE:
 
+# Adders and comparisons of 8 bits or less become plain logic instead of carry
+# chains, so that abc can make them shallow. W is what abc takes a wire to
+# cost, in ps: more than its default 300, for fewer LUTs in a row.
+SYNTH := -flatten -abc9 -arch xc7 -top au_top
+W     := 600
 $(P)/au_top.json: $(TOP) $(MONHEX) $(P)/clkdiv
-	yosys -q -l $(P)/synth.log -p "read_verilog $(TOP); \
-	  chparam -set CLK_DIV_LOG2 $(CLKDIV) au_top; synth_xilinx -flatten -abc9 -arch xc7 -top au_top; \
+	yosys -q -l $(P)/synth.log -p "read_verilog -sv $(TOP); \
+	  chparam -set CLK_DIV_LOG2 $(CLKDIV) au_top; scratchpad -set synth_xilinx.abc9.W $(W); \
+	  synth_xilinx $(SYNTH) -run :fine; maccmap; techmap -map +/techmap.v t:\$$alu r:Y_WIDTH<=8 %i; synth_xilinx $(SYNTH) -run fine:; \
 	  write_json $@; write_verilog -noattr $(P)/au_top_syn.v; tee -q -o $(P)/util.txt stat"
 	@grep -E ' (LUT|FD|RAMB|DSP|CARRY|MUXF|RAM)' $(P)/util.txt
 
@@ -131,10 +144,9 @@ $(CHIPDB):
 	  'cd /nextpnr-xilinx/xilinx && python3 python/bbaexport.py --device $(PART) --bba /out/$(PART).bba \
 	   && bbasm -l /out/$(PART).bba /out/$(PART).bin && rm /out/$(PART).bba'
 
-$(P)/au_top.fasm: $(P)/au_top.json au.xdc $(CHIPDB)
-	$(DOCKER) nextpnr-xilinx --chipdb $(CHIPDB) --xdc au.xdc --json $< --fasm $@ \
-	  --freq $(FREQ) --log $(P)/pnr.log --quiet
-	@grep -E 'Max frequency|utilisation' -A0 $(P)/pnr.log | tail -1
+SEEDS ?= 1 2 3 4                          # one placement each, at the same time; the first to reach FREQ is used
+$(P)/au_top.fasm: $(P)/au_top.json au.xdc $(CHIPDB) pnr.sh
+	$(DOCKER) ./pnr.sh $(CHIPDB) $(P) $(FREQ) $(SEEDS)
 
 $(P)/au_top.bit: $(P)/au_top.fasm
 	$(DOCKER) bash -c 'fasm2frames --part $(PART) --db-root $(DB) $< > $(P)/au_top.frames \

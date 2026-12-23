@@ -28,16 +28,17 @@ for p in "${progs[@]}"; do
     python3 "$here/trace2txt.py" < "$d/ref.err" > "$d/ref.trace"
 
     "$sim" +verilator+quiet +prog="$d/prog" +trace="$d/hw.trace" +status="$d/hw.status" +stdin="$stdin" \
-        +out="$d/hw.out" > /dev/null 2> "$d/hw.err" \
+        +out="$d/hw.out" +stats > "$d/hw.stats" 2> "$d/hw.err" \
         || { echo "FAIL $name: the hardware simulation did not run  [$d]"; fail=$((fail+1)); continue; }
     got=$(cat "$d/hw.status")
+    clocks=$(sed -n 's/^rtl: //p' "$d/hw.err" | tail -1)      # hw.stats says what they went to
 
     why=""
     [ "$got" = "$ref" ] || why="status: msim '$ref', rtl '$got'"
     cmp -s "$d/ref.out" "$d/hw.out" || why="$why stdout differs"
     cmp -s "$d/ref.trace" "$d/hw.trace" || why="$why trace differs at line $(cmp "$d/ref.trace" "$d/hw.trace" | sed -n 's/.*line \([0-9]*\).*/\1/p')"
     if [ -z "$why" ]; then
-        pass=$((pass+1)); echo "ok   $name ($(wc -l < "$d/ref.trace" | tr -d ' ') bundles, $ref)"
+        pass=$((pass+1)); echo "ok   $name ($(wc -l < "$d/ref.trace" | tr -d ' ') bundles, $clocks, $ref)"
     else
         fail=$((fail+1)); echo "FAIL $name: $why  [$d]"
     fi

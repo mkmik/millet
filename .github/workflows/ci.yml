@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y verilator
       - run: make -C hw test
+      - run: make -C hw fuzz
       - run: make -C hw reload
 
   # The yosys netlist, simulated with six programs loaded into it in turn,

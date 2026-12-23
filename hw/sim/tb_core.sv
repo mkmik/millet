@@ -1,6 +1,6 @@
 // Core-level testbench: fd 1 to +out=<file> (default stdout), fd 2 to stderr, fd 0 from +stdin=<file>.
 // Writes "exit N" / "halt" / "fault F at B" / "timeout" to +status=<file>.
-// The core itself preloads +prog=<dir> (mhex's hex files) and writes +trace=<file>.
+// The core itself preloads +prog=<dir> (mhex's hex files); trace.sv has +trace and +stats.
 `timescale 1ns / 1ps
 module tb_core;
     logic clk = 0, rst = 1;
@@ -18,6 +18,8 @@ module tb_core;
         .in_valid(c >= 0), .in_byte(c[7:0]), .in_eof(c < 0), .in_ready,
         .done, .why, .code, .stop_pc, .user()
     );
+
+    trace tr (.clk);
 
     int     fin = 0, sf = 0, of = 32'h8000_0001;
     longint maxcyc = 2_000_000_000, n = 0;
@@ -41,14 +43,15 @@ module tb_core;
             if (out_err) $fwrite(32'h8000_0002, "%c", out_byte);
             else $fwrite(of, "%c", out_byte);
         end
-        if (done || n > maxcyc) begin
-            if (!done) $fdisplay(sf, "timeout");
-            else if (why == 0) $fdisplay(sf, "exit %0d", code);
-            else if (why == 1) $fdisplay(sf, "halt");
-            else $fdisplay(sf, "fault %0d at %0d", code, stop_pc);
-            $fdisplay(32'h8000_0002, "rtl: %0d clocks", n);
-            $fclose(of);
-            $finish(0);
-        end
+        if (done) stop(why == 0 ? $sformatf("exit %0d", code) : why == 1 ? "halt"
+                       : $sformatf("fault %0d at %0d", code, stop_pc));
+        else if (n > maxcyc) stop("timeout");
     end
+
+    task stop(string how);
+        $fdisplay(sf, "%s", how);
+        $fdisplay(32'h8000_0002, "rtl: %0d clocks", n);
+        $fclose(of);
+        $finish(0);
+    endtask
 endmodule

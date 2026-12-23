@@ -37,15 +37,14 @@ pub fn layout(img: &Image) -> Result<Layout, String> {
     }
     let fbundle = |f: &FuncEntry| img.ebbs[f.ebb as usize].bundle;
 
-    // code.hex: {F, M, A1, A0}; meta.hex: 0x20 | arity where an EBB starts
+    // code.hex: {F, M, A1, A0}
     let mut code = String::new();
     for b in &img.bundles {
         writeln!(code, "{:08x}{:08x}{:08x}{:08x}", b[3], b[2], b[1], b[0]).unwrap();
     }
-    let metab: Vec<u8> = (0..img.bundles.len())
-        .map(|i| img.ebb_at(i as u32).map_or(0, |e| 0x20 | img.ebbs[e].arity))
-        .collect();
-    let meta: String = metab.iter().map(|b| format!("{b:02x}\n")).collect();
+    // link.hex: what the core's fetch needs to know about a bundle before it
+    // has decoded it, one word each (hw/rtl/millet_core.v says which bits)
+    let linkw: Vec<u32> = (0..img.bundles.len()).map(|i| link(img, i)).collect();
     let ebbw: Vec<u32> = img
         .ebbs
         .iter()
@@ -57,7 +56,7 @@ pub fn layout(img: &Image) -> Result<Layout, String> {
         .map(|f| (f.nres as u32) << 20 | (f.arity as u32) << 16 | fbundle(f))
         .collect();
     let hex = |ws: &[u32]| ws.iter().map(|w| format!("{w:08x}\n")).collect::<String>();
-    let (ebb, func) = (hex(&ebbw), hex(&funcw));
+    let (link, ebb, func) = (hex(&linkw), hex(&ebbw), hex(&funcw));
     let cfgw = [
         img.bundles.len() as u16,
         img.ebbs.len() as u16,
@@ -92,7 +91,7 @@ pub fn layout(img: &Image) -> Result<Layout, String> {
         write_mem(&mut rsp, d.addr, &d.bytes);
     }
     write_mem(&mut rsp, 0x10000, &codeb);
-    write_mem(&mut rsp, 0x20000, &metab);
+    write_mem(&mut rsp, 0x20000, &le(&linkw));
     write_mem(&mut rsp, 0x30000, &le(&ebbw));
     write_mem(&mut rsp, 0x40000, &le(&funcw));
     write_mem(&mut rsp, 0x50000, &cfgb);
@@ -101,7 +100,7 @@ pub fn layout(img: &Image) -> Result<Layout, String> {
     Ok(Layout {
         hex: [
             ("code", code),
-            ("meta", meta),
+            ("link", link),
             ("ebb", ebb),
             ("func", func),
             ("cfg", cfg),
@@ -110,6 +109,26 @@ pub fn layout(img: &Image) -> Result<Layout, String> {
         ],
         rsp,
     })
+}
+
+/// A bundle's link word: 0x20 | arity if an EBB starts there, and where its
+/// direct branch or call goes (bits 16-31), what is wrong with that (bits
+/// 6-7: 1 no such target, 2 argument count) and the callee's result count
+/// (bits 8-9).
+fn link(img: &Image, i: usize) -> u32 {
+    let start = img
+        .ebb_at(i as u32)
+        .map_or(0, |e| 0x20 | img.ebbs[e].arity as u32);
+    let f = img.bundles[i][3];
+    let to = match f >> 24 {
+        0x30..=0x32 => (img.ebbs.get(f as usize & 0xf_ffff)).map(|e| e.bundle << 16),
+        0x33 => (img.funcs.get(f as usize & 0x3ff)).map(|c| {
+            let args_wrong = (f >> 22 & 3) != c.arity as u32;
+            img.ebbs[c.ebb as usize].bundle << 16 | (c.nres as u32) << 8 | (args_wrong as u32) << 7
+        }),
+        _ => Some(0),
+    };
+    start | to.unwrap_or(1 << 6)
 }
 
 /// One GDB remote-protocol packet, and a newline after it.

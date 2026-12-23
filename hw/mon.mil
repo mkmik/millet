@@ -27,7 +27,8 @@
 ;   0x00000 + a        RAM, 32 KB. A page (4 KB) reads as unused until
 ;                      something is written to it, and reads as zero then.
 ;   0x10000 + 16*i     bundle i: A0 A1 M F, 4 bytes each, little-endian
-;   0x20000 + i        bundle i's EBB byte: 0x20 | arity if an EBB starts there
+;   0x20000 + 4*i      bundle i's link word: 0x20 | arity if an EBB starts there,
+;                      and where its branch or call goes (rtl/millet_core.v)
 ;   0x30000 + 4*i      EBB table entry i:      arity << 16 | bundle
 ;   0x40000 + 4*i      function table entry i: nres << 20 | arity << 16 | bundle
 ;   0x50000            n_bundles, n_ebbs, n_funcs, entry bundle (u16 each)
