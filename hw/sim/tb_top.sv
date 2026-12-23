@@ -120,9 +120,12 @@ module tb_top;
     end
 
     longint n = 0;
-    always @(posedge clk) if (++n > maxcyc && !pty) begin
-        $fwrite(of, "\n[timeout]\n");
-        $fclose(of);
-        $finish(0);
+    always @(posedge clk) begin
+        n++;
+        if (n > maxcyc && !pty) begin
+            $fwrite(of, "\n[timeout]\n");
+            $fclose(of);
+            $finish(0);
+        end
     end
 endmodule
