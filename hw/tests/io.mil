@@ -1,6 +1,8 @@
 ; io.mil — sys read from fd 0 (io.stdin), echoed to fd 1 and fd 2; exits
 ; with the byte count.
 
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .data 0x1000
 .zero 64
 

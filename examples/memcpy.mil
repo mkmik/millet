@@ -2,6 +2,8 @@
 ; which never touches the scratchpad. The six-bundle body is exactly long
 ; enough for the load to retire before the back edge.
 
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .data 0x1000
 .ascii "millet: copied across a back edge\n"
 

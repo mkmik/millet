@@ -9,6 +9,8 @@
 ; The tail shows the other half: a store whose value is a None is suppressed,
 ; which is how a store gets hoisted above its guard too.
 
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .data 0x1000
 .u64 42                         ; the object p might point at
 

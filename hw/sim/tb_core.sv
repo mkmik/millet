@@ -1,6 +1,6 @@
 // Core-level testbench: fd 1 to +out=<file> (default stdout), fd 2 to stderr, fd 0 from +stdin=<file>.
 // Writes "exit N" / "halt" / "fault F at B" / "timeout" to +status=<file>.
-// The core itself loads +prog=<dir> and writes +trace=<file>.
+// The core itself preloads +prog=<dir> (mhex's hex files) and writes +trace=<file>.
 `timescale 1ns / 1ps
 module tb_core;
     logic clk = 0, rst = 1;
@@ -16,7 +16,7 @@ module tb_core;
         .clk, .rst,
         .out_valid, .out_byte, .out_err, .out_ready(1'b1),
         .in_valid(c >= 0), .in_byte(c[7:0]), .in_eof(c < 0), .in_ready,
-        .done, .why, .code, .stop_pc
+        .done, .why, .code, .stop_pc, .user()
     );
 
     int     fin = 0, sf = 0, of = 32'h8000_0001;

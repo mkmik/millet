@@ -34,6 +34,11 @@ mas  --predict p.json        dump the predicted per-bundle belt liveness
 msim --trace       prog.mimg per-bundle belt, drops, memory and scratch effects
 msim --trace-json  prog.mimg the same, one JSON object per line
 msim --stats       prog.mimg cycles, calls, depth, slot occupancy
+msim --ilp         prog.mil  bundles the same run needs on wider members
+
+mspec prog.gm                schedule member-independent source into .mil
+mspec --member 4,2,32 prog.gm  the same for another member (ALU, memory, belt)
+mspec --table it prog.gm     bundles of the EBB `it` on a range of members
 
 mview prog.mimg              step through the run in a terminal viewer
 ```
@@ -111,6 +116,8 @@ One op per line, prefixed by its slot tag. A blank line ends the bundle;
 omitted slots assemble to `NOP`. Comments start with `;`.
 
 ```
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .data 0x1000
 .ascii "hello, millet\n"
 
@@ -129,6 +136,14 @@ omitted slots assemble to `NOP`. Comments start with `;`.
 
 The trailing belt-state comment per bundle is the reference style. You will
 want it.
+
+A file starts with `.member`, the machine it is written for: ALU, memory
+and flow slots per bundle, belt positions, scratchpad slots, in that order.
+Which slot tags exist, which `bN` and `sN` are valid, and when a value falls
+off the belt all depend on it, so the assembler refuses a file without it or
+for a machine other than the one it encodes for. Latencies are the ISA's
+(PRD §5.4) and not part of it yet. `.gm` files (see `mspec`) are written for
+every member and have none; `mspec` writes it into the `.mil` it makes.
 
 Directives: `.func name(arity) -> nres`, `.ebb name(arity)`, `.data addr`
 followed by `.u8/.u16/.u32/.u64/.ascii/.asciiz/.zero`, `.def NAME value`, and
@@ -263,9 +278,11 @@ against the one written at the call site.
 ```
 millet-core/   ISA definitions, encoding/decoding, the binary image format
 millet-asm/    assembler + static belt model + disassembler   (binary: mas)
+               and the proto specializer                     (binary: mspec)
 millet-sim/    the simulator                                  (binary: msim)
 millet-view/   the trace viewer                              (binary: mview)
 examples/      hand-written .mil programs
+examples/ilp/  programs with ILP, member-independent .gm and their .mil
 tests/golden/  committed --trace-json traces (MILLET_BLESS=1 to regenerate)
 docs/ISA.md    opcode table, encodings, image format
 ```

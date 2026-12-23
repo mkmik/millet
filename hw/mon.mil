@@ -1,0 +1,620 @@
+; mon.mil — the board's monitor. The bitstream holds it in block RAM, so it is
+; what runs after power-on, and it is how every other program gets onto the
+; board: the host writes a program into memory with it, then tells it to run.
+;
+; It speaks a small part of the GDB remote serial protocol over the USB serial
+; port. A packet is  $<body>#<checksum>  where the checksum is the sum of the
+; body's bytes mod 256, in two hex digits. The monitor answers each packet
+; with + (checksum good) or - (bad: send it again), then with a reply packet:
+;
+;   m<addr>,<len>          read len bytes: their hex, or E01 when the first
+;                          one is unreadable (an unused page, or not RAM)
+;   M<addr>,<len>:<hex>    write len bytes, 256 at most; reply OK, or E01 and
+;                          write nothing when they do not fit where they
+;                          should go, or are not len bytes
+;   c                      run the loaded program. No reply until it stops,
+;                          then  W<code>;pc:<bundle>  for an exit, or
+;                          X<fault>;pc:<bundle>  (X00 is halt, faults are F_*
+;                          in rtl/millet_core.v). Bytes in between are the
+;                          program's own output and input. In its output, '$'
+;                          and '}' come as '}' and the byte with bit 5
+;                          flipped, so a '$' is always the monitor's.
+;   anything else          an empty reply: not supported
+;
+; Numbers are hex. The address space the host writes to (rtl/millet_core.v
+; decodes it; mhex writes programs in it):
+;
+;   0x00000 + a        RAM, 32 KB. A page (4 KB) reads as unused until
+;                      something is written to it, and reads as zero then.
+;   0x10000 + 16*i     bundle i: A0 A1 M F, 4 bytes each, little-endian
+;   0x20000 + i        bundle i's EBB byte: 0x20 | arity if an EBB starts there
+;   0x30000 + 4*i      EBB table entry i:      arity << 16 | bundle
+;   0x40000 + 4*i      function table entry i: nres << 20 | arity << 16 | bundle
+;   0x50000            n_bundles, n_ebbs, n_funcs, entry bundle (u16 each)
+;   0x50008            the used-page mask, one bit per page; writing 0 frees
+;                      all of RAM
+;   0x60000            the packet buffer, 256 bytes. The bytes of an M packet
+;                      wait here until its checksum is known to be good.
+;
+; Only the monitor can write there; a program it runs sees RAM only.
+;
+; The sys codes it uses beyond write/read/exit: 3 reads one byte into the
+; belt, 4 writes b0's low byte, 5 drops how the last program stopped
+; (kind << 24 | code << 16 | bundle; kind 1 exit, 2 halt, 3 fault; 0 if none
+; has), 6 runs the loaded program. When that program stops, the monitor
+; starts again from `main`.
+;
+; It never touches RAM unless the host asks: its state lives on the belt, and
+; the packet buffer is a memory of its own.
+
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.def RAM_END 0x8000
+.def PROG 0x10000
+.def PBUF 0x60000                          ; also where the program's tables end
+
+.func main(0) -> 0
+    f   sys 5 -> st
+    a0  con 0 -> zero
+
+    a0  ne %st, %zero -> stopped
+
+    f   brf %stopped, idle
+
+    f   call stopreply, %st
+
+; Wait for the next packet. getc returns -1 only at the end of input, which
+; the board never reaches; msim does, and then the monitor exits.
+.ebb idle(0)
+    f   sys 3 -> c
+    a0  con '$' -> dollar
+    a1  con -1 -> eof
+
+    a0  eq %c, %eof -> ise
+    a1  eq %c, %dollar -> isd
+
+    f   brt %ise, quit
+
+    f   brf %isd, idle
+
+    f   call packet
+
+    f   br idle
+
+.ebb quit(0)
+    a0  con 0
+
+    f   sys 0
+
+; ---------------------------------------------------------------------------
+; One packet, its '$' already read.
+
+.func packet(0) -> 0
+    a0  con 0 -> zero
+
+    f   call get, %zero -> cmd, sum
+    a0  con 'm' -> km
+    a1  con 'M' -> kM
+
+    a0  eq %cmd, %km -> ism
+    a1  eq %cmd, %kM -> isM
+
+    a0  con 'c' -> kc
+
+    a0  eq %cmd, %kc -> isc
+
+    f   conform %sum, %ism, %isM, %isc
+
+    f   brt %ism, p_read
+
+    f   brt %isM, p_write
+
+    f   brt %isc, p_run
+
+    f   call skip, %sum -> s2
+
+    f   call check, %s2 -> ok
+
+    f   brf %ok, p_ret
+
+    a0  con '$'
+
+    f   sys 4
+    a0  con '#'
+
+    f   sys 4
+    a0  con '0'
+
+    f   sys 4
+    a0  con '0'
+
+    f   sys 4
+
+.ebb p_ret(0)
+    f   retn
+
+.ebb p_read(sum)
+    f   call hex, %sum -> addr, t1, s1
+
+    f   call hex, %s1 -> len, t2, s2
+
+    f   call check, %s2 -> ok
+
+    f   brf %ok, p_ret
+
+    f   call sendmem, %len, %addr
+
+    f   retn
+
+.ebb p_write(sum)
+    f   call hex, %sum -> addr, t1, s1
+
+    f   call hex, %s1 -> len, t2, s2
+
+    f   call recv, %s2 -> n, s3
+
+    f   call check, %s3 -> ok
+
+    f   brf %ok, p_ret
+
+    f   call write, %n, %len, %addr -> done
+
+    f   brf %done, p_e01
+
+    a0  con '$'
+
+    f   sys 4
+
+    a0  con 'O'
+
+    f   sys 4
+
+    a0  con 'K'
+
+    f   sys 4
+
+    a0  con '#'
+
+    f   sys 4
+
+    a0  con '9'
+
+    f   sys 4
+
+    a0  con 'a'
+
+    f   sys 4
+
+    f   retn
+
+.ebb p_e01(0)
+    a0  con '$'
+
+    f   sys 4
+
+    a0  con 'E'
+
+    f   sys 4
+
+    a0  con '0'
+
+    f   sys 4
+
+    a0  con '1'
+
+    f   sys 4
+
+    a0  con '#'
+
+    f   sys 4
+
+    a0  con 'a'
+
+    f   sys 4
+
+    a0  con '6'
+
+    f   sys 4
+
+    f   retn
+
+.ebb p_run(sum)
+    f   call skip, %sum -> s2
+
+    f   call check, %s2 -> ok
+
+    f   brf %ok, p_ret
+
+    f   sys 6
+
+; ---------------------------------------------------------------------------
+; Packet input. `sum` is the running checksum: every byte read after the '$'
+; goes into it, the '#' included, and `check` takes the '#' back out.
+
+; get(sum) -> c, sum + c
+.func get(sum) -> 2
+    f   sys 3 -> c
+
+    a0  add %sum, %c -> s2
+
+    f   retn %c, %s2
+
+; hex(sum) -> value, the byte that ended it, sum
+.func hex(sum) -> 3
+    a0  con 0 -> val
+
+.ebb hx_loop(val, sum)
+    f   call get, %sum -> c, s2
+    a0  con 4 -> four
+    a1  con 16 -> k16
+
+    f   call hexval, %c -> v
+    a0  shl %val, %four -> sh
+
+    a0  ltu %v, %k16 -> ok
+    a1  or %sh, %v -> val2
+
+    f   conform %val2, %s2, %ok, %val, %c
+
+    f   brt %ok, hx_loop
+
+    f   retn %val, %c, %s2
+
+; hexval(c) -> 0..15 for a hex digit, something bigger for anything else
+.func hexval(c) -> 1
+    a0  con '0' -> k48
+    a1  con 32 -> k32
+
+    a0  sub %c, %k48 -> d
+    a1  or %c, %k32 -> lc
+
+    a0  con 10 -> k10
+    a1  con 87 -> k87                       ; 'a' - 10
+
+    a0  ltu %d, %k10 -> isd
+    a1  sub %lc, %k87 -> l
+
+    a0  pick %isd, %d, %l -> v
+
+    f   retn %v
+
+; skip(sum) -> sum, reading up to and including the '#'
+.func skip(sum) -> 1
+    f   call get, %sum -> c, s2
+    a0  con '#' -> hash
+
+    a0  ne %c, %hash -> more
+
+    f   conform %s2, %more
+
+    f   brt %more, skip
+
+    f   retn %s2
+
+; check(sum) -> ok: read the two checksum digits after the '#', compare, and
+; answer + or -.
+.func check(sum) -> 1
+    f   sys 3 -> c1
+    a0  con '#' -> hash
+    a1  con 255 -> ff
+
+    f   sys 3 -> c2
+    a0  sub %sum, %hash -> s1
+
+    f   call hexval, %c1 -> h1
+    a0  and %s1, %ff -> want
+
+    f   call hexval, %c2 -> h2
+    a0  con 4 -> four
+
+    a0  shl %h1, %four -> hi
+    a1  con '+' -> plus
+
+    a0  or %hi, %h2 -> got
+    a1  con '-' -> minus
+
+    a0  eq %got, %want -> ok
+
+    a0  pick %ok, %plus, %minus -> ch
+
+    f   sys 4
+
+    f   retn %ok
+
+; recv(sum) -> n, sum: the hex bytes of a packet into the packet buffer, up to
+; and including the '#'. n is how many came; the buffer wraps after 256.
+.func recv(sum) -> 2
+    a0  con 0 -> i
+
+    f   conform %i, %sum
+
+.ebb rv_loop(i, sum)
+    f   call get, %sum -> c1, s1
+
+    f   call hexval, %c1 -> h1
+    a0  con 16 -> k16
+
+    a0  ltu %h1, %k16 -> ok1
+
+    f   conform %c1, %s1, %i, %ok1, %h1
+
+    f   brf %ok1, rv_end
+
+    f   call get, %s1 -> c2, s2
+
+    f   call hexval, %c2 -> h2
+    a0  con 16 -> j16
+    a1  con 4 -> four
+
+    a0  ltu %h2, %j16 -> ok2
+    a1  shl %h1, %four -> hi
+
+    f   conform %c2, %s2, %i, %ok2, %h2, %hi
+
+    f   brf %ok2, rv_end
+
+    a0  or %hi, %h2 -> b
+    a1  con 255 -> ff
+
+    a0  and %i, %ff -> at
+    a1  con PBUF -> buf
+
+    a0  add %buf, %at -> p
+    a1  con 1 -> one
+
+    m   store %p, 0, 1, %b
+    a0  add %i, %one -> i2
+
+    f   conform %i2, %s2
+
+    f   br rv_loop
+
+; c ended the bytes. Unless it is the '#', the packet is not what it should
+; be: read on to the '#'.
+.ebb rv_end(c, sum, i)
+    a0  con '#' -> hash
+
+    a0  eq %c, %hash -> ended
+
+    f   conform %sum, %i, %ended
+
+    f   brt %ended, rv_ret
+
+    f   call skip, %sum -> s2
+
+    f   retn %i, %s2
+
+.ebb rv_ret(sum, i)
+    f   retn %i, %sum
+
+; write(addr, n, got) -> ok: n bytes from the packet buffer to addr. Writes
+; nothing and returns 0 unless n bytes came, and there is something to write
+; to: RAM, or the program's code and tables.
+.func write(addr, n, got) -> 1
+    a0  con 256 -> most
+    a1  add %addr, %n -> end
+
+    a0  ne %n, %got -> bad1
+    a1  ltu %most, %n -> bad2
+
+    a0  con PBUF -> lim
+    a1  or %bad1, %bad2 -> bad12
+
+    a0  ltu %addr, %lim -> below
+    a1  ltu %lim, %end -> bad3
+
+    f   conform %addr, %n, %end, %bad12, %bad3, %below
+
+    a0  con RAM_END -> ramend
+    a1  con PROG -> prog
+
+    a0  ltu %ramend, %end -> over
+    a1  ltu %addr, %prog -> under
+
+    a0  and %over, %under -> bad4           ; neither all RAM nor all program
+    a1  or %bad12, %bad3 -> bad123
+
+    a0  or %bad123, %bad4 -> bad1234
+    a1  con 1 -> one
+
+    a0  xor %below, %one -> bad5
+    a1  con PBUF -> src
+
+    a0  or %bad1234, %bad5 -> bad
+
+    f   conform %src, %addr, %n, %bad
+
+    f   brt %bad, wr_bad
+
+.ebb wr_loop(src, dst, left)
+    m   load %src, 0, 1, zero, 3 -> b
+    a0  con 0 -> zero
+    a1  con 1 -> one
+
+    a0  eq %left, %zero -> fin
+    a1  sub %left, %one -> left2
+
+    a0  add %src, %one -> src2
+    a1  add %dst, %one -> dst2
+
+    f   conform %src2, %dst2, %left2, %fin, %dst, %b
+
+    f   brt %fin, wr_ok
+
+    m   store %dst, 0, 1, %b
+
+    f   br wr_loop
+
+.ebb wr_ok(0)
+    a0  con 1 -> yes
+
+    f   retn %yes
+
+.ebb wr_bad(0)
+    a0  con 0 -> no
+
+    f   retn %no
+
+; ---------------------------------------------------------------------------
+; Packet output.
+
+; put(c, sum) -> sum + c, having sent c
+.func put(c, sum) -> 1
+    f   sys 4
+    a0  add %sum, %c -> s2
+
+    f   retn %s2
+
+; puthex(b, sum) -> sum: b's low byte as two hex digits
+.func puthex(b, sum) -> 1
+    a0  con 4 -> four
+    a1  con 15 -> k15
+
+    a0  shr %b, %four -> b4
+    a1  and %b, %k15 -> lo
+
+    a0  and %b4, %k15 -> hi
+
+    f   call digit, %hi -> dh
+
+    f   call digit, %lo -> dl
+
+    f   call put, %sum, %dh -> s1
+
+    f   call put, %s1, %dl -> s2
+
+    f   retn %s2
+
+; digit(n) -> '0'..'9', 'a'..'f'
+.func digit(n) -> 1
+    a0  con 10 -> k10
+    a1  con '0' -> k48
+
+    a0  ltu %n, %k10 -> isd
+    a1  con 87 -> k87                       ; 'a' - 10
+
+    a0  pick %isd, %k48, %k87 -> base
+
+    a0  add %n, %base -> ch
+
+    f   retn %ch
+
+; sendmem(addr, n): the reply to `m`, stopping at the first unreadable byte
+.func sendmem(addr, n) -> 0
+    a0  add %addr, %n -> end
+    a1  con '$' -> dollar
+
+    f   sys 4
+    a0  con 0 -> sum
+
+    f   conform %addr, %end, %sum
+
+.ebb sm_loop(p, end, sum)
+    a0  eq %p, %end -> fin
+
+    f   conform %sum, %fin, %p, %end
+
+    f   brt %fin, sm_tail
+
+    m   load %p, 0, 1, zero, 3 -> b
+    a0  con 1 -> one
+
+    a0  add %p, %one -> p2
+
+    a0  nop
+
+    a0  isnar %b -> bad
+
+    f   conform %sum, %bad, %b, %p2, %end
+
+    f   brt %bad, sm_end
+
+    f   call puthex, %sum, %b -> s2
+
+    f   conform %p2, %end, %s2
+
+    f   br sm_loop
+
+; Nothing sent yet means the very first byte was unreadable: say E01 instead.
+.ebb sm_end(sum)
+    a0  con 0 -> zero
+
+    a0  eq %sum, %zero -> none
+
+    f   conform %sum, %none
+
+    f   brf %none, sm_tail
+
+    a0  con 'E' -> e
+
+    f   call put, %sum, %e -> s1
+    a0  con '0' -> k0
+
+    f   call put, %s1, %k0 -> s2
+    a0  con '1' -> k1
+
+    f   call put, %s2, %k1 -> s3
+
+    f   conform %s3
+
+.ebb sm_tail(sum)
+    a0  con '#' -> hash
+    a1  con 0 -> zero
+
+    f   call put, %zero, %hash -> x
+
+    f   call puthex, %zero, %sum -> y
+
+    f   retn
+
+; stopreply(st): W<code>;pc:<bundle> or X<code>;pc:<bundle>, from sys 5
+.func stopreply(st) -> 0
+    m   spill s0, %st
+    a0  con 24 -> k24
+    a1  con '$' -> dollar
+
+    f   sys 4
+    a0  shr %st, %k24 -> kind
+    a1  con 16 -> k16
+
+    a0  con 1 -> one
+    a1  shr %st, %k16 -> code
+
+    a0  eq %kind, %one -> isexit
+    a1  con 'W' -> w
+
+    a0  con 'X' -> x
+    a1  con 0 -> zero
+
+    a0  pick %isexit, %w, %x -> letter
+
+    f   call put, %zero, %letter -> s1
+
+    f   call puthex, %s1, %code -> s2
+    a0  con 59 -> semi                      ; ';'
+
+    f   call put, %s2, %semi -> s3
+    a0  con 'p' -> kp
+    m   fill s0 -> st2
+
+    f   call put, %s3, %kp -> s4
+    a0  con 'c' -> kc
+
+    f   call put, %s4, %kc -> s5
+    a0  con ':' -> colon
+    a1  con 8 -> k8
+
+    f   call put, %s5, %colon -> s6
+    a0  shr %st2, %k8 -> pchi
+
+    f   call puthex, %s6, %pchi -> s7
+
+    f   call puthex, %s7, %st2 -> s8
+    a0  con '#' -> hash
+    a1  con 0 -> z2
+
+    f   call put, %z2, %hash -> x2
+
+    f   call puthex, %z2, %s8 -> x3
+
+    f   retn

@@ -1,4 +1,6 @@
 ; from millet-sim/tests/semantics.rs::call_latency_is_frame_local
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .data 0x1000
 .u64 0x1234
 

@@ -11,6 +11,8 @@
 ;
 ; Exits with the string length (13) as the process exit code.
 
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .data 0x1000
 .asciiz "hello, millet"
 

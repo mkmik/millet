@@ -2,6 +2,8 @@
 ; in-flight mul surviving a call whose callee uses the same slot, and a
 ; recursion 40 frames deep.
 
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .func main(0) -> 0
     a0  con 111 -> a
     a1  con 7 -> b

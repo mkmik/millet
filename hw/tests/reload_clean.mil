@@ -1,0 +1,20 @@
+; reload_clean.mil — backs page 3 with a store, then exits with the byte at
+; 0x3008, which must be 0 even right after reload_dirty.mil ran on the same
+; board: the loader zeroes data memory for every new program.
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con 0x3000
+    a1  con 1
+
+    m   store b1, 0, 8, b0
+
+    a0  con 0x3008
+
+    m   load b0, 0, 8, zero, 3
+
+    a0  nop
+
+    a0  nop
+
+    f   sys 0

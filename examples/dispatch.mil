@@ -12,6 +12,8 @@
 ; `con @func` a function index, and the handler tables here are just "base
 ; index + opcode" because the labels are declared consecutively.
 
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .data 0x1000
 .u8 0, 5                        ; add 5
 .u8 2, 3                        ; mul 3

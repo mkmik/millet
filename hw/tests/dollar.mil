@@ -1,0 +1,22 @@
+; dollar.mil — writes what the board's monitor would send for "exited with
+; 42", then a '}' and a '$', and exits with 0. The host must take all of it as
+; output and only the real report as the end.
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.data 0x1000
+.ascii "$W2a;pc:0003#f5 }$"
+
+.func main(0) -> 0
+    a0  con 18 -> len
+    a1  con 0x1000 -> ptr
+
+    a0  con 1 -> fd
+
+    f   sys 1
+
+    a0  con '$'
+
+    f   sys 4
+    a0  con 0
+
+    f   sys 0

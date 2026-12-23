@@ -1,0 +1,8 @@
+; bri_out_of_range.mil — an indirect branch to an EBB that does not exist: the
+; bundle finishes, then the machine faults.
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con 99 -> t
+
+    f   bri %t

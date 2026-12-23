@@ -1,0 +1,30 @@
+; byteio.mil — sys 3 reads one byte into the belt (all ones once the input
+; has ended) and sys 4 writes b0's low byte: echo stdin, exit with its length.
+
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con 0 -> n
+
+.ebb loop(n)
+    f   sys 3 -> c
+    a0  con -1 -> eof
+    a1  con 1 -> one
+
+    a0  eq %c, %eof -> end
+    a1  add %n, %one -> n2
+
+    f   conform %n, %end, %c, %n2
+
+    f   brt %end, done
+
+    f   conform %c, %n2
+
+    f   sys 4
+
+    f   conform %n2
+
+    f   br loop
+
+.ebb done(n)
+    f   sys 0

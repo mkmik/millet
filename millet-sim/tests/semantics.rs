@@ -5,8 +5,10 @@ use millet_core::isa::{BrKind, Op, encode};
 use millet_core::{Config, EbbEntry, FuncEntry, Image};
 use millet_sim::{Options, Stop, run_capture};
 
+/// The snippets below are each about one rule; this says which machine.
 fn build(src: &str) -> asm::Assembled {
-    match asm::assemble(src, &Config::default()) {
+    let cfg = Config::default();
+    match asm::assemble(&format!("{}\n{src}", asm::member_line(&cfg)), &cfg) {
         Ok(a) => a,
         Err(e) => panic!(
             "assembly failed:\n{}",
@@ -587,5 +589,32 @@ fn a_callee_gets_a_fresh_belt_and_scratchpad() {
 "
         ),
         1
+    );
+}
+
+/// A length is a number the program computed, so it can be any number: the
+/// write stops at the first address nothing backs.
+#[test]
+fn a_write_with_a_huge_length_faults() {
+    let s = stop_of(
+        "
+.data 0x1000
+.u8 65
+
+.func main(0) -> 0
+    a0  con -1                  ; the length
+
+    a0  con 0x1000
+
+    a0  con 1
+
+    f   sys 1
+
+    f   sys 0
+",
+    );
+    assert!(
+        matches!(&s, Stop::Fault(m) if m.contains("unbacked address")),
+        "{s:?}"
     );
 }

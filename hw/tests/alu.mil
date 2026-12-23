@@ -2,6 +2,8 @@
 ; stdout as a 16-byte record (see put), so a test that sees only the output,
 ; like the netlist simulation, still checks each one.
 
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .def CUR 0x5000                 ; the address of the next free record
 .def BUF 0x5008                 ; the records
 

@@ -4,6 +4,8 @@
 ; saved across a call — that is the whole reason a 16-position belt is
 ; workable at all (PRD §6.1).
 
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .data 0x2000
 .zero 32                        ; decimal conversion buffer, 0x2000..0x201f
 

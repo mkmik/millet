@@ -3,6 +3,8 @@
 ; `sys 1` is write(fd=b0, ptr=b1, len=b2), so the three values have to be
 ; dropped in the order len, ptr, fd — the last one dropped is b0.
 
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .data 0x1000
 .ascii "hello, millet\n"
 

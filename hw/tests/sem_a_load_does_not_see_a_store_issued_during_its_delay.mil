@@ -1,4 +1,6 @@
 ; from millet-sim/tests/semantics.rs::a_load_does_not_see_a_store_issued_during_its_delay
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .data 0x1000
 .u64 7
 

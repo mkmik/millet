@@ -16,9 +16,13 @@ options:
   --trace              per-bundle belt state, drops and memory effects (stderr)
   --trace-json         same, machine-readable, one JSON object per line (stderr)
   --stats              print cycle count and slot occupancy on exit (stderr)
+  --ilp                how many bundles the same work needs on wider members (stderr)
   --max-bundles <n>    stop after n bundles (default 100000000, 0 = unlimited)
   -h, --help           this message
 ";
+
+/// Room for 200,000 calls, touched only as far as they go.
+const STACK: usize = 1 << 30;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -28,6 +32,7 @@ fn main() -> ExitCode {
         ..Default::default()
     };
     let mut stats = false;
+    let mut ilp = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -39,6 +44,10 @@ fn main() -> ExitCode {
             "--trace" => opts.trace = true,
             "--trace-json" => opts.trace_json = true,
             "--stats" => stats = true,
+            "--ilp" => {
+                ilp = true;
+                opts.ilp = true;
+            }
             "--max-bundles" => {
                 i += 1;
                 match args.get(i).and_then(|v| v.parse().ok()) {
@@ -71,13 +80,28 @@ fn main() -> ExitCode {
         }
     };
 
-    let mut out = std::io::stdout();
-    let mut log = std::io::stderr();
-    let (stop, s) = {
+    let run = || {
+        let mut out = std::io::stdout();
+        let mut log = std::io::stderr();
         let mut m = Machine::new(&img, Config::default(), opts, &mut out, &mut log);
         let stop = m.run();
-        (stop, m.stats.clone())
+        (
+            stop,
+            m.stats.clone(),
+            std::mem::take(&mut m.ilp_ops),
+            m.pc(),
+        )
     };
+    // A call in the program is a call in the simulator, so the deepest one
+    // allowed needs far more stack than the main thread has.
+    let (stop, s, ops, pc) = std::thread::scope(|t| {
+        std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn_scoped(t, run)
+            .expect("no memory for the simulator's stack")
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e))
+    });
     let _ = std::io::stdout().flush();
 
     if stats {
@@ -94,6 +118,10 @@ fn main() -> ExitCode {
         );
     }
 
+    if ilp {
+        eprint!("{}", millet_sim::ilp::report(&ops, s.bundles));
+    }
+
     match stop {
         Stop::Exit(c) => ExitCode::from(c as u8),
         Stop::Halt => {
@@ -101,7 +129,7 @@ fn main() -> ExitCode {
             ExitCode::from(3)
         }
         Stop::Fault(m) => {
-            eprintln!("msim: fault: {m}");
+            eprintln!("msim: fault in bundle {pc}: {m}");
             ExitCode::from(70)
         }
     }

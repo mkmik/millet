@@ -1,62 +1,92 @@
 # Millet on the Alchitry Au (XC7A35T-1FTG256C), built with openXC7.
 #
-#   make test               core RTL vs msim on every program: stdout, status, belt trace
-#   make top    PROG=x.mil  board-level RTL (UART and all) vs msim
-#   make synth  PROG=x.mil  yosys: netlist + utilisation
-#   make gls    PROG=x.mil  the synthesized netlist, simulated, vs msim
-#   make gls-all            the same for every program but io and fib (one synthesis each)
-#   make gls-quick          the same for the five programs CI runs
-#   make bit    PROG=x.mil  nextpnr-xilinx + prjxray: bitstream (docker)
-#   make load   PROG=x.mil  program the board's FPGA over USB (volatile)
+#   make test               core RTL vs msim on every program: stdout, status, belt trace;
+#                           and the monitor's protocol, on msim
+#   make top    PROG=x.mil  board-level RTL: load x through the monitor, run it, compare with msim
+#   make reload             board-level RTL: two programs in a row, the second sees fresh memory
+#   make pty                board-level RTL on a pseudo-terminal: run programs with mdb against it
+#   make synth              yosys: the netlist + utilisation
+#   make gls    PROG=x.mil  the same as top, on the synthesized netlist
+#   make gls-all            the same for every program but io, byteio and fib
+#   make gls-quick          the same for the six programs CI runs
+#   make bit                nextpnr-xilinx + prjxray: the bitstream (docker)
+#   make load               put the bitstream on the board's FPGA over USB (until power-off)
+#   make flash              write it to the board's configuration flash instead
+#   make run    PROG=x.mil PORT=/dev/...  run x on the board over its serial port
 #
-# The program is baked into block RAM, so everything from synth on is per program.
+# The bitstream holds the monitor (mon.mil) and no program: every program is
+# loaded through the monitor over the UART, so one bitstream serves them all.
 
 ROOT   := $(abspath ..)
 B      := build
 PROG   ?= $(ROOT)/examples/hello.mil
-NAME   := $(basename $(notdir $(PROG)))
-P      := $(B)/$(NAME)
+P      := $(B)/net
 BIN    := $(ROOT)/target/release
 CORE   := rtl/millet_core.v rtl/muldiv.v
 TOP    := $(CORE) rtl/uart.v rtl/au_top.v
+MONHEX := $(B)/mon/code.hex                # the monitor, which au_top's block RAM starts out holding
 VFLAGS := --binary --timing -O3 -Wno-fatal
 PART   := xc7a35tftg256-1
 CHIPDB := $(B)/chipdb/$(PART).bin
-CLKDIV ?= 2                                # core clock = 100 MHz >> CLKDIV
+# core clock = 100 MHz >> CLKDIV
+CLKDIV ?= 2
 FREQ   := $(shell echo $$((100 >> $(CLKDIV))))
 IMAGE  := regymm/openxc7
 DOCKER := docker run --rm --platform linux/amd64 -v $(ROOT):$(ROOT) -w $(CURDIR) $(IMAGE)
 DB     := /nextpnr-xilinx/xilinx/external/prjxray-db/artix7
 
-.PHONY: all test top synth gls gls-all gls-quick bit load chipdb tools clean
-all: test top gls bit
+.PHONY: all test top reload pty synth gls gls-all gls-quick bit load flash run chipdb tools clean
+all: test top reload gls bit
 
 tools:
 	cargo build --release --manifest-path $(ROOT)/Cargo.toml
 
 # ---- simulation ---------------------------------------------------------------
 
+# au_top reads it from build/mon, relative to hw/, in simulation and synthesis.
+$(MONHEX): mon.mil | tools
+	$(BIN)/mhex mon.mil $(B)/mon
+
 $(B)/obj_core/Vtb_core: $(CORE) sim/tb_core.sv
 	mkdir -p $(B)
 	verilator $(VFLAGS) --top-module tb_core $^ --Mdir $(B)/obj_core -o Vtb_core
 
-$(B)/obj_top/Vtb_top: $(TOP) sim/tb_top.sv
+$(B)/obj_top/Vtb_top: $(TOP) sim/tb_top.sv sim/pty.cpp
 	mkdir -p $(B)
 	verilator $(VFLAGS) --top-module tb_top $^ --Mdir $(B)/obj_top -o Vtb_top
 
 test: tools $(B)/obj_core/Vtb_core
 	sim/run_tests.sh $(B)/obj_core/Vtb_core
+	python3 sim/test_mon.py $(BIN)/msim mon.mil
 
-$(P)/prog/prog.vh: $(PROG) | tools
-	$(BIN)/mhex $(PROG) $(P)/prog
+top: tools $(MONHEX) $(B)/obj_top/Vtb_top
+	sim/run_top.sh $(B)/obj_top/Vtb_top $(PROG)
 
-top: tools $(B)/obj_top/Vtb_top $(P)/prog/prog.vh
-	sim/run_top.sh $(B)/obj_top/Vtb_top $(PROG) +prog=$(P)/prog
+# Two programs in a row on one board: the second must find memory as fresh
+# as msim's, not what the first stored there.
+R := $(B)/reload
+reload: tools $(MONHEX) $(B)/obj_top/Vtb_top
+	@mkdir -p $(R)
+	@$(BIN)/mhex tests/reload_dirty.mil $(R)/a && $(BIN)/mhex tests/reload_clean.mil $(R)/b
+	@$(B)/obj_top/Vtb_top +verilator+quiet +img=$(R)/a/prog.rsp +img2=$(R)/b/prog.rsp +out=$(R)/out > /dev/null
+	@if tail -c 15 $(R)/out | grep -q 'W00;pc:0006'; then echo "ok   reload"; \
+	  else echo "FAIL reload:"; cat $(R)/out; exit 1; fi
+
+# The board RTL with its serial port on a pseudo-terminal, until Ctrl-C:
+# `mdb x.mil <the path it prints>` loads and runs x as on the board.
+pty: tools $(MONHEX) $(B)/obj_top/Vtb_top
+	$(B)/obj_top/Vtb_top +verilator+quiet +pty
 
 # ---- synthesis ------------------------------------------------------------------
 
-$(P)/au_top.json: $(TOP) $(P)/prog/prog.vh
-	yosys -q -l $(P)/synth.log -p "read_verilog -I$(P)/prog $(TOP); \
+# Holds the CLKDIV the netlist was made with; another value makes a new one.
+$(P)/clkdiv: FORCE
+	@mkdir -p $(P)
+	@echo $(CLKDIV) | cmp -s - $@ || echo $(CLKDIV) > $@
+FORCE:
+
+$(P)/au_top.json: $(TOP) $(MONHEX) $(P)/clkdiv
+	yosys -q -l $(P)/synth.log -p "read_verilog $(TOP); \
 	  chparam -set CLK_DIV_LOG2 $(CLKDIV) au_top; synth_xilinx -flatten -abc9 -arch xc7 -top au_top; \
 	  write_json $@; write_verilog -noattr $(P)/au_top_syn.v; tee -q -o $(P)/util.txt stat"
 	@grep -E ' (LUT|FD|RAMB|DSP|CARRY|MUXF|RAM)' $(P)/util.txt
@@ -70,24 +100,25 @@ $(B)/cells_sim.v:
 	awk '/^module RAMB(18|36)E1/{skip=1} !skip{print} /^endmodule/{skip=0}' \
 	  $$(yosys-config --datdir)/xilinx/cells_sim.v > $@
 
-$(P)/obj_gls/Vtb_top: $(P)/au_top.json sim/tb_top.sv sim/bram_models.v $(B)/cells_sim.v
-	verilator $(VFLAGS) -Wno-lint -Wno-style --top-module tb_top sim/tb_top.sv \
+$(P)/obj_gls/Vtb_top: $(P)/au_top.json sim/tb_top.sv sim/pty.cpp sim/bram_models.v $(B)/cells_sim.v
+	verilator $(VFLAGS) -Wno-lint -Wno-style --top-module tb_top sim/tb_top.sv sim/pty.cpp \
 	  $(P)/au_top_syn.v $(B)/cells_sim.v sim/bram_models.v --Mdir $(P)/obj_gls -o Vtb_top
 
 gls: tools $(P)/obj_gls/Vtb_top
 	sim/run_top.sh $(P)/obj_gls/Vtb_top $(PROG)
 
-# Every program but io.mil, which needs stdin and fd 2 kept apart from fd 1,
-# and fib.mil, which takes 91 s at this level and uses nothing the others don't.
-GLS_PROGS ?= $(filter-out %/io.mil %/fib.mil,$(wildcard $(ROOT)/examples/*.mil $(CURDIR)/tests/*.mil))
+# Every program but io.mil and byteio.mil, which need stdin and an end to it,
+# and fib.mil, which takes about two minutes at this level and uses nothing the
+# others don't.
+GLS_PROGS ?= $(filter-out %/io.mil %/byteio.mil %/fib.mil,$(wildcard $(ROOT)/examples/*.mil $(CURDIR)/tests/*.mil))
 # What CI runs: ALU and mul/div, loads and stores, calls and the scratchpad,
-# indirect branches and calls, and a fault.
+# indirect branches and calls, escaped output, and a fault.
 GLS_QUICK := tests/alu.mil tests/mem.mil tests/frames.mil $(ROOT)/examples/dispatch.mil \
-             tests/sem_division_by_zero_faults.mil
-JOBS ?= 4                                  # programs synthesized and simulated at once
-gls-all: tools $(B)/cells_sim.v
+             tests/dollar.mil tests/sem_division_by_zero_faults.mil
+JOBS ?= 4                                  # programs simulated at once
+gls-all: tools $(P)/obj_gls/Vtb_top
 	@printf '%s\n' $(GLS_PROGS) | xargs -P $(JOBS) -I{} sh -c 'l=$(B)/$$(basename {} .mil).gls.log; \
-	  if $(MAKE) -s gls PROG={} > $$l 2>&1; then grep "^ok" $$l; else echo "FAIL {}"; tail -20 $$l; exit 1; fi'
+	  if sim/run_top.sh $(P)/obj_gls/Vtb_top {} > $$l 2>&1; then grep "^ok" $$l; else echo "FAIL {}"; tail -20 $$l; exit 1; fi'
 gls-quick:
 	@$(MAKE) -s gls-all GLS_PROGS="$(GLS_QUICK)"
 
@@ -114,6 +145,13 @@ bit: $(P)/au_top.bit
 
 load: $(P)/au_top.bit
 	openFPGALoader -b alchitry_au $<
+
+flash: $(P)/au_top.bit
+	openFPGALoader -b alchitry_au -f $<
+
+run: tools
+	@test -n "$(PORT)" || { echo "make run: set PORT, e.g. PORT=/dev/cu.usbserial-XXXX2"; exit 2; }
+	$(BIN)/mdb $(PROG) $(PORT)
 
 clean:
 	rm -rf $(B)/obj_* $(B)/tests $(filter-out $(B)/chipdb,$(wildcard $(B)/*))

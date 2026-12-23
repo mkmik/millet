@@ -9,7 +9,8 @@
 //          to the pending list with its due time (frame-local, mod 16)
 //   F      gather operands, act: branch / call / retn / sys / halt
 //   RETIRE scan the pending list in issue order and drop what is due — one
-//          belt shift per value, so issue order *is* the PRD §3.1 drop order
+//          belt shift per value, so issue order *is* the PRD §3.1 drop order;
+//          what is not due yet moves down over the dropped ones
 //   RESHAPE conform / rescue on the post-drop belt
 //   CONTROL exit, return, branch or fall through
 //
@@ -21,6 +22,12 @@
 // because each frame has its own clock `t`.
 //
 // A value is 66 bits: {tag[1:0], data[63:0]}, tag 0 plain, 1 None, 2 NaR.
+//
+// The program memories have two halves. With HAS_MON the lower one holds the
+// monitor (mon.mil, from the hex files in MON) and the core starts there; the
+// monitor writes a program into the upper half through the address windows
+// below, `sys 6` runs it, and when it stops the monitor starts again. Without
+// HAS_MON the testbench preloads the upper half and the core runs only that.
 `default_nettype none
 module millet_core #(
     parameter CODE_AW  = 10,
@@ -28,7 +35,9 @@ module millet_core #(
     parameter FUNC_AW  = 10,
     parameter MEM_AW   = 15,   // data memory window [0, 2^MEM_AW); 16 needs BRAM cascades nextpnr-xilinx cannot route
     parameter DEPTH_AW = 6,    // 2^DEPTH_AW - 1 nested calls
-    parameter PEND_AW  = 9
+    parameter PEND_AW  = 9,
+    parameter HAS_MON  = 0,
+    parameter MON      = ""    // directory of the monitor's hex files (mhex)
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -46,7 +55,8 @@ module millet_core #(
     output reg         done,
     output reg  [1:0]  why,      // 0 exit, 1 halt, 2 fault
     output reg  [7:0]  code,     // exit code, or fault number (F_* below)
-    output reg  [15:0] stop_pc   // bundle that stopped
+    output reg  [15:0] stop_pc,  // bundle that stopped
+    output wire        user      // a program the monitor loaded is running
 );
     // ---- encodings ----------------------------------------------------------
     localparam [1:0] T_VAL = 2'd0, T_NONE = 2'd1, T_NAR = 2'd2;
@@ -61,7 +71,7 @@ module millet_core #(
 
     // Fault numbers, reported in `code` when why == 2.
     localparam [7:0] F_RUNOFF = 1,   // pc past the end of the code
-                     F_ILL    = 2,   // unknown opcode, or op in the wrong slot
+                     F_ILL    = 2,   // unknown opcode, op in the wrong slot, load delay below 3
                      F_POISON = 3,   // store / branch / sys / indirect target realized a NaR or None
                      F_BRANGE = 4,   // branch target out of range
                      F_CRANGE = 5,   // call target out of range
@@ -75,40 +85,51 @@ module millet_core #(
                      F_BRI    = 13;  // indirect branch without the entry arity live
 
     // ---- program memories -----------------------------------------------------
-    reg [135:0] code_mem [0:(1<<CODE_AW)-1];  // {2'b0, entry, arity[4:0], F, M, A1, A0}
-    reg [31:0]  ebb_mem  [0:(1<<EBB_AW)-1];   // {arity[4:0] @16, bundle[15:0]}
-    reg [31:0]  func_mem [0:(1<<FUNC_AW)-1];  // {nres @20, arity @16, bundle[15:0]}
-    reg [31:0]  cfg_mem  [0:3];               // n_bundles, n_ebbs, n_funcs, entry bundle
+    // Index {usr, i}: the monitor's half, then the loaded program's.
+    reg [127:0] code_mem [0:(2<<CODE_AW)-1];  // {F, M, A1, A0}
+    reg [7:0]   meta_mem [0:(2<<CODE_AW)-1];  // 0x20 | arity where an EBB starts
+    reg [31:0]  ebb_mem  [0:(2<<EBB_AW)-1];   // {arity[4:0] @16, bundle[15:0]}
+    reg [31:0]  func_mem [0:(2<<FUNC_AW)-1];  // {nres @20, arity @16, bundle[15:0]}
+    reg [15:0]  mcfg     [0:3];               // n_bundles, n_ebbs, n_funcs, entry bundle
+    reg [15:0]  ucfg     [0:3];               // the same for the loaded program
     reg [7:0]   dmem     [0:(1<<MEM_AW)-1];
-    reg         pages    [0:(1<<(MEM_AW-12))-1];
+    reg [(1<<(MEM_AW-12))-1:0] pages;       // 4 KB pages that are backed
+    reg         mon;                        // running the monitor
+    wire        usr = !mon;
+    assign      user = usr;
 
-`ifdef SYNTHESIS
-`include "prog.vh"
-    initial begin
-        $readmemh(`CODE_HEX, code_mem);
-        $readmemh(`EBB_HEX, ebb_mem);
-        $readmemh(`FUNC_HEX, func_mem);
-        $readmemh(`CFG_HEX, cfg_mem);
-        $readmemh(`MEM_HEX, dmem);
-        $readmemh(`PAGES_HEX, pages);
-    end
-`else
-    initial begin : load
+    generate if (HAS_MON) begin : rom
+        initial begin
+            $readmemh({MON, "/code.hex"}, code_mem);
+            $readmemh({MON, "/meta.hex"}, meta_mem);
+            $readmemh({MON, "/ebb.hex"}, ebb_mem);
+            $readmemh({MON, "/func.hex"}, func_mem);
+            $readmemh({MON, "/cfg.hex"}, mcfg);
+        end
+    end endgenerate
+`ifndef SYNTHESIS
+    // The core testbench preloads a program, from mhex's hex files.
+    initial begin : preload
         string d;
-        if (!$value$plusargs("prog=%s", d)) $fatal(1, "millet_core: need +prog=<dir from mhex>");
-        $readmemh({d, "/code.hex"}, code_mem);
-        $readmemh({d, "/ebb.hex"}, ebb_mem);
-        $readmemh({d, "/func.hex"}, func_mem);
-        $readmemh({d, "/cfg.hex"}, cfg_mem);
-        $readmemh({d, "/mem.hex"}, dmem);
-        $readmemh({d, "/pages.hex"}, pages);
+        reg pg [0:(1<<(MEM_AW-12))-1];
+        integer j;
+        if ($value$plusargs("prog=%s", d)) begin
+            $readmemh({d, "/code.hex"}, code_mem, 1<<CODE_AW);
+            $readmemh({d, "/meta.hex"}, meta_mem, 1<<CODE_AW);
+            $readmemh({d, "/ebb.hex"}, ebb_mem, 1<<EBB_AW);
+            $readmemh({d, "/func.hex"}, func_mem, 1<<FUNC_AW);
+            $readmemh({d, "/cfg.hex"}, ucfg);
+            $readmemh({d, "/mem.hex"}, dmem);
+            $readmemh({d, "/pages.hex"}, pg);
+            for (j = 0; j < (1<<(MEM_AW-12)); j = j + 1) pages[j] = pg[j];
+        end
     end
 `endif
 
-    wire [31:0] n_bundles = cfg_mem[0];
-    wire [31:0] n_ebbs    = cfg_mem[1];
-    wire [31:0] n_funcs   = cfg_mem[2];
-    wire [15:0] entry_pc  = cfg_mem[3][15:0];
+    wire [15:0] n_bundles = mon ? mcfg[0] : ucfg[0];
+    wire [15:0] n_ebbs    = mon ? mcfg[1] : ucfg[1];
+    wire [15:0] n_funcs   = mon ? mcfg[2] : ucfg[2];
+    wire [15:0] entry_pc  = mon ? mcfg[3] : ucfg[3];
 
     // ---- machine state --------------------------------------------------------
     reg [16*66-1:0] belt;          // b0 in the low bits
@@ -118,12 +139,12 @@ module millet_core #(
     reg [DEPTH_AW-1:0] depth;
     reg [63:0]      smask;         // scratchpad slots written in this frame
     reg [1:0]       exp_nres;      // this frame's declared result count
-    reg [PEND_AW-1:0] pbase, phead, ptail;
+    reg [PEND_AW-1:0] pbase, ptail;  // this frame's entries: pbase <= i < ptail
 
     // Frame stack: 32 words per frame — belt b0..b15, the scratch mask, scalars.
     reg [65:0] cst [0:(1<<(DEPTH_AW+5))-1];
     reg [65:0] scr [0:(1<<(DEPTH_AW+6))-1];
-    reg [70:0] pend [0:(1<<PEND_AW)-1];        // {valid, due[3:0], value[65:0]}
+    reg [69:0] pend [0:(1<<PEND_AW)-1];        // {due[3:0], value[65:0]}
 
     // ---- bundle being executed ---------------------------------------------
     reg [127:0] bun;
@@ -171,7 +192,7 @@ module millet_core #(
         S_SW2 = 25, S_SW3 = 26, S_SR = 27, S_RET0 = 28, S_RET1 = 29, S_RET2 = 30,
         S_RET3 = 31, S_RESHAPE = 32, S_CONFW = 33, S_RESC = 34, S_RECORD = 35,
         S_CONTROL = 36, S_POP0 = 37, S_POP1 = 38, S_POP2 = 39, S_POPB = 40, S_POPB2 = 41,
-        S_RES = 42, S_DONE = 43;
+        S_RES = 42, S_DONE = 43, S_ZF = 44, S_GC = 45, S_PC = 46;
 
     reg [5:0]  state, after_pend, after_gather;
     reg [65:0] xr, yr, zr;          // registered operands of the current A/M op
@@ -181,61 +202,109 @@ module millet_core #(
     reg [2:0]  gi, gn;
     reg [4:0]  k;                   // loop counter: push/pop words, rescue scan
     reg [4:0]  kk;                  // rescue write position
-    reg [PEND_AW-1:0] ri, nhead;
-    reg        alldead;
+    reg [PEND_AW-1:0] ri, wi;       // retire scan: entry read, place for the next one kept
     reg [63:0] mptr, mcnt, mlen;    // memory loops: load, store, sys
     reg [63:0] lval, sval;
-    reg        do_br, br_ind, do_exit, do_ret;
+    reg        do_br, br_ind, br_bad, do_exit, do_ret;
     reg [1:0]  reshape;             // 0 none, 1 conform, 2 rescue
     reg [15:0] br_pc;
     reg [4:0]  br_arity;
     reg [15:0] c_pc;
     reg [1:0]  c_nres, c_nargs;
     reg [15:0] cst_live;            // the caller's live mask, while its belt refills
+    reg        stopped;             // a program the monitor ran has stopped since reset
 
     // Synchronous-read memories, addressed combinationally from the state.
-    reg [135:0] code_q;
+    reg [127:0] code_q;
+    reg [7:0]   meta_q;
     reg [31:0]  ebb_q, func_q;
     reg [EBB_AW-1:0]  ebb_a;
     reg [FUNC_AW-1:0] func_a;
     always @(posedge clk) begin
-        code_q <= code_mem[pc[CODE_AW-1:0]];
-        ebb_q  <= ebb_mem[ebb_a];
-        func_q <= func_mem[func_a];
+        code_q <= code_mem[{usr, pc[CODE_AW-1:0]}];
+        meta_q <= meta_mem[{usr, pc[CODE_AW-1:0]}];
+        ebb_q  <= ebb_mem[{usr, ebb_a}];
+        func_q <= func_mem[{usr, func_a}];
     end
 
-    // data memory: one port, shared by every memory loop
-    wire [MEM_AW-1:0] dm_a = mptr[MEM_AW-1:0];
+    // The monitor writes the loaded program's half, a byte per store, at
+    //   0x10000 + 16*bundle   0x20000 + bundle (its EBB byte)
+    //   0x30000 + 4*EBB       0x40000 + 4*function
+    //   0x50000 n_bundles, n_ebbs, n_funcs, entry (u16 each); 0x50008 pages
+    // 0x60000 + a is the monitor's own 256-byte packet buffer.
+    wire [2:0]  region = mptr[18:16];
+    wire        pwin   = mon && mptr[63:19] == 0 && region != 0 && region <= 3'd5;
+    wire        pw_we  = state == S_ST && pwin;
+    wire [7:0]  pb     = sval[7:0];
+    wire [3:0]  lane   = region == 3'd1 ? mptr[3:0] : {2'b0, mptr[1:0]};
+    integer l;
+    always @(posedge clk) if (pw_we) begin
+        for (l = 0; l < 16; l = l + 1)
+            if (region == 3'd1 && lane == l) code_mem[{1'b1, mptr[CODE_AW+3:4]}][l*8 +: 8] <= pb;
+        for (l = 0; l < 4; l = l + 1) begin
+            if (region == 3'd3 && lane == l) ebb_mem[{1'b1, mptr[EBB_AW+1:2]}][l*8 +: 8] <= pb;
+            if (region == 3'd4 && lane == l) func_mem[{1'b1, mptr[FUNC_AW+1:2]}][l*8 +: 8] <= pb;
+        end
+        case (region)
+            3'd1, 3'd3, 3'd4: ;
+            3'd2: meta_mem[{1'b1, mptr[CODE_AW-1:0]}] <= pb;
+            default: if (!mptr[3]) begin
+                if (mptr[0]) ucfg[mptr[2:1]][15:8] <= pb;
+                else ucfg[mptr[2:1]][7:0] <= pb;
+            end
+        endcase
+    end
+
+    // data memory: one port, shared by every memory loop. A page reads as
+    // unbacked until something is stored to it, and the first store zeroes it
+    // (S_ZF), so it reads as zero then whatever ran before.
+    reg  [11:0] zp;
+    reg  [5:0]  zf_ret;
+    wire [MEM_AW-1:0] dm_a = state == S_ZF ? {mptr[MEM_AW-1:12], zp} : mptr[MEM_AW-1:0];
     wire        inwin  = mptr[63:MEM_AW] == 0;
-    wire        backed = inwin && pages[mptr[MEM_AW-1:12]];
+    wire        bwin   = mon && mptr[63:19] == 0 && region == 3'd6;
+    wire        backed = bwin || inwin && pages[mptr[MEM_AW-1:12]];
     reg         dm_we;
     reg  [7:0]  dm_wd;
-    reg  [7:0]  dm_q;
+    (* ram_style = "block" *)
+    reg  [7:0]  pbuf [0:255];
+    reg  [7:0]  dmem_q, pbuf_q;
+    reg         pbuf_sel;
+    wire [7:0]  dm_q = pbuf_sel ? pbuf_q : dmem_q;
     always @(posedge clk) begin
-        if (dm_we) begin
+        if (dm_we && bwin) pbuf[mptr[7:0]] <= dm_wd;
+        if (dm_we && !bwin) begin
             dmem[dm_a] <= dm_wd;
             pages[mptr[MEM_AW-1:12]] <= 1'b1;
         end
-        dm_q <= dmem[dm_a];
+        if (pw_we && region == 3'd5 && mptr[3:0] == 4'd8) pages <= pb;
+        dmem_q <= dmem[dm_a];
+        pbuf_q <= pbuf[mptr[7:0]];
+        pbuf_sel <= bwin;
     end
 
-    assign in_ready = state == S_SR && mcnt != mlen;
+    assign in_ready = state == S_SR && mcnt != mlen && backed || state == S_GC;
 
     always @* begin
         dm_we = 1'b0;
         dm_wd = sval[7:0];
-        if (state == S_ST && inwin) dm_we = 1'b1;
-        if (state == S_SR && mcnt != mlen && in_valid && inwin) begin
+        if (state == S_ST && backed) dm_we = 1'b1;
+        if (state == S_SR && mcnt != mlen && in_valid && backed) begin
             dm_we = 1'b1;
             dm_wd = in_byte;
+        end
+        if (state == S_ZF) begin
+            dm_we = 1'b1;
+            dm_wd = 8'd0;
         end
     end
 
     // pending list
-    reg  [70:0] pend_q;
-    wire        pend_we = state == S_PEND || (state == S_RET2 && pend_q[70] && pend_q[69:66] == t);
-    wire [PEND_AW-1:0] pend_wa = state == S_PEND ? ptail : ri;
-    wire [70:0] pend_wd = state == S_PEND ? {1'b1, res_due, res} : 71'd0;
+    reg  [69:0] pend_q;
+    wire        due = pend_q[69:66] == t;
+    wire        pend_we = state == S_PEND || (state == S_RET2 && !due);
+    wire [PEND_AW-1:0] pend_wa = state == S_PEND ? ptail : wi;
+    wire [69:0] pend_wd = state == S_PEND ? {res_due, res} : pend_q;
     always @(posedge clk) begin
         if (pend_we) pend[pend_wa] <= pend_wd;
         pend_q <= pend[ri];
@@ -252,7 +321,7 @@ module millet_core #(
     // frame stack
     wire [DEPTH_AW-1:0] cdep = (state == S_PUSH) ? depth : depth - 1'b1;
     wire [DEPTH_AW+4:0] cst_a = {cdep, k};
-    wire [65:0] scalars = {pc, t, exp_nres, live, phead, ptail, pbase};
+    wire [65:0] scalars = {pc, t, exp_nres, live, ptail, pbase};
     reg  [65:0] cst_q;
     always @(posedge clk) begin
         if (state == S_PUSH)
@@ -386,6 +455,8 @@ module millet_core #(
             state     <= S_BOOT;
             done      <= 1'b0;
             out_valid <= 1'b0;
+            mon       <= HAS_MON != 0;
+            stopped   <= 1'b0;
         end else case (state)
         S_BOOT: begin
             belt <= {16{NONEV}};
@@ -395,20 +466,20 @@ module millet_core #(
             depth <= 0;
             smask <= 0;
             exp_nres <= 0;
-            pbase <= 0; phead <= 0; ptail <= 0;
+            pbase <= 0; ptail <= 0;
             state <= S_FETCH;
         end
 
         S_FETCH: begin
-            if ({16'd0, pc} >= n_bundles) fault(F_RUNOFF);
+            if (pc >= n_bundles) fault(F_RUNOFF);
             else state <= S_FETCH2;
         end
         S_FETCH2: begin
-            bun <= code_q[127:0];
+            bun <= code_q;
             // Every edge into an EBB truncates the belt to its arity (PRD §4).
-            if (code_q[133]) truncate(code_q[132:128]);
+            if (meta_q[5]) truncate(meta_q[4:0]);
             s <= 0;
-            do_br <= 0; br_ind <= 0; do_exit <= 0; do_ret <= 0; reshape <= 0;
+            do_br <= 0; br_ind <= 0; br_bad <= 0; do_exit <= 0; do_ret <= 0; reshape <= 0;
             state <= S_DEC;
         end
         S_DEC: begin
@@ -427,6 +498,7 @@ module millet_core #(
             zr <= bget(w[15:12]);
             if (op == 8'h00) state <= S_NEXT;
             else if (s == 2'd2 ? !is_mslot : !is_aslot) fault(F_ILL);
+            else if (op == OP_LOAD && w[19:16] < 4'd3) fault(F_ILL);  // the ISA's shortest delay
             else state <= S_EXEC;
         end
         S_EXEC: begin
@@ -501,13 +573,18 @@ module millet_core #(
             pend_then(S_NEXT);
         end
         S_ST: begin
-            if (!inwin) fault(F_MEM);
+            if (inwin && !backed) zfill(S_ST);
+            else if (!inwin && !pwin && !bwin) fault(F_MEM);
             else begin
                 sval <= sval >> 8;
                 mptr <= mptr + 1;
                 mcnt <= mcnt + 1;
                 if (mcnt[3:0] + 4'd1 == nbytes) state <= S_NEXT;
             end
+        end
+        S_ZF: begin
+            zp <= zp + 1'b1;
+            if (&zp) state <= zf_ret;
         end
         S_FILL: begin
             res <= smask[sslot] ? scr_q : NONEV;
@@ -561,7 +638,7 @@ module millet_core #(
             OP_CALL, OP_CALLI: begin
                 c_nargs <= fw[23:22];
                 if (fop == OP_CALLI && poisoned(g3)) fault(F_POISON);
-                else if (fop == OP_CALLI ? g3[63:0] >= {32'd0, n_funcs} : {22'd0, fw[9:0]} >= n_funcs) fault(F_CRANGE);
+                else if (fop == OP_CALLI ? g3[63:0] >= {48'd0, n_funcs} : {6'd0, fw[9:0]} >= n_funcs) fault(F_CRANGE);
                 else begin
                     func_a <= fop == OP_CALLI ? g3[FUNC_AW-1:0] : fw[FUNC_AW-1:0];
                     state <= S_CALL1;
@@ -578,6 +655,27 @@ module millet_core #(
                         do_exit <= 1;
                         state <= S_RET0;
                     end
+                end else if (fw[23:16] == 8'd3) begin     // getc
+                    res_due <= t;
+                    state <= S_GC;
+                end else if (fw[23:16] == 8'd4) begin     // putc
+                    if (poisoned(g0)) fault(F_POISON);
+                    else begin
+                        out_byte <= g0[7:0];
+                        out_err <= 1'b0;
+                        out_valid <= 1'b1;
+                        state <= S_PC;
+                    end
+                end else if (fw[23:16] == 8'd5) begin     // how the last program stopped
+                    res <= stopped ? {T_VAL, 38'd0, why + 2'd1, code, stop_pc} : {T_VAL, 64'd0};
+                    res_due <= t;
+                    pend_then(S_RET0);
+                end else if (fw[23:16] == 8'd6) begin     // run the loaded program
+                    if (!mon) fault(F_SYS);
+                    else begin
+                        mon <= 1'b0;
+                        state <= S_BOOT;
+                    end
                 end else if (fw[23:16] == 8'd1 || fw[23:16] == 8'd2) begin
                     if (poisoned(g0) || poisoned(g1) || poisoned(g2)) fault(F_POISON);
                     else if (fw[23:16] == 8'd1 ? (g0[63:0] != 1 && g0[63:0] != 2) : g0[63:0] != 0) fault(F_SYS);
@@ -591,10 +689,7 @@ module millet_core #(
                     end
                 end else fault(F_SYS);
             end
-            OP_HALT: begin
-                done <= 1; why <= 2'd1; code <= 0; stop_pc <= pc;
-                state <= S_DONE;
-            end
+            OP_HALT: stop(2'd1, 8'd0);
             default: begin  // conform / rescue
                 reshape <= fop == OP_RESCUE ? 2'd2 : 2'd1;
                 state <= S_RET0;
@@ -630,7 +725,7 @@ module millet_core #(
                 smask <= 0;
                 t <= 0;
                 depth <= depth + 1'b1;
-                pbase <= ptail; phead <= ptail;
+                pbase <= ptail;
                 exp_nres <= c_nres;
                 pc <= c_pc;
                 gi <= 0;
@@ -669,6 +764,19 @@ module millet_core #(
             out_valid <= 1;
             state <= S_SW3;
         end
+        S_PC: if (out_ready) begin
+            out_valid <= 0;
+            state <= S_RET0;
+        end
+        S_GC: begin
+            if (in_valid) begin
+                res <= {T_VAL, 56'd0, in_byte};
+                pend_then(S_RET0);
+            end else if (in_eof) begin
+                res <= {T_VAL, {64{1'b1}}};
+                pend_then(S_RET0);
+            end
+        end
         S_SW3: if (out_ready) begin
             out_valid <= 0;
             mptr <= mptr + 1;
@@ -680,6 +788,7 @@ module millet_core #(
         S_SR: begin
             if (mcnt != mlen && in_valid) begin
                 if (!inwin) fault(F_MEM);
+                else if (!backed) zfill(S_SR);
                 else begin
                     mptr <= mptr + 1;
                     mcnt <= mcnt + 1;
@@ -690,30 +799,21 @@ module millet_core #(
             end
         end
 
-        // ---- retire: drop everything due, in issue order ----
+        // ---- retire: drop everything due, in issue order, and close the gaps ----
         S_RET0: begin
-            ri <= phead;
-            nhead <= phead;
-            alldead <= 1;
-            if (phead == ptail) begin
-                phead <= pbase;
-                ptail <= pbase;
-                state <= S_RESHAPE;
-            end else state <= S_RET1;
+            ri <= pbase;
+            wi <= pbase;
+            state <= pbase == ptail ? S_RESHAPE : S_RET1;
         end
         S_RET1: state <= S_RET2;
         S_RET2: begin
-            if (pend_q[70] && pend_q[69:66] == t) drop(pend_q[65:0]);
-            if (alldead && (!pend_q[70] || pend_q[69:66] == t)) nhead <= ri + 1'b1;
-            else alldead <= 0;
+            if (due) drop(pend_q[65:0]);
+            else wi <= wi + 1'b1;
             ri <= ri + 1'b1;
             state <= (ri + 1'b1 == ptail) ? S_RET3 : S_RET1;
         end
         S_RET3: begin
-            if (nhead == ptail) begin
-                phead <= pbase;
-                ptail <= pbase;
-            end else phead <= nhead;
+            ptail <= wi;
             state <= S_RESHAPE;
         end
 
@@ -757,20 +857,17 @@ module millet_core #(
 `ifndef SYNTHESIS
             if (tf != 0) record();
 `endif
-            if (do_exit) begin
-                done <= 1; why <= 2'd0; code <= g0[7:0]; stop_pc <= pc;
-                state <= S_DONE;
-            end else if (do_ret) begin
-                if (depth == 0) begin
-                    done <= 1; why <= 2'd0; code <= 0; stop_pc <= pc;
-                    state <= S_DONE;
-                end else if (fw[23:22] != exp_nres) fault(F_NRES);
+            if (do_exit) stop(2'd0, g0[7:0]);
+            else if (do_ret) begin
+                if (depth == 0) stop(2'd0, 8'd0);
+                else if (fw[23:22] != exp_nres) fault(F_NRES);
                 else begin
                     k <= 5'd17;
                     state <= S_POP0;
                 end
             end else if (do_br) begin
-                if (br_ind && (live & mask(br_arity)) != mask(br_arity)) fault(F_BRI);
+                if (br_bad) fault(F_BRANGE);
+                else if (br_ind && (live & mask(br_arity)) != mask(br_arity)) fault(F_BRI);
                 else begin
                     pc <= br_pc;
                     t <= t + 1'b1;
@@ -789,7 +886,7 @@ module millet_core #(
             state <= S_POP1;
         end
         S_POP1: begin
-            {pc, t, exp_nres, cst_live, phead, ptail, pbase} <= cst_q[38+3*PEND_AW-1:0];
+            {pc, t, exp_nres, cst_live, ptail, pbase} <= cst_q[38+2*PEND_AW-1:0];
             k <= 5'd16;
             state <= S_POP2;
         end
@@ -830,9 +927,29 @@ module millet_core #(
 
     // ---- sequencer helpers --------------------------------------------------
     task fault(input [7:0] f);
+        stop(2'd2, f);
+    endtask
+
+    // A program the monitor ran hands back to it; anything else just stops.
+    task stop(input [1:0] how, input [7:0] num);
         begin
-            done <= 1; why <= 2'd2; code <= f; stop_pc <= pc;
-            state <= S_DONE;
+            why <= how; code <= num; stop_pc <= pc;
+            if (mon || HAS_MON == 0) begin
+                done <= 1'b1;
+                state <= S_DONE;
+            end else begin
+                stopped <= 1'b1;
+                mon <= 1'b1;
+                state <= S_BOOT;
+            end
+        end
+    endtask
+
+    task zfill(input [5:0] ret);
+        begin
+            zp <= 0;
+            zf_ret <= ret;
+            state <= S_ZF;
         end
     endtask
 
@@ -845,8 +962,12 @@ module millet_core #(
 
     task brange(input [19:0] idx, input ind);
         begin
-            if ({12'd0, idx} >= n_ebbs) fault(F_BRANGE);
-            else begin
+            if (idx >= {4'd0, n_ebbs}) begin
+                // the bundle still finishes, as in msim
+                br_bad <= 1;
+                do_br <= 1;
+                state <= S_RET0;
+            end else begin
                 ebb_a <= idx[EBB_AW-1:0];
                 br_ind <= ind;
                 state <= S_BR1;

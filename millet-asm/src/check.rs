@@ -551,7 +551,7 @@ fn check_ebb(
                     terminated = true;
                 }
                 Op::Halt => terminated = true,
-                Op::Sys(0) => terminated = true,
+                Op::Sys(0 | 6) => terminated = true,
                 _ => {}
             }
         }

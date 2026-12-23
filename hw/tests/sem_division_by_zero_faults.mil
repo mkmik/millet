@@ -1,4 +1,6 @@
 ; from millet-sim/tests/semantics.rs::division_by_zero_faults
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .func main(0) -> 0
     a0  con 1
     a1  con 0

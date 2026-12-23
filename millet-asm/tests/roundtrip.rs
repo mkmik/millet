@@ -58,6 +58,8 @@ fn every_example_round_trips_byte_identically() {
 fn the_metadata_ops_round_trip_too() {
     let cfg = Config::default();
     let src = "
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .func main(0) -> 0
     a0  none
 

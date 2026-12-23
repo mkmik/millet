@@ -31,14 +31,14 @@ module uart_tx #(parameter DIV = 868) (
     end
 endmodule
 
-// Holds one received byte until it is taken; a byte arriving before then
-// replaces it.
+// Keeps up to 63 received bytes until they are taken; bytes that arrive
+// while it is full are lost.
 module uart_rx #(parameter DIV = 868) (
     input  wire       clk,
     input  wire       rst,
     input  wire       rx,
-    output reg        valid,
-    output reg  [7:0] data,
+    output wire       valid,
+    output wire [7:0] data,
     input  wire       take
 );
     reg [2:0]  sync = 3'b111;
@@ -46,12 +46,16 @@ module uart_rx #(parameter DIV = 868) (
     reg [15:0] cnt = 0;
     reg [7:0]  sh = 0;
     wire       r = sync[2];
+    reg [7:0]  q [0:63];
+    reg [5:0]  wp = 0, rp = 0;
+    assign valid = wp != rp;
+    assign data = q[rp];
     always @(posedge clk) begin
         sync <= {sync[1:0], rx};
         if (rst) begin
-            n <= 0; valid <= 0;
+            n <= 0; wp <= 0; rp <= 0;
         end else begin
-            if (take) valid <= 0;
+            if (take && valid) rp <= rp + 1'b1;
             if (n == 0) begin
                 if (!r) begin            // start bit: sample its middle first
                     n <= 10;
@@ -63,9 +67,9 @@ module uart_rx #(parameter DIV = 868) (
                 n <= n - 1'b1;
                 if (n == 10 && r) n <= 0;            // glitch, not a start bit
                 else if (n >= 2) sh <= {r, sh[7:1]};
-                else if (r) begin                    // n == 1: stop bit
-                    data <= sh;
-                    valid <= 1;
+                else if (r && wp + 1'b1 != rp) begin // n == 1: stop bit
+                    q[wp] <= sh;
+                    wp <= wp + 1'b1;
                 end
             end
         end
