@@ -1,0 +1,532 @@
+; life.gm — Conway's Game of Life on a 32x64 board, one row per 64-bit word,
+; two rows per loop iteration.
+;
+; Member-independent source: `mspec life.gm` writes life.mil, the bundles for
+; the member the simulator and the FPGA core implement, and
+; `mspec --table it life.gm` shows what wider members would make of the loop.
+;
+; Written to have instruction-level parallelism: a row's next state is 34 ALU
+; ops of shifts and bit logic, a full adder per three neighbours, and the two
+; rows of an iteration do not depend on each other. The board is printed
+; through a table, eight cells per load.
+;
+; Cells outside the board are dead: rows 0 and 33 are always zero, and a
+; shift moves zeros in at the edges. Starts from Gosper's glider gun and prints
+; the board after 60 generations.
+
+.def N 32
+.def GENS 60
+.def BOARD_A 0x1000           ; rows 0..N+1, 8 bytes each
+.def BOARD_B 0x1200
+.def TABLE 0x1400             ; 8 characters for every byte value
+.def LINE 0x1c00              ; one printed row and a newline
+.def ITERS 16
+
+.data BOARD_A
+.u64 0x0
+.u64 0x0
+.u64 0x4000000
+.u64 0x5000000
+.u64 0x3000c0c000
+.u64 0x3000c22000
+.u64 0xc4100c
+.u64 0x50d100c
+.u64 0x4041000
+.u64 0x22000
+.u64 0xc000
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+.u64 0x0
+
+.data BOARD_B
+.zero 272
+
+.data TABLE
+.ascii "........"
+.ascii "#......."
+.ascii ".#......"
+.ascii "##......"
+.ascii "..#....."
+.ascii "#.#....."
+.ascii ".##....."
+.ascii "###....."
+.ascii "...#...."
+.ascii "#..#...."
+.ascii ".#.#...."
+.ascii "##.#...."
+.ascii "..##...."
+.ascii "#.##...."
+.ascii ".###...."
+.ascii "####...."
+.ascii "....#..."
+.ascii "#...#..."
+.ascii ".#..#..."
+.ascii "##..#..."
+.ascii "..#.#..."
+.ascii "#.#.#..."
+.ascii ".##.#..."
+.ascii "###.#..."
+.ascii "...##..."
+.ascii "#..##..."
+.ascii ".#.##..."
+.ascii "##.##..."
+.ascii "..###..."
+.ascii "#.###..."
+.ascii ".####..."
+.ascii "#####..."
+.ascii ".....#.."
+.ascii "#....#.."
+.ascii ".#...#.."
+.ascii "##...#.."
+.ascii "..#..#.."
+.ascii "#.#..#.."
+.ascii ".##..#.."
+.ascii "###..#.."
+.ascii "...#.#.."
+.ascii "#..#.#.."
+.ascii ".#.#.#.."
+.ascii "##.#.#.."
+.ascii "..##.#.."
+.ascii "#.##.#.."
+.ascii ".###.#.."
+.ascii "####.#.."
+.ascii "....##.."
+.ascii "#...##.."
+.ascii ".#..##.."
+.ascii "##..##.."
+.ascii "..#.##.."
+.ascii "#.#.##.."
+.ascii ".##.##.."
+.ascii "###.##.."
+.ascii "...###.."
+.ascii "#..###.."
+.ascii ".#.###.."
+.ascii "##.###.."
+.ascii "..####.."
+.ascii "#.####.."
+.ascii ".#####.."
+.ascii "######.."
+.ascii "......#."
+.ascii "#.....#."
+.ascii ".#....#."
+.ascii "##....#."
+.ascii "..#...#."
+.ascii "#.#...#."
+.ascii ".##...#."
+.ascii "###...#."
+.ascii "...#..#."
+.ascii "#..#..#."
+.ascii ".#.#..#."
+.ascii "##.#..#."
+.ascii "..##..#."
+.ascii "#.##..#."
+.ascii ".###..#."
+.ascii "####..#."
+.ascii "....#.#."
+.ascii "#...#.#."
+.ascii ".#..#.#."
+.ascii "##..#.#."
+.ascii "..#.#.#."
+.ascii "#.#.#.#."
+.ascii ".##.#.#."
+.ascii "###.#.#."
+.ascii "...##.#."
+.ascii "#..##.#."
+.ascii ".#.##.#."
+.ascii "##.##.#."
+.ascii "..###.#."
+.ascii "#.###.#."
+.ascii ".####.#."
+.ascii "#####.#."
+.ascii ".....##."
+.ascii "#....##."
+.ascii ".#...##."
+.ascii "##...##."
+.ascii "..#..##."
+.ascii "#.#..##."
+.ascii ".##..##."
+.ascii "###..##."
+.ascii "...#.##."
+.ascii "#..#.##."
+.ascii ".#.#.##."
+.ascii "##.#.##."
+.ascii "..##.##."
+.ascii "#.##.##."
+.ascii ".###.##."
+.ascii "####.##."
+.ascii "....###."
+.ascii "#...###."
+.ascii ".#..###."
+.ascii "##..###."
+.ascii "..#.###."
+.ascii "#.#.###."
+.ascii ".##.###."
+.ascii "###.###."
+.ascii "...####."
+.ascii "#..####."
+.ascii ".#.####."
+.ascii "##.####."
+.ascii "..#####."
+.ascii "#.#####."
+.ascii ".######."
+.ascii "#######."
+.ascii ".......#"
+.ascii "#......#"
+.ascii ".#.....#"
+.ascii "##.....#"
+.ascii "..#....#"
+.ascii "#.#....#"
+.ascii ".##....#"
+.ascii "###....#"
+.ascii "...#...#"
+.ascii "#..#...#"
+.ascii ".#.#...#"
+.ascii "##.#...#"
+.ascii "..##...#"
+.ascii "#.##...#"
+.ascii ".###...#"
+.ascii "####...#"
+.ascii "....#..#"
+.ascii "#...#..#"
+.ascii ".#..#..#"
+.ascii "##..#..#"
+.ascii "..#.#..#"
+.ascii "#.#.#..#"
+.ascii ".##.#..#"
+.ascii "###.#..#"
+.ascii "...##..#"
+.ascii "#..##..#"
+.ascii ".#.##..#"
+.ascii "##.##..#"
+.ascii "..###..#"
+.ascii "#.###..#"
+.ascii ".####..#"
+.ascii "#####..#"
+.ascii ".....#.#"
+.ascii "#....#.#"
+.ascii ".#...#.#"
+.ascii "##...#.#"
+.ascii "..#..#.#"
+.ascii "#.#..#.#"
+.ascii ".##..#.#"
+.ascii "###..#.#"
+.ascii "...#.#.#"
+.ascii "#..#.#.#"
+.ascii ".#.#.#.#"
+.ascii "##.#.#.#"
+.ascii "..##.#.#"
+.ascii "#.##.#.#"
+.ascii ".###.#.#"
+.ascii "####.#.#"
+.ascii "....##.#"
+.ascii "#...##.#"
+.ascii ".#..##.#"
+.ascii "##..##.#"
+.ascii "..#.##.#"
+.ascii "#.#.##.#"
+.ascii ".##.##.#"
+.ascii "###.##.#"
+.ascii "...###.#"
+.ascii "#..###.#"
+.ascii ".#.###.#"
+.ascii "##.###.#"
+.ascii "..####.#"
+.ascii "#.####.#"
+.ascii ".#####.#"
+.ascii "######.#"
+.ascii "......##"
+.ascii "#.....##"
+.ascii ".#....##"
+.ascii "##....##"
+.ascii "..#...##"
+.ascii "#.#...##"
+.ascii ".##...##"
+.ascii "###...##"
+.ascii "...#..##"
+.ascii "#..#..##"
+.ascii ".#.#..##"
+.ascii "##.#..##"
+.ascii "..##..##"
+.ascii "#.##..##"
+.ascii ".###..##"
+.ascii "####..##"
+.ascii "....#.##"
+.ascii "#...#.##"
+.ascii ".#..#.##"
+.ascii "##..#.##"
+.ascii "..#.#.##"
+.ascii "#.#.#.##"
+.ascii ".##.#.##"
+.ascii "###.#.##"
+.ascii "...##.##"
+.ascii "#..##.##"
+.ascii ".#.##.##"
+.ascii "##.##.##"
+.ascii "..###.##"
+.ascii "#.###.##"
+.ascii ".####.##"
+.ascii "#####.##"
+.ascii ".....###"
+.ascii "#....###"
+.ascii ".#...###"
+.ascii "##...###"
+.ascii "..#..###"
+.ascii "#.#..###"
+.ascii ".##..###"
+.ascii "###..###"
+.ascii "...#.###"
+.ascii "#..#.###"
+.ascii ".#.#.###"
+.ascii "##.#.###"
+.ascii "..##.###"
+.ascii "#.##.###"
+.ascii ".###.###"
+.ascii "####.###"
+.ascii "....####"
+.ascii "#...####"
+.ascii ".#..####"
+.ascii "##..####"
+.ascii "..#.####"
+.ascii "#.#.####"
+.ascii ".##.####"
+.ascii "###.####"
+.ascii "...#####"
+.ascii "#..#####"
+.ascii ".#.#####"
+.ascii "##.#####"
+.ascii "..######"
+.ascii "#.######"
+.ascii ".#######"
+.ascii "########"
+
+.data LINE
+.zero 64
+.u8 10
+
+.func main(0) -> 0
+    con GENS -> g
+    conform %g
+
+.ebb twice(g)
+    con BOARD_B -> b
+    con BOARD_A -> a
+    call gen, %b, %a                    ; A -> B
+    con BOARD_A -> a2
+    con BOARD_B -> b2
+    call gen, %a2, %b2                  ; B -> A
+    con 2 -> two
+    sub %g, %two -> g2
+    conform %g2
+    brt %g2, twice
+
+.ebb shown(g)
+    con BOARD_A -> a
+    call show, %a
+    con 0 -> z
+    sys 0, %z
+
+; gen(src, dst): the next generation of the board at src, written to dst.
+; The loop's pointers and count live in the scratchpad: s0 the src row above
+; the two being computed, s1 the first dst row, s2 iterations left.
+.func gen(src, dst) -> 0
+    spill s0, %src
+    con 8 -> eight
+    add %dst, %eight -> d1
+    spill s1, %d1
+    con ITERS -> n
+    spill s2, %n
+
+.ebb it(0)
+    fill s0 -> p
+    load %p, 0, 8, zero, 3 -> x
+    load %p, 8, 8, zero, 3 -> y
+    load %p, 16, 8, zero, 3 -> z
+    load %p, 24, 8, zero, 3 -> w
+    con 16 -> sixteen
+    add %p, %sixteen -> p2
+    spill s0, %p2
+    con 1 -> one
+    ; row y, between x and z
+    shl %x, %one -> al0
+    shr %x, %one -> ar0
+    xor %al0, %x -> xa0
+    and %al0, %x -> ta0
+    xor %xa0, %ar0 -> sa0                ; sa + 2 ca = the three cells above
+    and %xa0, %ar0 -> ua0
+    or %ta0, %ua0 -> ca0
+    shl %z, %one -> bl0
+    shr %z, %one -> bh0
+    xor %bl0, %z -> xb0
+    and %bl0, %z -> tb0
+    xor %xb0, %bh0 -> sb0                ; sb + 2 cb = the three below
+    and %xb0, %bh0 -> ub0
+    or %tb0, %ub0 -> cb0
+    shl %y, %one -> cl0
+    shr %y, %one -> cr0
+    xor %cl0, %cr0 -> sc0                ; sc + 2 cc = the two beside
+    and %cl0, %cr0 -> cc0
+    xor %sa0, %sb0 -> xs0
+    and %sa0, %sb0 -> ts0
+    xor %xs0, %sc0 -> ones0              ; neighbours = ones + 2 (ca + cb + cc + cd)
+    and %xs0, %sc0 -> us0
+    or %ts0, %us0 -> cd0
+    xor %ca0, %cb0 -> p0
+    and %ca0, %cb0 -> k10
+    xor %cc0, %cd0 -> q0
+    and %cc0, %cd0 -> k20
+    xor %p0, %q0 -> par0
+    or %k10, %k20 -> pairs0
+    con -1 -> m10
+    xor %pairs0, %m10 -> np0
+    and %par0, %np0 -> two0              ; exactly one of the carries: 2 or 3 neighbours
+    or %ones0, %y -> o0
+    and %two0, %o0 -> next0              ; 3, or 2 and alive
+    ; row z, between y and w
+    shl %y, %one -> al1
+    shr %y, %one -> ar1
+    xor %al1, %y -> xa1
+    and %al1, %y -> ta1
+    xor %xa1, %ar1 -> sa1                ; sa + 2 ca = the three cells above
+    and %xa1, %ar1 -> ua1
+    or %ta1, %ua1 -> ca1
+    shl %w, %one -> bl1
+    shr %w, %one -> bh1
+    xor %bl1, %w -> xb1
+    and %bl1, %w -> tb1
+    xor %xb1, %bh1 -> sb1                ; sb + 2 cb = the three below
+    and %xb1, %bh1 -> ub1
+    or %tb1, %ub1 -> cb1
+    shl %z, %one -> cl1
+    shr %z, %one -> cr1
+    xor %cl1, %cr1 -> sc1                ; sc + 2 cc = the two beside
+    and %cl1, %cr1 -> cc1
+    xor %sa1, %sb1 -> xs1
+    and %sa1, %sb1 -> ts1
+    xor %xs1, %sc1 -> ones1              ; neighbours = ones + 2 (ca + cb + cc + cd)
+    and %xs1, %sc1 -> us1
+    or %ts1, %us1 -> cd1
+    xor %ca1, %cb1 -> p1
+    and %ca1, %cb1 -> k11
+    xor %cc1, %cd1 -> q1
+    and %cc1, %cd1 -> k21
+    xor %p1, %q1 -> par1
+    or %k11, %k21 -> pairs1
+    con -1 -> m11
+    xor %pairs1, %m11 -> np1
+    and %par1, %np1 -> two1              ; exactly one of the carries: 2 or 3 neighbours
+    or %ones1, %z -> o1
+    and %two1, %o1 -> next1              ; 3, or 2 and alive
+    fill s1 -> q
+    store %q, 0, 8, %next0
+    store %q, 8, 8, %next1
+    add %q, %sixteen -> q2
+    spill s1, %q2
+    fill s2 -> n
+    sub %n, %one -> n2
+    spill s2, %n2
+    brt %n2, it
+
+.ebb done(0)
+    retn
+
+; show(board): prints rows 1..N, eight cells per table load.
+.func show(board) -> 0
+    con 8 -> eight
+    add %board, %eight -> r
+    con N -> n
+    conform %r, %n
+
+.ebb srow(r, n)
+    load %r, 0, 8, zero, 3 -> v
+    con 255 -> ff
+    con 3 -> three
+    con TABLE -> tab
+    con LINE -> ln
+    con 0 -> sh0
+    shr %v, %sh0 -> by0
+    and %by0, %ff -> c0
+    shl %c0, %three -> o0
+    add %tab, %o0 -> at0
+    load %at0, 0, 8, zero, 3 -> ch0
+    store %ln, 0, 8, %ch0
+    con 8 -> sh1
+    shr %v, %sh1 -> by1
+    and %by1, %ff -> c1
+    shl %c1, %three -> o1
+    add %tab, %o1 -> at1
+    load %at1, 0, 8, zero, 3 -> ch1
+    store %ln, 8, 8, %ch1
+    con 16 -> sh2
+    shr %v, %sh2 -> by2
+    and %by2, %ff -> c2
+    shl %c2, %three -> o2
+    add %tab, %o2 -> at2
+    load %at2, 0, 8, zero, 3 -> ch2
+    store %ln, 16, 8, %ch2
+    con 24 -> sh3
+    shr %v, %sh3 -> by3
+    and %by3, %ff -> c3
+    shl %c3, %three -> o3
+    add %tab, %o3 -> at3
+    load %at3, 0, 8, zero, 3 -> ch3
+    store %ln, 24, 8, %ch3
+    con 32 -> sh4
+    shr %v, %sh4 -> by4
+    and %by4, %ff -> c4
+    shl %c4, %three -> o4
+    add %tab, %o4 -> at4
+    load %at4, 0, 8, zero, 3 -> ch4
+    store %ln, 32, 8, %ch4
+    con 40 -> sh5
+    shr %v, %sh5 -> by5
+    and %by5, %ff -> c5
+    shl %c5, %three -> o5
+    add %tab, %o5 -> at5
+    load %at5, 0, 8, zero, 3 -> ch5
+    store %ln, 40, 8, %ch5
+    con 48 -> sh6
+    shr %v, %sh6 -> by6
+    and %by6, %ff -> c6
+    shl %c6, %three -> o6
+    add %tab, %o6 -> at6
+    load %at6, 0, 8, zero, 3 -> ch6
+    store %ln, 48, 8, %ch6
+    con 56 -> sh7
+    shr %v, %sh7 -> by7
+    and %by7, %ff -> c7
+    shl %c7, %three -> o7
+    add %tab, %o7 -> at7
+    load %at7, 0, 8, zero, 3 -> ch7
+    store %ln, 56, 8, %ch7
+    con 65 -> len                       ; 64 cells and a newline
+    con 1 -> fd
+    sys 1, %fd, %ln, %len -> wrote
+    con 8 -> eight
+    add %r, %eight -> r2
+    con 1 -> one
+    sub %n, %one -> n2
+    conform %r2, %n2
+    brt %n2, srow
+
+.ebb sdone(r, n)
+    retn

@@ -313,13 +313,7 @@ impl Op {
             Op::Fill { .. } => Some(3),
             // A call's results retire at the end of the calling bundle.
             Op::Call { .. } | Op::CallI { .. } => Some(1),
-            Op::Sys(code) => {
-                if *code == 0 {
-                    None
-                } else {
-                    Some(1)
-                }
-            }
+            Op::Sys(code) => (!matches!(code, 0 | 4 | 6)).then_some(1),
             _ => None,
         }
     }
@@ -337,13 +331,8 @@ impl Op {
             | Op::Fill { .. } => 1,
             Op::Call { .. } => callee_nres.unwrap_or(0),
             Op::CallI { nres, .. } => *nres as usize,
-            Op::Sys(code) => {
-                if *code == 0 {
-                    0
-                } else {
-                    1
-                }
-            }
+            // exit, putc and exec drop nothing; the rest drop one value
+            Op::Sys(code) => usize::from(!matches!(code, 0 | 4 | 6)),
             _ => 0,
         }
     }
@@ -374,7 +363,7 @@ impl Op {
             Op::Retn { res } => res.clone(),
             // `sys` is the one op that takes fixed positions (PRD §9.5).
             Op::Sys(code) => match code {
-                0 => vec![0],
+                0 | 4 => vec![0],
                 1 | 2 => vec![0, 1, 2],
                 _ => vec![],
             },
@@ -396,7 +385,7 @@ impl Op {
             Op::Br { kind, .. } => *kind == BrKind::Always,
             Op::BrI { .. } => true,
             Op::Retn { .. } | Op::Halt => true,
-            Op::Sys(0) => true,
+            Op::Sys(0 | 6) => true,
             _ => false,
         }
     }

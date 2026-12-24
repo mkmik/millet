@@ -59,7 +59,7 @@ marked unused must be zero — the disassembler rejects a word that sets them.
 | `0x34` | `retn`   | F    | —       | `b_x…` (0–3 results) |
 | `0x35`–`0x3a` | `conform` | F | — | 1–6 positions; arity is in the opcode |
 | `0x3b` | `rescue` | F    | —       | `mask16` |
-| `0x3c` | `sys`    | F    | 1 (codes 1, 2) | `code` |
+| `0x3c` | `sys`    | F    | 1 (codes 1, 2, 3, 5) | `code` |
 | `0x3d` | `halt`   | F    | —       | — |
 | `0x3e` | `bri`    | F    | —       | `b_target`; unconditional, EBB-table index from the belt |
 | `0x3f` | `calli`  | F    | 1       | `b_target, b_a… -> nres`; function-table index from the belt |
@@ -167,6 +167,17 @@ would be carried and never read.
 | 0 | `exit(b0)` | — (the process exit code is `b0 & 0xff`) |
 | 1 | `write(fd=b0, ptr=b1, len=b2)` | bytes written |
 | 2 | `read(fd=b0, ptr=b1, len=b2)` | bytes read |
+| 3 | `getc()`: one byte from fd 0 | the byte, or all ones at the end of input |
+| 4 | `putc(b0)`: `b0 & 0xff` to fd 1 | — |
+| 5 | how the last program the board's monitor ran stopped | `kind << 24 \| code << 16 \| bundle`, or 0 |
+| 6 | run the program the board's monitor loaded | — (does not return) |
+
+Codes 3 and 4 move one byte through the belt, with no buffer in memory.
+Codes 5 and 6 exist for the FPGA's monitor (`hw/mon.mil`): `kind` is 1 for
+an exit (`code` is the exit code), 2 for `halt`, 3 for a fault (`code` is
+the hardware's fault number). `msim` has run no program, so code 5 drops 0
+there and code 6 faults, as it does on the board for any program but the
+monitor.
 
 `halt` is the abnormal stop: the simulator prints a diagnostic and exits 3.
 `sys 0` and a `retn` from the entry function are the clean exits.

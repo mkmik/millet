@@ -1,0 +1,25 @@
+; from millet-sim/tests/semantics.rs::the_scratchpad_preserves_metadata
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con 0x7f0000
+
+    m   load b0, 0, 8, zero, 3
+
+    a0  nop
+
+    a0  nop
+                                ; b0=NaR
+
+    m   spill s0, b0
+
+    m   fill s0                 ; latency 3
+
+    a0  nop
+
+    a0  nop
+                                ; b0=the same NaR
+
+    a0  isnar b0
+
+    f   sys 0

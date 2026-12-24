@@ -76,7 +76,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], ImageError> {
-        if self.pos + n > self.buf.len() {
+        if n > self.buf.len() - self.pos {
             return Err(ImageError("truncated image".into()));
         }
         let s = &self.buf[self.pos..self.pos + n];
@@ -145,11 +145,11 @@ impl Image {
         let n_data = r.u32()? as usize;
         let entry = r.u32()?;
 
-        let mut bundles = Vec::with_capacity(n_bundles);
+        let mut bundles = Vec::new();
         for _ in 0..n_bundles {
             bundles.push([r.u32()?, r.u32()?, r.u32()?, r.u32()?]);
         }
-        let mut ebbs = Vec::with_capacity(n_ebbs);
+        let mut ebbs = Vec::new();
         for _ in 0..n_ebbs {
             ebbs.push(EbbEntry {
                 bundle: r.u32()?,
@@ -157,7 +157,7 @@ impl Image {
                 name: r.string()?,
             });
         }
-        let mut funcs = Vec::with_capacity(n_funcs);
+        let mut funcs = Vec::new();
         for _ in 0..n_funcs {
             funcs.push(FuncEntry {
                 ebb: r.u32()?,
@@ -166,7 +166,7 @@ impl Image {
                 name: r.string()?,
             });
         }
-        let mut data = Vec::with_capacity(n_data);
+        let mut data = Vec::new();
         for _ in 0..n_data {
             let addr = r.u64()?;
             let len = r.u32()? as usize;
@@ -177,6 +177,12 @@ impl Image {
         }
         if entry as usize >= funcs.len() {
             return Err(ImageError("entry function index out of range".into()));
+        }
+        if funcs.iter().any(|f| f.ebb as usize >= ebbs.len()) {
+            return Err(ImageError("a function's EBB index is out of range".into()));
+        }
+        if ebbs.iter().any(|e| e.bundle as usize >= bundles.len()) {
+            return Err(ImageError("an EBB starts past the last bundle".into()));
         }
         Ok(Image {
             bundles,
@@ -251,5 +257,12 @@ mod tests {
         };
         let bytes = img.to_bytes();
         assert_eq!(Image::from_bytes(&bytes).unwrap(), img);
+
+        let mut bad = img.clone();
+        bad.funcs[0].ebb = 5;
+        assert!(Image::from_bytes(&bad.to_bytes()).is_err());
+        bad = img;
+        bad.ebbs[0].bundle = 2;
+        assert!(Image::from_bytes(&bad.to_bytes()).is_err());
     }
 }

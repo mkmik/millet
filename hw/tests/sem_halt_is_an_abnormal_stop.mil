@@ -1,0 +1,5 @@
+; from millet-sim/tests/semantics.rs::halt_is_an_abnormal_stop
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    f   halt

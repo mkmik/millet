@@ -1,0 +1,276 @@
+"""Random programs, run on msim and on the RTL: the belt after every bundle,
+the output and the way the program stops must match.
+
+    fuzz.py <Vtb_core> <dir with msim and mhex> <first seed> <how many> [jobs]
+
+The programs are images made straight from encoded bundles, not assembly, so
+they do what the assembler would refuse or never write: results in flight over
+branches, calls and returns, operands that are not there, four busy slots in
+every bundle. They run into loops and faults; a run is cut after LIMIT bundles.
+A seed that fails leaves its files in build/fuzz/<seed>.
+"""
+
+import collections
+import os
+import random
+import re
+import shutil
+import struct
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+import trace2txt
+
+LIMIT = 3000
+HERE = os.path.dirname(os.path.abspath(__file__))
+WORK = os.path.join(HERE, "..", "build", "fuzz")
+
+ADD, MUL, DIV, REMU, LAST2 = 0x01, 0x09, 0x0A, 0x0D, 0x13
+PICK, CON, NONE, ISNAR, ISNONE = 0x14, 0x15, 0x16, 0x17, 0x18
+LOAD, STORE, SPILL, FILL = 0x20, 0x21, 0x22, 0x23
+
+
+class Gen:
+    def __init__(self, seed):
+        r = self.r = random.Random(seed)
+        self.bundles, self.ebbs, self.funcs = [], [], []
+        # the flavour of this program: how often each thing happens
+        self.p_call = r.choice([0.05, 0.2, 0.5])
+        self.p_long = r.choice([0.0, 0.2, 0.7])     # loads that take 4 to 15
+        self.p_div = r.choice([0.0, 0.03, 0.2])
+        self.p_a = r.choice([0.3, 0.7, 0.95])
+        self.p_m = r.choice([0.1, 0.5, 0.9])
+        self.reach = r.choice([3, 6, 16])           # belt positions it reads
+        self.p_bad = r.choice([0.0, 0.0, 0.002])    # nonsense words
+        self.deep = r.random() < 0.3                # a long chain of calls
+        self.safe = r.random() < 0.6                # avoids faults, so it gets further
+        if self.deep:
+            self.p_call = r.choice([0.5, 0.9])
+        nf = r.randint(20, 45) if self.deep else r.randint(1, 8)
+        self.sig = [(0, 0)] + [(r.randint(0, 3), r.randint(0, 3)) for _ in range(nf - 1)]
+        for f in range(nf):
+            self.func(f)
+
+    def risk(self, p):
+        return not self.safe and self.r.random() < p
+
+    def pos(self):
+        return self.r.randrange(self.reach)
+
+    def con(self, v):
+        return CON << 24 | v & 0xFFFFFF
+
+    def a_op(self):
+        r = self.r
+        k = r.random()
+        if k < self.p_div:
+            op = r.randint(DIV, REMU)
+        elif k < 0.15:
+            op = MUL
+        elif k < 0.35:
+            return self.con(r.choice([0, 1, 2, 7, -1, 0x1000, 0x1FF9, 0x2FFD, r.getrandbits(24)]))
+        elif k < 0.40:
+            op = r.choice([PICK, PICK, PICK, NONE, ISNAR, ISNONE])
+        else:
+            op = r.randint(ADD, LAST2)
+            if DIV <= op <= REMU:
+                op = ADD
+        x, y, z = self.pos(), self.pos(), self.pos()
+        if op == PICK:
+            return op << 24 | x << 20 | y << 16 | z << 12
+        if op == NONE:
+            return op << 24
+        if op in (ISNAR, ISNONE):
+            return op << 24 | x << 20
+        return op << 24 | x << 20 | y << 16
+
+    def m_op(self):
+        r = self.r
+        k = r.random()
+        off = r.choice([0, 1, 5, 8, r.randrange(-4096, 4096)]) & 0x1FFF
+        w = r.randrange(4) << 14
+        if k < 0.5:
+            d = r.randint(4, 15) if r.random() < self.p_long else 3
+            return LOAD << 24 | self.pos() << 20 | d << 16 | w | r.getrandbits(1) << 13 | off
+        if k < 0.65 and self.risk(0.1):
+            return STORE << 24 | self.pos() << 20 | self.pos() << 16 | w | off << 1
+        slot = r.choice([0, 1, 2, 63]) << 18
+        return SPILL << 24 | slot | self.pos() << 14 if k < 0.8 else FILL << 24 | slot
+
+    def operands(self, n, top):
+        w = 0
+        for i in range(n):
+            w |= self.pos() << (top - 4 * i)
+        return w
+
+    def before(self, a1, a0=None):
+        """Make the bundle before drop a1 last, so that it is b0 now."""
+        b = self.bundles[-1]
+        b[1] = a1
+        if a0 is not None:
+            b[0] = a0
+        if not 0x30 <= b[3] >> 24 <= 0x32:
+            b[3] = 0
+
+    def call(self, f):
+        """A call to a later function (so that every chain ends)."""
+        r = self.r
+        if f + 1 >= len(self.sig):
+            return 0
+        t = min(len(self.sig) - 1, f + r.randint(1, 1 if self.deep else 3))
+        ar, nr = self.sig[t]
+        if r.random() < 0.15:       # through the belt
+            self.before(self.con(t))
+            return 0x3F << 24 | ar << 22 | nr << 20 | self.operands(ar, 16) | 0 << 4
+        return 0x33 << 24 | ar << 22 | self.operands(ar, 18) | t
+
+    def func(self, f):
+        r = self.r
+        ar, nr = self.sig[f]
+        n = r.randint(10, 40) if f == 0 else r.randint(1, 3 if self.deep else 6)
+        first = len(self.ebbs)
+        self.funcs.append((first, ar, nr))
+        lens = [r.randint(1, 8) for _ in range(n)]
+        for e in range(n):
+            arity = ar if e == 0 else r.choice([0, 2, 5, 9, 16])
+            self.ebbs.append((len(self.bundles), arity))
+            for i in range(lens[e]):
+                last = i == lens[e] - 1
+                b = [self.a_op() if r.random() < self.p_a else 0,
+                     self.a_op() if r.random() < self.p_a else 0,
+                     self.m_op() if r.random() < self.p_m else 0, 0]
+                k = r.random()
+                if e == n - 1 and (last or i > 1 and k > 0.95):
+                    k = nr ^ self.risk(0.01)      # sometimes the wrong count
+                    b[3] = 0x34 << 24 | k << 22 | self.operands(k, 18)
+                elif i > 0 and k < self.p_call:
+                    b[3] = self.call(f)
+                elif last or e < n - 1 and len(self.bundles) > 2 and k < self.p_call + 0.15:
+                    # b0 is A1's result of the bundle before: use it as the condition
+                    t = first + r.randint(min(n - 1, e + 1), n - 1)
+                    if i > 0 and not self.risk(0.1):
+                        self.before(r.choice([self.con(r.getrandbits(1)), ISNONE << 24 | self.pos() << 20,
+                                              ISNAR << 24 | self.pos() << 20]))
+                        c = 0
+                    else:
+                        c = self.pos()
+                    kind = r.random()
+                    if kind < 0.8 and not self.deep and r.random() < 0.15:
+                        t = first + r.randrange(n)      # perhaps a loop
+                    if kind < 0.8 and (i > 0 or self.risk(0.1)):
+                        b[3] = r.choice([0x31, 0x32]) << 24 | c << 20 | t
+                    elif kind < 0.98 or i == 0:
+                        b[3] = 0x30 << 24 | t
+                    else:
+                        self.before(self.con(t))
+                        b[3] = 0x3E << 24
+                elif k < self.p_call + 0.30:
+                    m = r.randint(1, 6)
+                    b[3] = (0x34 + m) << 24 | self.operands(m, 20) if r.random() < 0.6 \
+                        else 0x3B << 24 | r.getrandbits(16) << 8
+                elif i > 0 and k < self.p_call + 0.33 and not self.risk(0.3):
+                    self.before(self.con(r.getrandbits(7)), self.con(r.choice([0x1000, 0x1FFB, 0x7FF8])))
+                    if r.random() < 0.7:        # a store that has its operands, or putc, getc
+                        self.bundles[-1][2] = 0
+                        b[2] = STORE << 24 | 1 << 20 | r.randrange(4) << 14
+                    else:
+                        b[3] = 0x3C << 24 | r.choice([3, 4]) << 16
+                elif i > 1 and k < self.p_call + 0.33:
+                    self.bundles[-2][1] = self.con(r.choice([0, 1, 7, 8, 9, 30]))
+                    self.before(self.con(1), self.con(r.choice([0x1000, 0x1FFB, 0x1003])))
+                    self.bundles[-1][2] = 0
+                    b[3] = 0x3C << 24 | r.choice([1, 1, 3, 4, 5]) << 16
+                elif self.risk(0.005):
+                    b[3] = r.choice([0x3D << 24, 0x3C << 24, 0x3C << 24 | 9 << 16])
+                for s in range(4):
+                    if r.random() < self.p_bad:
+                        b[s] = r.choice([0x19, 0x1F, 0x24, 0x2F, 0x40, 0xFF]) << 24 | r.getrandbits(24)
+                self.bundles.append(b)
+
+    def image(self):
+        r = self.r
+        data = [(0x1000, bytes(r.getrandbits(8) for _ in range(4096))), (0x3000, bytes(range(1, 17)))]
+        out = b"MILT" + struct.pack("<6I", 1, len(self.bundles), len(self.ebbs), len(self.funcs), len(data), 0)
+        for b in self.bundles:
+            out += struct.pack("<4I", *b)
+        for bundle, arity in self.ebbs:
+            out += struct.pack("<3I", bundle, arity, 0)
+        for ebb, ar, nr in self.funcs:
+            out += struct.pack("<4I", ebb, ar, nr, 0)
+        for addr, b in data:
+            out += struct.pack("<QI", addr, len(b)) + b
+        return out
+
+
+def one(sim, bins, seed):
+    d = os.path.join(WORK, str(seed))
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    at = lambda n: os.path.join(d, n)
+    g = Gen(seed)
+    if len(g.bundles) > 1024:
+        shutil.rmtree(d)
+        return None, 0, {}
+    with open(at("p.mimg"), "wb") as f:
+        f.write(g.image())
+    with open(at("stdin"), "wb") as f:
+        f.write(b"some bytes to read\n")
+    subprocess.run([f"{bins}/mhex", at("p.mimg"), at("prog")], check=True)
+    ref = subprocess.run([f"{bins}/msim", "--trace-json", "--max-bundles", str(LIMIT), at("p.mimg")],
+                         stdin=open(at("stdin")), capture_output=True)
+    want = list(trace2txt.lines(ref.stderr.decode(errors="replace").splitlines()))
+    with open(at("ref.err"), "wb") as f:
+        f.write(ref.stderr)
+    status = subprocess.run(["bash", "-c", '. "$1/ref_status.sh"; ref_status "$2" "$3"', "-", HERE,
+                             str(ref.returncode), at("ref.err")], capture_output=True, text=True).stdout.strip()
+    limit = "bundle limit" in status
+    run = subprocess.run([sim, "+verilator+quiet", f"+prog={d}/prog", f"+trace={at('hw.trace')}", f"+status={at('hw.status')}",
+                    f"+out={at('hw.out')}", f"+stdin={at('stdin')}", f"+maxbundles={LIMIT}", "+maxcycles=1000000", "+stats"],
+                         capture_output=True, check=True, text=True)
+    clocks = {m[2]: int(m[1]) for m in re.finditer(r"^ *(\d+) +[\d.]+%  (.*)$", run.stdout, re.M)}
+    got = open(at("hw.trace")).read().splitlines()
+    hw = open(at("hw.status")).read().strip()
+    out = open(at("hw.out"), "rb").read()
+    # the hardware has fewer frames and less memory than msim
+    short = hw.startswith(("fault 8 ", "fault 10 "))
+    err = None
+    for i, (a, b) in enumerate(zip(want, got)):
+        if a != b:
+            err = f"bundle trace differs at line {i + 1}"
+            break
+    if not err and not short:
+        if status.startswith("fault 7 ") and hw.startswith("fault 7 "):
+            hw = status             # a wrong result count: msim names the call, the hardware the retn
+        if limit and hw != "limit" or not limit and hw != status:
+            err = f"msim: {status}, rtl: {hw}"
+        elif not limit and (len(want) != len(got) or ref.stdout != out):
+            err = f"{len(want)} and {len(got)} trace lines, or the output differs"
+    if err:
+        with open(at("ref.trace"), "w") as f:
+            f.write("\n".join(want) + "\n")
+        return f"seed {seed}: {err}", len(got), clocks
+    shutil.rmtree(d)
+    return None, len(got), clocks
+
+
+def main():
+    sim, bins, first, count = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+    jobs = int(sys.argv[5]) if len(sys.argv) > 5 else 4
+    bad = bundles = 0
+    where = collections.Counter()
+    with ThreadPoolExecutor(jobs) as ex:
+        for err, n, clocks in ex.map(lambda s: one(sim, bins, s), range(first, first + count)):
+            bundles += n
+            where.update(clocks)
+            if err:
+                bad += 1
+                if bad <= 20:
+                    print(err, flush=True)
+    print(f"fuzz: {count} programs, {bundles} bundles, {bad} failed")
+    print("clocks spent on: " + ", ".join(f"{w} {n}" for w, n in where.most_common()))
+    sys.exit(bad != 0)
+
+
+if __name__ == "__main__":
+    main()

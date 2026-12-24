@@ -1,0 +1,1604 @@
+// millet_core — a pipelined implementation of the Millet ISA (docs/ISA.md).
+//
+// Up to one bundle per clock, all four slots at once, in order:
+//
+//   F  fetch    read a bundle and its link word; predict the next address
+//   D  decode   belt positions become register names; drops, conform, rescue,
+//               calls and returns happen here, on names only
+//   R  read     operands from the registers or from the results on their way
+//   X  execute  both ALUs; the memory address; branches resolve
+//   Y  memory   data memory and scratchpad answer; stores and faults happen
+//   Z  write    results go to the registers
+//
+// The bundles say what runs in parallel and when each result lands, so there
+// are no dependency checks and nothing is reordered: the hardware only has to
+// deliver each result by the bundle the ISA promises it in. A result that is
+// ready goes straight to the reader (1 bundle for an ALU op, 3 for mul, load
+// and fill). Only a division can be late; the bundle it lands in waits.
+//
+// The belt holds no values. It is 16 names of registers: an op gets a fresh
+// register at D, a drop shifts the names, conform and rescue permute them. The
+// registers are three banks of 64, one per result-producing slot (A0, A1, M),
+// so each bank has one writer.
+//
+// A frame owns a run of registers in each bank. A call saves the 16 names and
+// the results in flight as one record and starts the callee's run after the
+// caller's; a return drops the callee's. Arguments and results are copied to
+// the other frame by whichever A slots the bundle leaves empty. When a bank is
+// full, the oldest frame's values go to block RAM (`spill`), and they come
+// back when a return reaches that frame (`restore`).
+//
+// Branches are predicted at F. X finds a misprediction and D goes back to the
+// state it had after the branch; that costs 4 clocks. Faults, stores and
+// everything else that cannot be undone happen after X.
+//
+// Slow path: sys, calli, and returns that need a restore stop D until the
+// pipeline is empty and then run as a sequence of steps.
+//
+// The program memories have two halves. With HAS_MON the lower one holds the
+// monitor (mon.mil, from the hex files in MON) and the core starts there; the
+// monitor writes a program into the upper half through the address windows
+// below, `sys 6` runs it, and when it stops the monitor starts again. Without
+// HAS_MON the testbench preloads the upper half and the core runs only that.
+`default_nettype none
+module millet_core #(
+    parameter CODE_AW  = 10,
+    parameter EBB_AW   = 10,
+    parameter FUNC_AW  = 10,
+    parameter MEM_AW   = 15,   // data memory window [0, 2^MEM_AW)
+    parameter DEPTH_AW = 6,    // 2^DEPTH_AW - 1 nested calls
+    parameter BK_AW    = 11,   // values the spilled frames can hold
+    parameter HAS_MON  = 0,
+    parameter MON      = ""    // directory of the monitor's hex files (mhex)
+) (
+    input  wire        clk,
+    input  wire        rst,
+    // sys write: one byte at a time, fd 1 (out_err=0) or fd 2 (out_err=1)
+    output wire        out_valid,
+    output wire [7:0]  out_byte,
+    output reg         out_err,
+    input  wire        out_ready,
+    // sys read from fd 0
+    input  wire        in_valid,
+    input  wire [7:0]  in_byte,
+    input  wire        in_eof,
+    output wire        in_ready,
+    // final status, held once done rises
+    output reg         done,
+    output reg  [1:0]  why,      // 0 exit, 1 halt, 2 fault
+    output reg  [7:0]  code,     // exit code, or fault number (F_* below)
+    output reg  [15:0] stop_pc,  // bundle that stopped
+    output wire        user      // a program the monitor loaded is running
+);
+    // ---- encodings ----------------------------------------------------------
+    localparam [1:0] T_VAL = 2'd0, T_NONE = 2'd1, T_NAR = 2'd2;
+    localparam [65:0] NONEV = {T_NONE, 64'd0};
+    localparam [7:0] OP_CON = 8'h15, OP_MOV = 8'h1f,   // OP_MOV: internal, not in the ISA
+                     OP_LOAD = 8'h20, OP_STORE = 8'h21, OP_SPILL = 8'h22, OP_FILL = 8'h23;
+
+    // Fault numbers, reported in `code` when why == 2.
+    localparam [7:0] F_RUNOFF = 1,   // pc past the end of the code
+                     F_ILL    = 2,   // unknown opcode, op in the wrong slot, load delay below 3
+                     F_POISON = 3,   // store / branch / sys / indirect target realized a NaR or None
+                     F_BRANGE = 4,   // branch target out of range
+                     F_CRANGE = 5,   // call target out of range
+                     F_ARITY  = 6,   // call argument count != callee arity
+                     F_NRES   = 7,   // calli / retn result count mismatch
+                     F_DEPTH  = 8,   // too many nested calls, or too much for the spill memory
+                     F_MEM    = 10,  // store / sys read outside the memory window
+                     F_SYS    = 11,  // unknown sys code or fd
+                     F_UNBACK = 12,  // sys write from an unbacked address
+                     F_BRI    = 13;  // indirect branch without the entry arity live
+
+    localparam PCW = CODE_AW, HIST = 8;
+
+    // ---- program memories -----------------------------------------------------
+    // Index {usr, i}: the monitor's half, then the loaded program's.
+    reg [127:0] code_mem [0:(2<<CODE_AW)-1];  // {F, M, A1, A0}
+    reg [31:0]  link_mem [0:(2<<CODE_AW)-1];  // the loader's link word, see below
+    reg [31:0]  ebb_mem  [0:(2<<EBB_AW)-1];   // {arity[4:0] @16, bundle[15:0]}, for bri
+    reg [31:0]  func_mem [0:(2<<FUNC_AW)-1];  // {nres @20, arity @16, bundle[15:0]}, for calli
+    reg [15:0]  mcfg     [0:3];               // n_bundles, n_ebbs, n_funcs, entry bundle
+    reg [15:0]  ucfg     [0:3];               // the same for the loaded program
+    reg [(1<<(MEM_AW-12))-1:0] pages;         // 4 KB pages that are backed
+    reg         mon;                          // running the monitor
+    wire        usr = !mon;
+    assign      user = usr;
+    // Link word: [4:0] arity and [5] set if an EBB starts at this bundle;
+    // [31:16] the bundle this one's direct branch or call goes to, [7:6] what
+    // is wrong with it (1 no such target, 2 argument count), [9:8] the
+    // callee's result count. The loader (mhex) fills it in, so that fetch can
+    // follow a branch without looking anything up.
+
+    generate if (HAS_MON) begin : rom
+        initial begin
+            $readmemh({MON, "/code.hex"}, code_mem);
+            $readmemh({MON, "/link.hex"}, link_mem);
+            $readmemh({MON, "/ebb.hex"}, ebb_mem);
+            $readmemh({MON, "/func.hex"}, func_mem);
+            $readmemh({MON, "/cfg.hex"}, mcfg);
+        end
+    end endgenerate
+`ifndef SYNTHESIS
+    // The core testbench preloads a program, from mhex's hex files.
+    initial begin : preload
+        string d;
+        reg pg [0:(1<<(MEM_AW-12))-1];
+        if ($value$plusargs("prog=%s", d)) begin
+            $readmemh({d, "/code.hex"}, code_mem, 1<<CODE_AW);
+            $readmemh({d, "/link.hex"}, link_mem, 1<<CODE_AW);
+            $readmemh({d, "/ebb.hex"}, ebb_mem, 1<<EBB_AW);
+            $readmemh({d, "/func.hex"}, func_mem, 1<<FUNC_AW);
+            $readmemh({d, "/cfg.hex"}, ucfg);
+            $readmemh({d, "/pages.hex"}, pg);
+            for (int j = 0; j < (1<<(MEM_AW-12)); j = j + 1) pages[j] = pg[j];
+        end
+    end
+`endif
+    wire [15:0] n_bundles = mon ? mcfg[0] : ucfg[0];
+    wire [15:0] n_ebbs    = mon ? mcfg[1] : ucfg[1];
+    wire [15:0] n_funcs   = mon ? mcfg[2] : ucfg[2];
+    wire [15:0] entry_pc  = mon ? mcfg[3] : ucfg[3];
+
+    // ---- small functions ------------------------------------------------------
+    function [15:0] mask(input [4:0] k);
+        integer j;
+        for (j = 0; j < 16; j = j + 1) mask[j] = k > j;
+    endfunction
+    function [1:0] older(input [1:0] a);       // an age one clock on; 0: in the registers
+        older = a == 2'd0 ? 2'd0 : a + 2'd1;
+    endfunction
+    function [65:0] nar(input [1:0] kind, input [15:0] at);
+        nar = {T_NAR, 30'd0, kind, 16'd0, at};
+    endfunction
+
+    // A belt entry, the name of a value: {age, valid, bank, register}. Not
+    // valid means None. The age says where the value is when the bundle now in
+    // D gets to R: 1 leaving X, 2 in Y, 3 in Z, 0 in the registers.
+    localparam EW = 11;
+    localparam [EW-1:0] NOENT = 0;
+
+    // ---- pipeline-wide control ------------------------------------------------
+    reg            rd_v;          // fetch goes to rd_pc
+    reg [PCW-1:0]  rd_pc;
+    reg            rd_x;          // ... because a branch, now in Y, was mispredicted
+    reg            rd_dep;        // ... and the return stack is at `depth` again
+    reg            stop_q;        // the program stopped: everything in the pipeline is void
+    wire           flush = rd_x || stop_q;
+
+    // ==== F: fetch ==============================================================
+    reg            f_v;           // code_q holds the bundle at f_pc
+    reg [PCW-1:0]  f_pc;
+    reg [127:0]    code_q;
+    reg [31:0]     link_q;
+    // Two-bit counters, by bundle and by which way the last branches went.
+    // What a bundle's own fetch did not know yet (the branch right before it)
+    // is left out, always, so the same path finds the same counter.
+    (* ram_style = "block" *) reg [1:0] bht [0:(1<<CODE_AW)-1];
+    reg [1:0]      bht_q;
+    reg [HIST-1:0] hist;
+    reg [PCW-1:0]  f_bi;                     // which counter
+    integer bi;
+    initial for (bi = 0; bi < (1<<CODE_AW); bi = bi + 1) bht[bi] = 2'b10;
+
+    reg [PCW-1:0]  ras [0:(1<<DEPTH_AW)-1];  // where calls return to; only a prediction
+    reg [DEPTH_AW-1:0] f_dep, f_top;         // f_top = f_dep - 1
+    wire [PCW-1:0] f_next = f_pc + 1'b1;
+
+    wire        ir_take;          // D can take the fetched bundle
+    wire [5:0]  fo      = code_q[125:120];
+    wire        f_cond  = fo == 6'h31 || fo == 6'h32;
+    wire        f_call  = fo == 6'h33;
+    wire        f_ret   = fo == 6'h34;
+    wire        f_calli = fo == 6'h3f;
+    wire        f_bri   = fo == 6'h3e;
+    wire        f_jump  = fo == 6'h30 || f_call || f_cond && bht_q[1];
+    wire [PCW-1:0] npc  = rd_v ? rd_pc : f_jump ? link_q[16 +: PCW] : f_ret ? ras[f_top] : f_next;
+    wire        f_go    = rd_v || ir_take;
+    wire [PCW-1:0] bix  = npc ^ {hist, {(PCW-HIST){1'b0}}};
+
+    always @(posedge clk) begin
+        if (f_go) begin
+            code_q <= code_mem[{usr, npc}];
+            link_q <= link_mem[{usr, npc}];
+            bht_q  <= bht[bix];
+            f_bi   <= bix;
+        end
+        if (rst || stop_q) f_v <= 1'b0;
+        else if (rd_v) f_v <= 1'b1;
+        else if (ir_take && (f_bri || f_calli)) f_v <= 1'b0;   // wait for the target
+        if (f_go) f_pc <= npc;
+        if (x_mis) hist <= x_hist;
+        else if (rd_x) hist <= {hist[HIST-2:0], y_taken};
+        else if (!rd_v && ir_take && f_v && f_cond) hist <= {hist[HIST-2:0], bht_q[1]};
+        if (rd_v) begin
+            if (rd_x) begin f_dep <= y_dep; f_top <= y_dep - 1'b1; end
+            else if (rd_dep) begin f_dep <= depth; f_top <= depth - 1'b1; end
+        end else if (ir_take && f_v) begin
+            if (f_call || f_calli) begin
+                ras[f_dep] <= f_next;
+                f_dep <= f_dep + 1'b1; f_top <= f_dep;
+            end else if (f_ret) begin
+                f_dep <= f_top; f_top <= f_top - 1'b1;
+            end
+        end
+    end
+
+    // ---- decode, on the way into the bundle register ----
+    wire [31:0] q0 = code_q[31:0], q1 = code_q[63:32], qm = code_q[95:64], qf = code_q[127:96];
+    wire        q0r = q0[31:24] != 0, q1r = q1[31:24] != 0;
+    wire        qmld = qm[31:24] == OP_LOAD, qmfi = qm[31:24] == OP_FILL;
+    wire        qill = q0[31:29] != 0 || &q0[28:27] && q0[26:24] != 0          // above 0x18
+                    || q1[31:29] != 0 || &q1[28:27] && q1[26:24] != 0
+                    || qm[31:24] != 0 && qm[31:26] != 6'b001000 || qmld && qm[19:16] < 4'd3
+                    || qf[31:24] != 0 && qf[31:28] != 4'h3;
+    // Copies to another frame, by calls and returns. They fit in the A slots
+    // the bundle leaves empty, or take a clock of their own.
+    wire        qcr  = &fo[5:4] && (&fo[3:0] || !fo[3] && fo[2] != fo[1] && fo[1] == fo[0]);  // 33, 34, 3f
+    wire [1:0]  qc   = qf[23:22];                           // how many operands, if so
+    wire        qa1  = q0r && !q1r;                         // only A1 is empty
+    wire        qfit = !qcr || qc == 0 || qc == 1 && !(q0r && q1r) || qc == 2 && !q0r && !q1r;
+    wire        qmv0 = qcr && (qc[1] || qc[0] && !qa1);     // the first through A0
+    wire        qmv1 = qcr && (qc[1] || qc[0] && qa1);      // the second through A1, or the only one
+    wire        qshape = qf[31:28] == 4'h3 && qf[27:24] >= 4'h5 && qf[27:24] <= 4'hb;
+    wire        qresc  = qf[27:24] == 4'hb;
+    wire        qsys   = fo == 6'h3c;
+    wire        qrun   = {{(16-PCW){1'b0}}, f_pc} >= n_bundles;
+    wire        qodd   = qill || qrun || f_calli || qsys;   // starts with something else than its ops
+
+    // conform1..6 name their positions; rescue keeps position i if its bit is
+    // set, at the place that says how many set bits are below it: those since
+    // position 0, 5 or 10 (or 15) are counted here, D adds the rest
+    wire [15:0] qm16 = qf[23:8];
+    reg [15:0][2:0] qpart;
+    always @* for (int i = 0; i < 16; i = i + 1) begin
+        qpart[i] = 0;
+        for (int j = 0; j < 16; j = j + 1)
+            if (j < i && j >= (i == 15 ? 10 : i - i % 5)) qpart[i] = qpart[i] + {2'd0, qm16[j]};
+    end
+    wire [2:0]  qp5 = ones5(qm16[4:0]), qp10 = ones5(qm16[9:5]);
+    function [2:0] ones5(input [4:0] v);
+        ones5 = {1'b0, {1'b0, v[0]} + {1'b0, v[1]}} + {1'b0, {1'b0, v[2]} + {1'b0, v[3]}} + {2'd0, v[4]};
+    endfunction
+
+    // ==== D: decode =============================================================
+    reg            ir_v;
+    reg [PCW-1:0]  ir_pc;
+    reg [127:0]    ir_w;
+    reg [15:0]     ir_em;                    // belt positions that survive entering the EBB
+    reg [PCW-1:0]  ir_tpc;                   // direct target
+    reg [1:0]      ir_tst, ir_tnres;
+    reg [1:0]      ir_ctr;                   // the prediction, its counter, the history before it
+    reg [PCW-1:0]  ir_bi;
+    reg [HIST-1:0] ir_hist;
+    reg            ir_go;                    // the whole bundle can go at once
+    reg            ir_prq;                   // ... after a step that copies what does not fit
+    reg            ir_bad;                   // an op that is not one, or past the end
+    reg            ir_run;
+    reg            a0r, a1r, a0md, a1md, a0dv, a1dv, dfuse, mres, mld, mst, msp, mfi;
+    reg            fk_br, fk_cond, fk_brf, fk_call, fk_calli, fk_ret, fk_shape, fk_sys, fk_halt, fk_bri;
+    reg [1:0]      ir_n;                     // operands to copy
+    reg            ir_alt;
+    reg            ir_rd;                    // first read F's operands (sys, calli)
+    reg            ir_pre2;                  // a second step of copies
+    reg            ir_u0, ir_u0b, ir_u1;     // registers the copies take: one in bank 0, two, one in bank 1
+    reg            mv0, mv1, mv0c;           // copies in this step; mv0c: it is the third
+    reg            ir_sret;                  // return the slow way
+    reg [7:0]      ir_cf;                    // calli: what is wrong with the target
+    reg [15:0][2:0] ir_part;                 // see qpart
+    reg [2:0]      ir_p5;                    // set bits below position 5, below 10
+    reg [3:0]      ir_p10;
+    reg [15:0][3:0] ir_rank;
+    always @* for (int i = 0; i < 16; i = i + 1)
+        ir_rank[i] = {1'b0, ir_part[i]} + (i < 5 ? 4'd0 : i < 10 ? {1'b0, ir_p5} : ir_p10);
+    reg            ir_resc;
+    reg            a0nl, a1nl;               // an op that drops its result in this very bundle
+    reg            ir_dv, ir_mls;            // has a division; a load or store
+    reg [3:0]      pmx, pmy, pfx;            // belt positions, for this step
+    wire [31:0]    w0 = ir_w[31:0], w1 = ir_w[63:32], wm = ir_w[95:64], wf = ir_w[127:96];
+    wire [3:0]     arg0 = fk_ret || !ir_cis ? wf[21:18] : wf[19:16];
+    wire [3:0]     arg1 = fk_ret || !ir_cis ? wf[17:14] : wf[15:12];
+    wire [3:0]     arg2 = fk_ret || !ir_cis ? wf[13:10] : wf[11:8];
+    reg            ir_cis;                   // it was a calli
+    wire [3:0]     p0x = !mv0 ? w0[23:20] : mv0c ? arg2 : arg0;
+    wire [3:0]     p1x = !mv1 ? w1[23:20] : ir_alt ? arg0 : arg1;
+
+    // ---- the frame's state: everything a misprediction has to bring back ----
+    reg [15:0]       mv, ml;                 // belt: valid, live (dropped, though maybe None)
+    reg [15:0][7:0]  mt;                     // belt: {bank, register}
+    reg [15:0][1:0]  ma;                     // belt: age
+    // results in flight, by how many bundles ago they were issued
+    reg [14:1]       pm_v;                   // loads and fills
+    reg [14:1][3:0]  pm_d;                   // their delay
+    reg [14:1][5:0]  pm_t;
+    reg [2:1]        pm_3, pa_m0, pa_m1;     // lands two bundles after its issue: load of delay 3, fill, mul
+    reg [7:1]        pa_v0, pa_v1, pa_d0, pa_d1;     // mul and div; pa_d: it is a div
+    reg [7:1][5:0]   pa_t0, pa_t1;
+    reg [1:0]        age1, age2;             // of the ops one and two bundles ago
+    // the result due in this bundle that was issued three or more bundles ago
+    reg              lr_v, lr_more, lr_div;  // more: there is another
+    reg [7:0]        lr_t;
+    reg [15:3]       lr_oh;                  // which: 14:3 a load's row, 15 and none: div
+    reg              lr_d1;                  // the div is A1's
+    // registers: this frame's start, its size, and two that are free to use
+    reg [2:0][5:0]   st, ah, vh, f0p, f1p;   // vh: how far free registers were handed out
+    reg [2:0][4:0]   ap;                     // the next one to look at, counted from st
+    reg [2:0][5:0]   vp;                     // ... and which register that is
+    reg [2:0]        f0v, f0n, f1v, f1n;     // n: never used, using it makes the frame bigger
+    reg [2:0][6:0]   below;                  // registers of the callers, in the banks
+    reg [DEPTH_AW-1:0] depth;
+    reg [1:0]        xn;                     // this frame's declared result count
+
+    localparam SW = 16+16+128 + 6 + 14+56+84 + 28+84 + 1+1+1+8+13+1 + 18*6+15+12 + 21 + DEPTH_AW + 2;
+    wire [SW-1:0] state = {mv, ml, mt, pm_3, pa_m0, pa_m1, pm_v, pm_d, pm_t, pa_v0, pa_v1, pa_d0, pa_d1, pa_t0, pa_t1,
+                           lr_v, lr_more, lr_div, lr_t, lr_oh, lr_d1,
+                           st, ah, vh, vp, f0p, f1p, ap, f0v, f0n, f1v, f1n, below, depth, xn};
+    reg  [SW-1:0] snap1, snap2;              // after the bundles in X and in Y
+    always @(posedge clk) begin snap1 <= state; snap2 <= snap1; end
+
+    // not brought back: only ever changed when nothing is speculative
+    reg [DEPTH_AW-1:0] lo;                   // the oldest frame whose values are in the banks
+    reg [BK_AW-1:0]    bsp;                  // spill memory in use
+    reg [1:0]          since;                // clocks since the last call, up to 2
+
+    // ---- D's own steps ----
+    localparam [4:0]
+        D_BOOT = 0, D_RUN = 1, D_HELD = 2, D_LRX = 3, D_LRN = 4, D_CALLI = 5, D_RETP = 6, D_RETR = 7,
+        D_RETW = 8, D_REST2 = 10, D_POP = 11, D_RES = 12, D_END = 13, D_SPILL = 14, D_SPILL1 = 15,
+        D_SPILL2 = 16, D_SPILL3 = 17, D_SYS = 18, D_PAGE = 19, D_WRITE = 20, D_READ = 21, D_GETC = 22, D_PUTC = 23,
+        D_ROOM = 24, D_HALT = 25, D_DONE = 26, D_PAGE2 = 27;
+    (* fsm_encoding = "one-hot" *) reg [4:0] ds;
+
+    // ---- drops: which results land at the end of this bundle, oldest first ----
+    wire [15:0] ev = mv & ir_em, el = ml & ir_em;     // the belt as this bundle sees it
+    wire [5:0]  cv = {a1nl, a0nl, pm_3[2], pa_m1[2], pa_m0[2], lr_v};
+    wire [5:0][EW-1:0] ce = {{2'd1, 1'b1, 2'd1, f0p[1]}, {2'd1, 1'b1, 2'd0, f0p[0]},
+                             {older(age2), 1'b1, 2'd2, pm_t[2]}, {older(age2), 1'b1, 2'd1, pa_t1[2]},
+                             {older(age2), 1'b1, 2'd0, pa_t0[2]}, {2'd0, 1'b1, lr_t}};
+    reg [6:0]  nd;                                    // how many, one bit per possible count
+    reg [5:0][EW-1:0]  nl;                            // the new b0, b1, ...
+    reg [15:0][EW-1:0] ent, post, post2, retm, argm;
+    reg [15:0]         postl, cliv, shap;             // live after the drops; if reshaped; after that too
+    wire [2:0]         cfn = wf[26:24] - 3'd4;        // conform1..6 is 0x35..0x3a
+    reg [15:0][15:0]   keep;                          // keep[j][i]: position i goes to j
+    always @* begin
+        nd = 7'd1;
+        nl = 0;
+        for (int i = 5; i >= 0; i = i - 1) begin              // the youngest becomes b0
+            for (int j = 0; j < 6; j = j + 1) nl[j] = nl[j] | (ce[i] & {EW{cv[i] && nd[j]}});
+            nd = cv[i] ? nd << 1 : nd;
+        end
+        for (int i = 0; i < 16; i = i + 1) ent[i] = {older(ma[i]), ev[i], mt[i]};
+        for (int i = 0; i < 16; i = i + 1) begin
+            post[i]  = i < 6 ? nl[i % 6] : NOENT;
+            postl[i] = 0;
+            for (int j = 0; j <= 6; j = j + 1) begin
+                if (i >= j) post[i] = post[i] | (ent[(i - j) & 15] & {EW{nd[j]}});
+                postl[i] = postl[i] | nd[j] & (i < j || el[(i - j) & 15]);
+            end
+        end
+        for (int j = 0; j < 16; j = j + 1) begin
+            cliv[j] = 0;
+            post2[j] = NOENT;
+            for (int i = 0; i < 16; i = i + 1) begin
+                keep[j][i] = !fk_shape ? i == j
+                           : ir_resc ? wf[8 + i] && ir_rank[i] == j : j < 6 && j[2:0] < cfn && wf[(20 - 4*j) & 31 +: 4] == i;
+                if (i >= j || j < 6) begin
+                    post2[j] = post2[j] | (post[i] & {EW{keep[j][i]}});
+                    cliv[j]  = cliv[j] | keep[j][i];
+                end
+            end
+        end
+        shap = fk_shape ? cliv : postl;
+    end
+    // ---- the results in flight, one bundle on ----
+    // lr for the bundle after this one (next) or, after dropping one of
+    // several, for this one again.
+    reg [14:3]       due_m;
+    reg [1:0]        due_d;
+    reg [14:3][5:0]  due_t;
+    reg [1:0][5:0]   due_dt;
+    wire             lr_next = ds != D_LRN;
+    reg              ln_v, ln_more, ln_div, ln_d1;
+    reg [7:0]        ln_t;
+    reg [15:3]       ln_oh;
+    always @* begin
+        for (int i = 3; i <= 14; i = i + 1) begin
+            due_m[i] = lr_next ? pm_v[i-1] && pm_d[i-1] == i + 1 : pm_v[i] && pm_d[i] == i + 1;
+            due_t[i] = lr_next ? pm_t[i-1] : pm_t[i];
+        end
+        due_d[0]  = lr_next ? pa_v0[6] && pa_d0[6] : pa_v0[7] && pa_d0[7];
+        due_d[1]  = lr_next ? pa_v1[6] && pa_d1[6] : pa_v1[7] && pa_d1[7];
+        due_dt[0] = lr_next ? pa_t0[6] : pa_t0[7];
+        due_dt[1] = lr_next ? pa_t1[6] : pa_t1[7];
+        // oldest first; at seven bundles ago A0's div, A1's div, then the load
+        ln_v = 0; ln_more = 0; ln_div = 0; ln_d1 = 0; ln_t = 0; ln_oh = 0;
+        for (int i = 3; i <= 14; i = i + 1) begin
+            if (due_m[i]) begin
+                ln_more = ln_v; ln_v = 1; ln_div = 0;
+                ln_t = {2'd2, due_t[i]};
+                ln_oh = 0; ln_oh[i] = 1;
+            end
+            if (i == 7)
+                for (int j = 1; j >= 0; j = j - 1)
+                    if (due_d[j]) begin
+                        ln_more = ln_v; ln_v = 1; ln_div = 1; ln_d1 = j == 1;
+                        ln_t = {1'b0, j == 1, due_dt[j]};
+                        ln_oh = 0; ln_oh[15] = 1;
+                    end
+        end
+    end
+
+    // ---- a caller's record ----
+    localparam RW = 16+16+128 + 6 + 14+56+84 + 28+84 + 1+1+1+8+13+1 + 18*6+15+12 + 2 + PCW;
+    reg [RW-1:0] rec_mem [0:(1<<DEPTH_AW)-1];
+    reg [DEPTH_AW-1:0] ra;                            // the caller's, or the oldest frame's for a spill
+    always @(posedge clk)
+        if (rd_x) ra <= snap2[2 +: DEPTH_AW] - 1'b1;
+        else if (fin_call) ra <= depth;
+        else if (fin_ret || ds == D_POP) ra <= ra - 1'b1;
+        else if (ds == D_SPILL || ds == D_SPILL1 || ds == D_SPILL2) ra <= lo;
+        else ra <= depth - 1'b1;
+    wire [RW-1:0] rec = rec_mem[ra];
+    wire [15:0]      c_mv, c_ml;
+    wire [15:0][7:0] c_mt;
+    wire [2:1]       c_pm_3, c_pa_m0, c_pa_m1;
+    wire [14:1]      c_pm_v;   wire [14:1][3:0] c_pm_d;   wire [14:1][5:0] c_pm_t;
+    wire [7:1]       c_pa_v0, c_pa_v1, c_pa_d0, c_pa_d1;  wire [7:1][5:0]  c_pa_t0, c_pa_t1;
+    wire             c_lr_v, c_lr_more, c_lr_div, c_lr_d1;
+    wire [7:0]       c_lr_t;   wire [15:3]      c_lr_oh;
+    wire [2:0][5:0]  c_st, c_ah, c_vh, c_vp, c_f0p, c_f1p;
+    wire [2:0][4:0]  c_ap;
+    wire [2:0]       c_f0v, c_f0n, c_f1v, c_f1n;
+    wire [1:0]       c_xn;
+    wire [PCW-1:0]   c_rpc;
+    assign {c_mv, c_ml, c_mt, c_pm_3, c_pa_m0, c_pa_m1, c_pm_v, c_pm_d, c_pm_t, c_pa_v0, c_pa_v1, c_pa_d0, c_pa_d1, c_pa_t0, c_pa_t1,
+            c_lr_v, c_lr_more, c_lr_div, c_lr_t, c_lr_oh, c_lr_d1,
+            c_st, c_ah, c_vh, c_vp, c_f0p, c_f1p, c_ap, c_f0v, c_f0n, c_f1v, c_f1n, c_xn, c_rpc} = rec;
+
+    // the same, as they are after this bundle
+    reg [15:0][7:0]  postt;  reg [15:0] postv;
+    wire [14:1]      pm_vn = {pm_v[13:3] & ~lr_oh[13:3], pm_v[2] && !pm_3[2], pm_v[1], mres};
+    wire [2:1]       pm_3n  = {pm_3[1], mfi || mld && wm[19:16] == 4'd3};
+    wire [2:1]       pa_m0n = {pa_m0[1], a0md && !a0dv}, pa_m1n = {pa_m1[1], a1md && !a1dv};
+    wire [14:1][3:0] pm_dn = {pm_d[13:1], mfi ? 4'd3 : wm[19:16]};
+    wire [14:1][5:0] pm_tn = {pm_t[13:1], f0p[2]};
+    wire [7:1]       pa_v0n = {pa_v0[6:3], pa_v0[2] && pa_d0[2], pa_v0[1], a0md};
+    wire [7:1]       pa_v1n = {pa_v1[6:3], pa_v1[2] && pa_d1[2], pa_v1[1], a1md};
+    wire [7:1]       pa_d0n = {pa_d0[6:1], a0dv}, pa_d1n = {pa_d1[6:1], a1dv};
+    wire [7:1][5:0]  pa_t0n = {pa_t0[6:1], f0p[0]}, pa_t1n = {pa_t1[6:1], f0p[1]};
+    wire [2:0]       pop = {mres, a1r, a0r};          // registers this bundle's results take
+    reg [2:0][5:0]   ahn, cst;                        // the frame's size after them; a callee's start
+    // the free registers after a bundle that goes (G) and in a clock where none does (H)
+    localparam FW = 6+5+6+4 + 8+8;                    // vh, ap, vp, skips; two of valid, never used, which
+    reg [2:0][FW-1:0] fg, fh;
+    reg [2:0][5:0]   vhn, vpn, f0pn, f1pn;
+    reg [2:0][4:0]   apn;
+    reg [2:0]        f0vn, f0nn, f1vn, f1nn;
+    reg [2:0][3:0]   skn;
+    always @* begin
+        for (int i = 0; i < 16; i = i + 1) begin
+            postt[i] = post[i][7:0];
+            postv[i] = post[i][8];
+        end
+        for (int i = 0; i < 3; i = i + 1) begin
+            ahn[i] = ah[i] + {5'd0, pop[i] && f0n[i]};
+            cst[i] = st[i] + ahn[i];
+            {vhn[i], apn[i], vpn[i], skn[i], f0vn[i], f0nn[i], f0pn[i], f1vn[i], f1nn[i], f1pn[i]} = fg[i];
+        end
+    end
+    wire [RW-1:0] rec_w = {postv, postl, postt, pm_3n, pa_m0n, pa_m1n, pm_vn, pm_dn, pm_tn, pa_v0n, pa_v1n, pa_d0n, pa_d1n, pa_t0n, pa_t1n,
+                           ln_v, ln_more, ln_div, ln_t, ln_oh, ln_d1,
+                           st, ahn, vhn, vpn, f0pn, f1pn, apn, f0vn, f0nn, f1vn, f1nn, xn, ir_pc + 1'b1};
+    // Written a clock late: by then a branch just before it has resolved. (On
+    // a wrong path, a return and then a call would overwrite a live record.)
+    reg              rec_we;
+    reg [RW-1:0]     rec_q;
+    reg [DEPTH_AW-1:0] rec_wa;
+    always @(posedge clk) begin
+        rec_we <= fin_call && !flush;
+        rec_q  <= rec_w;
+        rec_wa <= depth;
+        if (rec_we && !flush) begin
+            rec_mem[rec_wa] <= rec_q;
+            cs_mem[rec_wa]  <= {f0v_q, rec_q[PCW-1:0]};
+        end
+    end
+    // What a return has to know early, read a clock ahead: where it goes, and
+    // whether the caller has free registers for the results.
+    localparam CW = 3 + PCW;
+    (* ram_style = "distributed" *) reg [CW-1:0] cs_mem [0:(1<<DEPTH_AW)-1];
+    reg [2:0]        f0v_q;                           // two of bank 0, one of bank 1
+    wire [2:0]       cs_f;
+    wire [PCW-1:0]   cs_pc;
+    reg              cs_full;                         // no register for a result of the bundle now in D
+    reg [PCW-1:0]    cs_rpc;
+    reg              resident;                        // the caller's values are in the banks
+    wire [DEPTH_AW-1:0] rb = ra - 1'b1;
+    assign {cs_f, cs_pc} = fin_ret ? cs_mem[rb] : cs_mem[ra];
+    always @(posedge clk) begin
+        f0v_q <= {f0vn[1], f1vn[0], f0vn[0]};
+        cs_rpc <= cs_pc;
+        cs_full <= (~cs_f & (ir_take ? {qmv1, qcr && qc == 2'd3, qmv0} : {ir_u1, ir_u0b, ir_u0})) != 0;
+        resident <= fin_call || lo != (fin_ret || ds == D_POP ? ra : depth);
+    end
+
+    // ---- copies to the other frame ----
+    // The first goes through A0 (or A1 when only that is empty), the second
+    // through A1, the third through A0 again.
+    wire [5:0]  dst0 = fk_ret ? (mv0c ? c_f1p[0] : c_f0p[0]) : cst[0] + {5'd0, mv0c};
+    wire [5:0]  dst1 = fk_ret ? c_f0p[1] : cst[1];
+    reg         ir_was2;                                             // the copies did not fit
+    reg  [1:0]  cg1, cg2;                                            // ages of the ones made earlier
+    always @(posedge clk) begin
+        cg1 <= d_pre && !mv0c ? 2'd1 : older(cg1);
+        cg2 <= d_pre && mv0c  ? 2'd1 : older(cg2);
+    end
+    wire [1:0]  xage = ir_was2 ? older(cg1) : 2'd1;
+    reg [2:0][EW-1:0] cop;                                           // the copies, first to last
+    always @* begin
+        cop[0] = {xage, 1'b1, 1'b0, ir_alt, ir_alt ? (fk_ret ? c_f0p[1] : cst[1]) : (fk_ret ? c_f0p[0] : cst[0])};
+        cop[1] = {xage, 1'b1, 2'd1, fk_ret ? c_f0p[1] : cst[1]};
+        cop[2] = {a0r ? older(cg2) : 2'd1, 1'b1, 2'd0, fk_ret ? c_f1p[0] : cst[0] + 6'd1};
+        for (int i = 0; i < 16; i = i + 1) begin
+            argm[i] = NOENT;
+            retm[i] = {2'd0, c_mv[i], c_mt[i]};
+        end
+        case (ir_n)
+            2'd0: ;
+            2'd1: begin argm[0] = cop[0]; retm[0] = cop[0]; end
+            2'd2: begin argm[1] = cop[0]; retm[1] = cop[0]; argm[0] = cop[1]; retm[0] = cop[1]; end
+            2'd3: begin argm[2] = cop[0]; retm[2] = cop[0]; argm[1] = cop[1]; retm[1] = cop[1];
+                        argm[0] = cop[2]; retm[0] = cop[2]; end
+        endcase
+        for (int i = 0; i < 16; i = i + 1)
+            for (int j = 1; j <= 3; j = j + 1)
+                if (ir_n == j && i >= j) retm[i] = {2'd0, c_mv[(i-j) & 15], c_mt[(i-j) & 15]};
+    end
+    wire [15:0] retl = c_ml << ir_n | mask({3'd0, ir_n});
+
+    // ---- can this bundle go? ----
+    reg         div_act;                                             // a division is on its way
+    reg         div_mine;                                            // ... and it is this frame's
+    reg         lr_dv;                                               // lr_v && lr_div
+    reg         zeroing;
+    reg         tight;                                               // some bank has no room for a callee
+    wire [7:0]  call_f   = ir_cis ? ir_cf : ir_tst == 2'd1 ? F_CRANGE : ir_tst == 2'd2 ? F_ARITY : 8'd0;
+    wire        ret0     = fk_ret && depth == 0;                     // the program's end
+    wire        ret_bad  = fk_ret && depth != 0 && wf[23:22] != xn;
+    wire        call_bad = fk_call && (call_f != 0 || &depth);
+    // after this bundle nothing runs
+    wire        last     = ret0 || ret_bad || call_bad || fk_halt || fk_br && ir_tst != 0;
+
+    wire        ret_new  = fk_ret && !ir_sret;
+    wire        ret_slow = !resident || div_mine && div_act || cs_full;
+    wire        no_reg   = (pop & ~f0v) != 0 || fk_sys && !f1v[0];
+    wire        stall    = no_reg || (ir_dv || lr_dv) && div_act || ir_mls && zeroing || fk_call && tight
+                         || ret_new && (ret_slow || since != 2'd2);
+
+    wire d_run  = ds == D_RUN;
+    wire d_dead = d_run && ir_v && ir_bad;                           // nothing in it may run
+    wire d_rd   = d_run && ir_v && !ir_bad && ir_rd;
+    wire d_slow = d_run && (ir_go || ir_prq) && ret_new && ret_slow && since == 2'd2;
+    wire d_pre  = d_run && ir_prq && !stall;
+    wire d_held = d_run && ir_go && !stall && lr_more;               // several old results land: one at a time
+    wire fin    = d_run && ir_go && !stall && !lr_more || ds == D_HELD && !(lr_dv && div_act);
+    wire fin_call = fin && fk_call;
+    wire fin_ret  = fin && ret_new;
+    wire fin_seq  = fin && (fk_sys || ir_sret);                      // the rest is a sequence of steps
+    wire ret_mis  = fin_ret && !(f_v && f_pc == cs_rpc);
+    always @(posedge clk)
+        // counts what the bundle in D may add to it
+        tight <= below[0] + {1'b0, ahn[0]} > 7'd57 || below[1] + {1'b0, ahn[1]} > 7'd57 || below[2] + {1'b0, ahn[2]} > 7'd57;
+
+    wire drop1;                                                      // drop one value: lr or a sys or slow result
+    wire step_done;                                                  // a sequence of steps is over
+    assign ir_take = !ir_v || fin && !fin_seq || step_done;
+
+    // ---- the bundle register ----
+    always @(posedge clk) begin
+        if (rst || flush || ds == D_BOOT) {ir_v, ir_go, ir_prq} <= 3'd0;
+        else if (ir_take) begin
+            ir_v   <= f_v && !rd_v && !ret_mis && !(step_done && fk_ret);
+            ir_go  <= f_v && !rd_v && !ret_mis && !(step_done && fk_ret) && !qodd && qfit;
+            ir_prq <= f_v && !rd_v && !ret_mis && !(step_done && fk_ret) && !qodd && !qfit;
+        end else if (d_rd) begin
+            ir_go  <= !ir_was2;
+            ir_prq <= ir_was2;
+        end else if (d_slow || d_pre && !ir_pre2) begin
+            ir_go  <= 1'b1;
+            ir_prq <= 1'b0;
+        end
+        if (ir_take) begin
+            ir_pc    <= f_pc;
+            ir_w     <= code_q;
+            ir_em    <= link_q[5] ? mask(link_q[4:0]) : 16'hffff;
+            ir_tpc   <= link_q[16 +: PCW];
+            ir_tst   <= link_q[7:6];
+            ir_tnres <= link_q[9:8];
+            ir_ctr   <= bht_q;
+            ir_bi    <= f_bi;
+            ir_hist  <= hist;
+            ir_run   <= qrun;
+            ir_bad   <= qill || qrun;
+            ir_u0    <= qmv0;
+            ir_u0b   <= qcr && qc == 2'd3;
+            ir_u1    <= qmv1;
+            a0nl     <= q0r && !(q0[31:24] >= 8'h09 && q0[31:24] <= 8'h0d);
+            a1nl     <= q1r && !(q1[31:24] >= 8'h09 && q1[31:24] <= 8'h0d);
+            ir_dv    <= q0[31:24] >= 8'h0a && q0[31:24] <= 8'h0d || q1[31:24] >= 8'h0a && q1[31:24] <= 8'h0d;
+            ir_mls   <= qm[31:25] == 7'b0010000;
+            a0r      <= q0r;
+            a1r      <= q1r;
+            a0md     <= q0[31:24] >= 8'h09 && q0[31:24] <= 8'h0d;
+            a1md     <= q1[31:24] >= 8'h09 && q1[31:24] <= 8'h0d;
+            a0dv     <= q0[31:24] >= 8'h0a && q0[31:24] <= 8'h0d;
+            a1dv     <= q1[31:24] >= 8'h0a && q1[31:24] <= 8'h0d;
+            // quotient and remainder of the same numbers: one division
+            dfuse    <= q0[23:16] == q1[23:16] && q0[24] == q1[24];
+            mres     <= qmld || qmfi;
+            mld      <= qmld;
+            mfi      <= qmfi;
+            mst      <= qm[31:24] == OP_STORE;
+            msp      <= qm[31:24] == OP_SPILL;
+            fk_br    <= fo == 6'h30;
+            fk_cond  <= f_cond;
+            fk_brf   <= fo == 6'h32;
+            fk_call  <= f_call;
+            fk_calli <= f_calli;
+            fk_ret   <= f_ret;
+            fk_shape <= qshape;
+            fk_sys   <= qsys;
+            fk_halt  <= fo == 6'h3d;
+            fk_bri   <= f_bri;
+            ir_cis   <= f_calli;
+            ir_cf    <= 8'd0;
+            ir_n     <= qcr ? qc : 2'd0;
+            ir_alt   <= qcr && qc == 2'd1 && qa1;
+            ir_rd    <= f_calli || qsys;
+            ir_was2  <= !qfit;
+            ir_pre2  <= qcr && qc == 2'd3 && q0r;
+            mv0      <= qmv0;
+            mv1      <= qmv1;
+            mv0c     <= 1'b0;
+            ir_sret  <= 1'b0;
+            ir_part  <= qpart;
+            ir_p5    <= qp5;
+            ir_p10   <= {1'b0, qp5} + {1'b0, qp10};
+            ir_resc  <= qresc;
+            pmx      <= qsys ? 4'd1 : qm[23:20];
+            pmy      <= qsys ? 4'd2 : qm[31:24] == OP_SPILL ? qm[17:14] : qm[19:16];
+            pfx      <= qsys ? 4'd0 : f_calli ? qf[7:4] : qf[23:20];
+        end else begin
+            if (d_rd || ds == D_RETR) begin
+                ir_rd <= 1'b0;
+                pmx   <= wm[23:20];
+                pmy   <= msp ? wm[17:14] : wm[19:16];
+            end
+            if (drop1) ir_em <= 16'hffff;            // it has been applied
+            if (d_pre) begin                         // on to the next step's copies
+                ir_pre2 <= 1'b0;
+                mv0     <= ir_n == 2'd3 && !(ir_was2 && mv0c);
+                mv0c    <= 1'b1;
+                mv1     <= 1'b0;
+            end
+            if (d_slow) begin
+                ir_sret <= 1'b1;
+                {mv0, mv1} <= 2'd0;
+                pfx <= wf[21:18];
+                pmx <= wf[17:14];
+                pmy <= wf[13:10];
+            end
+            if (ds == D_CALLI && y_v && y_rd) begin
+                ir_tpc   <= func_q[0 +: PCW];
+                ir_tnres <= func_q[21:20];
+                ir_cf    <= y_fp ? F_POISON : y_frng ? F_CRANGE : func_q[21:20] != wf[21:20] ? F_NRES
+                          : func_q[19:16] != {2'd0, wf[23:22]} ? F_ARITY : 8'd0;
+                fk_call  <= 1'b1;
+                fk_calli <= 1'b0;
+            end
+        end
+    end
+
+    // ---- free registers: look at one per bank and clock ----
+    // A register is free if the frame never used it, or if nothing names it:
+    // not the belt, not a result in flight, not the two already found.
+    reg [2:0]      fresh, vok, inuse;
+    reg [2:0][3:0] skips;                            // found in use, this time round
+    always @* begin
+        for (int i = 0; i < 3; i = i + 1) begin
+            fresh[i] = {1'b0, ap[i]} == vh[i];
+            inuse[i] = f0v[i] && f0p[i] == vp[i] || f1v[i] && f1p[i] == vp[i];
+            for (int j = 0; j < 16; j = j + 1) if (mv[j] && mt[j] == {i[1:0], vp[i]}) inuse[i] = 1;
+            if (i == 2) for (int j = 1; j <= 14; j = j + 1) if (pm_v[j] && pm_t[j] == vp[i]) inuse[i] = 1;
+            if (i == 0) for (int j = 1; j <= 7; j = j + 1) if (pa_v0[j] && pa_t0[j] == vp[i]) inuse[i] = 1;
+            if (i == 1) for (int j = 1; j <= 7; j = j + 1) if (pa_v1[j] && pa_t1[j] == vp[i]) inuse[i] = 1;
+            vok[i] = fresh[i] ? below[i] + {2'd0, ap[i]} < 7'd64 : !inuse[i];
+        end
+    end
+    wire [2:0] vblock = fresh & ~vok;                // only a spill can help
+    wire       starved = (pop & ~f0v & vblock) != 0 || fk_sys && !f1v[0] && vblock[0];
+
+    // The two found and the search for more, after n of the two are used.
+    function [FW-1:0] refill(input n, input [7:0] f0, input [7:0] f1, input [5:0] v, input [4:0] a, input [5:0] p,
+                             input [3:0] sk, input [5:0] start, input isnew, input ok, input block);
+        reg [7:0] g0, g1;
+        reg       wrap;
+        begin
+            g0 = n ? f1 : f0;
+            g1 = {f1[7] && !n, f1[6:0]};
+            wrap = a == 5'd15 && v <= 6'd16 && (isnew || sk < 4'd6);
+            if (g1[7]) refill = {v, a, p, sk, g0, g1};
+            else begin
+                if (ok && !g0[7]) g0 = {1'b1, isnew, p};
+                else if (ok)      g1 = {1'b1, isnew, p};
+                // round and round in 16 registers, or in 32 if many of 16 are in use
+                refill = {v + {5'd0, ok && isnew},
+                          block ? a : wrap ? 5'd0 : a + 5'd1, block ? p : wrap || &a ? start : p + 6'd1,
+                          block ? sk : a[3:0] == 4'd15 ? 4'd0 : sk + {3'd0, !ok && !(&sk)}, g0, g1};
+            end
+        end
+    endfunction
+    wire [2:0] popx = ds == D_RES ? 3'b001 : pop;    // a step's own result
+    always @* for (int b = 0; b < 3; b = b + 1) begin
+        fg[b] = refill(popx[b], {f0v[b], f0n[b], f0p[b]}, {f1v[b], f1n[b], f1p[b]}, vh[b], ap[b], vp[b], skips[b],
+                       st[b], fresh[b], vok[b], vblock[b]);
+        fh[b] = refill(1'b0, {f0v[b], f0n[b], f0p[b]}, {f1v[b], f1n[b], f1p[b]}, vh[b], ap[b], vp[b], skips[b],
+                       st[b], fresh[b], vok[b], vblock[b]);
+    end
+
+    // ---- the state's next value ----
+    wire [EW-1:0] drop_e = ds == D_RES ? {2'd0, 1'b1, 2'd0, f0p[0]} : {2'd0, 1'b1, lr_t};
+    // what the belt becomes if it changes
+    reg [15:0][EW-1:0] belt_n;
+    reg [15:0]         ml_n;
+    always @* begin
+        for (int i = 0; i < 16; i = i + 1)
+            belt_n[i] = ds == D_BOOT ? NOENT
+                      : ds == D_POP ? {2'd0, c_mv[i], c_mt[i]}
+                      : ds == D_LRX || ds == D_RES
+                        ? (i == 0 ? drop_e : {older(ma[(i-1) & 15]), ds == D_RES ? mv[(i-1) & 15] : ev[(i-1) & 15], mt[(i-1) & 15]})
+                      : fk_call ? argm[i] : ret_new ? retm[i] : post2[i];
+        ml_n = ds == D_BOOT ? 16'd0 : ds == D_POP ? c_ml
+             : ds == D_LRX ? {el[14:0], 1'b1} : ds == D_RES ? {ml[14:0], 1'b1}
+             : fk_call ? mask({3'd0, ir_n}) : ret_new ? retl : shap;
+    end
+    wire belt_we = fin || drop1 || ds == D_BOOT || ds == D_POP;
+    always @(posedge clk) begin
+        // time passes for the names whether or not a bundle goes
+        for (int i = 0; i < 16; i = i + 1) ma[i] <= older(ma[i]);
+        age1 <= older(age1);
+        age2 <= older(age2);
+        since <= since == 2'd2 ? 2'd2 : since + 2'd1;
+        lr_dv <= lr_v && lr_div;
+
+        for (int b = 0; b < 3; b = b + 1) begin
+            {vh[b], ap[b], vp[b], skips[b], f0v[b], f0n[b], f0p[b], f1v[b], f1n[b], f1p[b]}
+                <= fin || ds == D_RES && f0v[0] ? fg[b] : fh[b];
+            if ((fin || ds == D_RES && f0v[0]) && popx[b] && f0n[b]) ah[b] <= ah[b] + 1'b1;
+        end
+
+        if (belt_we) begin
+            for (int i = 0; i < 16; i = i + 1) {ma[i], mv[i], mt[i]} <= belt_n[i];
+            ml <= ml_n;
+        end
+        if (ds == D_LRX && drop1) begin
+            pm_v[14:3] <= pm_v[14:3] & ~lr_oh[14:3];
+            if (lr_oh[15] && !lr_d1) pa_v0[7] <= 1'b0;
+            if (lr_oh[15] && lr_d1)  pa_v1[7] <= 1'b0;
+        end
+        if (ds == D_LRN || fin) begin
+            lr_v <= ln_v; lr_dv <= ln_v && ln_div; lr_more <= ln_more; lr_div <= ln_div; lr_d1 <= ln_d1; lr_t <= ln_t; lr_oh <= ln_oh;
+        end
+
+        if (fin) begin
+            pm_3 <= pm_3n; pa_m0 <= pa_m0n; pa_m1 <= pa_m1n;
+            pm_v <= pm_vn; pm_d <= pm_dn; pm_t <= pm_tn;
+            pa_v0 <= pa_v0n; pa_d0 <= pa_d0n; pa_t0 <= pa_t0n;
+            pa_v1 <= pa_v1n; pa_d1 <= pa_d1n; pa_t1 <= pa_t1n;
+            age1 <= 2'd1;
+            age2 <= older(age1);
+        end
+        if (fin_call || ds == D_BOOT) begin
+            pm_v <= 0; pa_v0 <= 0; pa_v1 <= 0; pm_3 <= 0; pa_m0 <= 0; pa_m1 <= 0;
+            lr_v <= 0; lr_dv <= 0; lr_more <= 0; lr_div <= 0;
+            since <= 0;
+            depth <= ds == D_BOOT ? 0 : depth + 1'b1;
+            xn <= ir_tnres;
+            for (int b = 0; b < 3; b = b + 1) begin
+                // the first two registers after the arguments are free
+                st[b]    <= ds == D_BOOT ? 6'd0 : cst[b];
+                below[b] <= ds == D_BOOT ? 7'd0 : below[b] + {1'b0, ahn[b]};
+                ah[b]    <= nargs(b);
+                vh[b]    <= nargs(b) + 6'd2;
+                ap[b]    <= nargs(b) + 6'd2;
+                f0p[b]   <= (ds == D_BOOT ? 6'd0 : cst[b]) + nargs(b);
+                f1p[b]   <= (ds == D_BOOT ? 6'd1 : cst[b] + 6'd1) + nargs(b);
+                vp[b]    <= (ds == D_BOOT ? 6'd2 : cst[b] + 6'd2) + nargs(b);
+            end
+            f0v <= 3'b111; f0n <= 3'b111; f1v <= 3'b111; f1n <= 3'b111;
+            skips <= 0;
+        end
+        if (fin_ret || ds == D_POP) begin
+            {pm_3, pa_m0, pa_m1} <= {c_pm_3, c_pa_m0, c_pa_m1};
+            {pm_v, pm_d, pm_t, pa_v0, pa_v1, pa_d0, pa_d1, pa_t0, pa_t1} <=
+                {c_pm_v, c_pm_d, c_pm_t, c_pa_v0, c_pa_v1, c_pa_d0, c_pa_d1, c_pa_t0, c_pa_t1};
+            lr_dv <= c_lr_v && c_lr_div;
+            {lr_v, lr_more, lr_div, lr_t, lr_oh, lr_d1} <= {c_lr_v, c_lr_more, c_lr_div, c_lr_t, c_lr_oh, c_lr_d1};
+            age1 <= 0; age2 <= 0;
+            depth <= depth - 1'b1;
+            xn <= c_xn;
+            st <= c_st; vh <= c_vh; ap <= c_ap; vp <= c_vp;
+            {f1p, f1n} <= {c_f1p, c_f1n};
+            for (int b = 0; b < 3; b = b + 1) begin
+                below[b] <= below[b] - {1'b0, c_ah[b]};
+                if (ds == D_POP || nres(b) == 0) begin
+                    f0v[b] <= c_f0v[b]; f0n[b] <= c_f0n[b]; f0p[b] <= c_f0p[b]; f1v[b] <= c_f1v[b];
+                    ah[b] <= c_ah[b];
+                end else begin
+                    f0v[b] <= c_f1v[b] && nres(b) == 1; f0n[b] <= c_f1n[b]; f0p[b] <= c_f1p[b]; f1v[b] <= 1'b0;
+                    ah[b] <= c_ah[b] + {5'd0, c_f0n[b]} + {5'd0, c_f1n[b] && nres(b) == 2};
+                end
+            end
+            skips <= 0;
+        end
+        if (ds == D_SPILL3) for (int b = 0; b < 3; b = b + 1) below[b] <= below[b] - {1'b0, c_ah[b]};
+        if (ds == D_REST2)  for (int b = 0; b < 3; b = b + 1) below[b] <= {1'b0, c_ah[b]};
+
+        if (rd_x) begin
+            {mv, ml, mt, pm_3, pa_m0, pa_m1, pm_v, pm_d, pm_t, pa_v0, pa_v1, pa_d0, pa_d1, pa_t0, pa_t1,
+             lr_v, lr_more, lr_div, lr_t, lr_oh, lr_d1,
+             st, ah, vh, vp, f0p, f1p, ap, f0v, f0n, f1v, f1n, below, depth, xn} <= snap2;
+            lr_dv <= 1'b1;                           // may be: a clock later it is right
+            for (int i = 0; i < 16; i = i + 1) ma[i] <= 2'd0;    // by the time D runs again
+            age1 <= 0; age2 <= 0;
+            skips <= 0;
+        end
+    end
+    function [5:0] nargs(input integer b);
+        nargs = ds == D_BOOT || b == 2 ? 6'd0 : b == 1 ? {5'd0, ir_u1} : {4'd0, ir_u0b, ir_u0 && !ir_u0b};
+    endfunction
+    function [1:0] nres(input integer b);
+        nres = b == 2 ? 2'd0 : b == 1 ? {1'b0, ir_u1} : {ir_u0b, ir_u0 && !ir_u0b};
+    endfunction
+
+    // ==== the sequences of steps ================================================
+    wire        pipe_empty = !r_v && !x_v && !y_v && !z_v;
+    reg  [65:0] sop0, sop1, sop2;                    // F's operands (sys, a slow return)
+    reg  [65:0] sres;                                // the value to drop
+    reg  [1:0]  rk;                                  // which result
+    reg  [63:0] sptr;                                // memory address
+    reg  [63:0] scnt;                                // bytes left
+    reg  [63:0] wbuf, wnxt;                          // bytes on their way out
+    reg  [3:0]  wn, wnn;                             // how many
+    reg         wfly;                                // more are being read
+    reg  [43:0] wk;                                  // names still to spill or restore
+    reg  [BK_AW-1:0] bp;
+    reg  [BK_AW-1:0] bspm [0:(1<<DEPTH_AW)-1];       // where a frame's values are
+    reg         stopped;                             // a program the monitor ran has stopped since reset
+    wire [7:0]  scode = wf[23:16];
+    wire        sp0 = sop0[65:64] != T_VAL, sp1 = sop1[65:64] != T_VAL, sp2 = sop2[65:64] != T_VAL;
+    wire        s_in  = sptr[63:MEM_AW] == 0;
+    wire        s_bak = s_in && pages[sptr[MEM_AW-1:12]];
+    wire [12:0] s_page = 13'd4096 - {1'b0, sptr[11:0]};     // bytes to the end of the page
+    reg         s_bak_q, s_last, scnt_0;             // the same a clock later; and is that all of them
+    reg         s_gap;                               // ... which is not known yet in this clock of D_READ
+    always @(posedge clk) begin
+        s_gap   <= s_accept || ds != D_READ;
+        s_bak_q <= s_bak;
+        s_last  <= scnt <= {51'd0, s_page};
+        scnt_0  <= scnt == 0;
+    end
+
+    // names of a frame's values, in the order they are spilled
+    wire [43:0] wk_all = {c_pa_v1, c_pa_v0, c_pm_v, c_mv};
+    reg  [7:0]  wt;
+    reg  [43:0] w1h;                                 // the first of them
+    always @* begin
+        w1h = 0;
+        for (int i = 43; i >= 0; i = i - 1) if (wk[i]) w1h = 44'd1 << i;
+    end
+    reg  [43:0] wsel;                                // a clock later
+    reg         wsel_v;
+    reg  [BK_AW-1:0] wsel_a;
+    always @(posedge clk) begin
+        wsel   <= w1h;
+        wsel_v <= (ds == D_SPILL2 || ds == D_REST2) && wk != 0;
+        wsel_a <= bp;
+    end
+    always @* begin
+        wt = 0;
+        for (int i = 0; i < 16; i = i + 1) if (wsel[i])      wt = wt | c_mt[i];
+        for (int i = 1; i <= 14; i = i + 1) if (wsel[15 + i]) wt = wt | {2'd2, c_pm_t[i]};
+        for (int i = 1; i <= 7; i = i + 1) if (wsel[29 + i]) wt = wt | {2'd0, c_pa_t0[i]};
+        for (int i = 1; i <= 7; i = i + 1) if (wsel[36 + i]) wt = wt | {2'd1, c_pa_t1[i]};
+    end
+    reg  [65:0] bk_mem [0:(1<<BK_AW)-1];
+    reg  [65:0] bk_q;
+    reg         bk_we, bk_rv;
+    reg  [BK_AW-1:0] bk_wa;
+    reg  [7:0]  bk_t;
+    always @(posedge clk) begin
+        if (bk_we) bk_mem[bk_wa] <= o0x;             // the name went to A0's first read port
+        bk_q  <= bk_mem[wsel_a];
+        bk_we <= ds == D_SPILL2 && wsel_v;
+        bk_wa <= wsel_a;
+        bk_rv <= ds == D_REST2 && wsel_v;
+        bk_t  <= wt;
+    end
+
+    assign drop1 = ds == D_LRX && !(lr_dv && div_act) || ds == D_RES && f0v[0];
+    assign step_done = ds == D_END;
+    wire   s_more   = ds == D_READ && !s_gap && !scnt_0 && in_valid;
+    wire   s_accept = s_more && s_in;
+    assign in_ready = s_accept || ds == D_GETC;
+    assign out_valid = wn != 0;
+    assign out_byte  = wbuf[7:0];
+    wire   wfetch = ds == D_WRITE && !wfly && wnn == 0 && !scnt_0;
+
+    reg       halt_req;                              // stop now, from a step
+    reg [1:0] halt_why;
+    reg [7:0] halt_code;
+    task s_stop(input [1:0] how, input [7:0] num);
+        begin
+            halt_req <= 1'b1; halt_why <= how; halt_code <= num;
+            ds <= D_HALT;
+        end
+    endtask
+
+    always @(posedge clk) begin
+        halt_req <= 1'b0;
+        if (x_v && x_rd && !flush) begin sop0 <= x_f; sop1 <= x_mx; sop2 <= x_my; end
+        // bytes out
+        if (wn != 0 && out_ready) begin wbuf <= wbuf >> 8; wn <= wn - 1'b1; end
+        if (wn == 0 && wnn != 0) begin wbuf <= wnxt; wn <= wnn; wnn <= 0; end
+        if (z_v && z_seq) begin wnxt <= z_raw; wfly <= 1'b0; end
+
+        case (ds)
+            D_RUN: if (d_dead) ds <= D_HALT;
+                else if (d_rd) begin if (fk_calli) ds <= D_CALLI; end
+                else if (d_slow) ds <= D_RETP;
+                else if (d_held) ds <= D_LRX;
+                else if (fin) ds <= last ? D_HALT : fk_sys ? D_SYS : ir_sret ? D_RETW : D_RUN;
+                else if ((ir_go || ir_prq) && (starved || fk_call && tight)) ds <= D_SPILL;
+            D_HELD: if (fin) ds <= last ? D_HALT : fk_sys ? D_SYS : ir_sret ? D_RETW : D_RUN;
+            // several old results land in this bundle: its operands are named
+            // already, so drop all but the last here
+            D_LRX: if (drop1) ds <= D_LRN;
+            D_LRN: ds <= ln_more ? D_LRX : D_HELD;
+            D_CALLI: if (y_v && y_rd) ds <= D_RUN;
+
+            // a return that has to wait: read the results, finish the bundle,
+            // let everything complete, then bring the caller back
+            D_RETP: ds <= D_RETR;
+            D_RETR: ds <= D_RUN;
+            D_RETW: if (pipe_empty && !(div_mine && div_act)) begin
+                rk <= 2'd0;
+                if (resident) ds <= D_POP;
+                else if (!div_act) begin
+                    wk <= wk_all;
+                    bp <= bspm[ra];
+                    bsp <= bspm[ra];
+                    ds <= D_REST2;
+                end
+            end
+            D_REST2: if (wk != 0) begin wk <= wk & ~w1h; bp <= bp + 1'b1; end
+                else if (!wsel_v && !bk_rv) begin lo <= depth - 1'b1; ds <= D_POP; end
+            D_POP: begin sres <= sop0; ds <= ir_n == 0 ? D_END : D_RES; end
+            D_RES: if (f0v[0]) begin
+                rk <= rk + 1'b1;
+                sres <= rk == 2'd0 ? sop1 : sop2;
+                if (fk_sys || rk + 2'd1 == ir_n) ds <= D_END;
+            end
+            D_END: ds <= D_RUN;
+
+            // the oldest frame's values go to block RAM
+            D_SPILL: if (pipe_empty && !div_act) ds <= D_SPILL1;
+            D_SPILL1: begin
+                wk <= wk_all;
+                bp <= bsp;
+                if (bsp > (1<<BK_AW) - 45) s_stop(2'd2, F_DEPTH);
+                else ds <= D_SPILL2;
+            end
+            D_SPILL2: if (wk != 0) begin wk <= wk & ~w1h; bp <= bp + 1'b1; end
+                else if (!wsel_v) begin
+                    bspm[lo] <= bsp;
+                    bsp <= bp;
+                    ds <= D_SPILL3;
+                end
+            D_SPILL3: begin lo <= lo + 1'b1; ds <= D_ROOM; end
+            D_ROOM: ds <= D_RUN;                     // `tight` and what is known of the caller catch up
+
+            D_SYS: if (pipe_empty) begin
+                sptr <= sop1[63:0];
+                scnt <= sop2[63:0];
+                sres <= {T_VAL, 64'd0};
+                out_err <= sop0[1];
+                rk <= 2'd0;
+                case (scode)
+                    8'd0: if (sp0) s_stop(2'd2, F_POISON); else ds <= D_END;
+                    8'd1: if (sp0 || sp1 || sp2) s_stop(2'd2, F_POISON);
+                          else ds <= D_PAGE;
+                    8'd2: if (sp0 || sp1 || sp2) s_stop(2'd2, F_POISON);
+                          else if (sop0[63:0] != 0) s_stop(2'd2, F_SYS);
+                          else ds <= D_READ;
+                    8'd3: ds <= D_GETC;
+                    8'd4: if (sp0) s_stop(2'd2, F_POISON);
+                          else begin
+                              wbuf <= sop0[63:0]; wn <= 4'd1; out_err <= 1'b0;
+                              ds <= D_PUTC;
+                          end
+                    8'd5: begin
+                        if (stopped) sres <= {T_VAL, 38'd0, why + 2'd1, code, stop_pc};
+                        ds <= D_RES;
+                    end
+                    8'd6: if (!mon) s_stop(2'd2, F_SYS);
+                          else begin mon <= 1'b0; ds <= D_BOOT; end
+                    default: s_stop(2'd2, F_SYS);
+                endcase
+            end
+            // every byte must be backed before the first one goes out
+            D_PAGE: ds <= D_PAGE2;
+            D_PAGE2: if (scnt_0 || s_bak_q && s_last) begin
+                    sptr <= sop1[63:0];
+                    scnt <= sop2[63:0];
+                    if (sop0[63:0] != 1 && sop0[63:0] != 2) s_stop(2'd2, F_SYS);
+                    else ds <= D_WRITE;
+                end else if (!s_bak_q) s_stop(2'd2, F_UNBACK);
+                else begin
+                    sptr <= sptr + {51'd0, s_page};
+                    scnt <= scnt - {51'd0, s_page};
+                    ds <= D_PAGE;
+                end
+            D_WRITE: begin
+                if (wfetch) begin                    // eight bytes, or what is left
+                    wfly <= 1'b1;
+                    wnn  <= 0;
+                    sptr <= sptr + 64'd8;
+                    scnt <= scnt > 64'd8 ? scnt - 64'd8 : 64'd0;
+                    wtake <= scnt > 64'd8 ? 4'd8 : scnt[3:0];
+                end
+                if (z_v && z_seq) wnn <= wtake;
+                if (scnt_0 && !wfly && wnn == 0 && wn == 0) begin
+                    sres <= {T_VAL, sop2[63:0]};
+                    ds <= D_RES;
+                end
+            end
+            // take what is there, waiting only for the first byte
+            D_READ: if (s_more) begin
+                    if (!s_in) s_stop(2'd2, F_MEM);
+                    else begin
+                        sptr <= sptr + 1'b1;
+                        scnt <= scnt - 1'b1;
+                        rk   <= 2'd1;                // there was one
+                    end
+                end else if (!s_gap && (scnt_0 || in_eof || rk != 0)) begin
+                    sres <= {T_VAL, sop2[63:0] - scnt};
+                    if (pipe_empty) ds <= D_RES;
+                end
+            D_GETC: if (in_valid || in_eof) begin
+                sres <= {T_VAL, in_valid ? {56'd0, in_byte} : {64{1'b1}}};
+                ds <= D_RES;
+            end
+            D_PUTC: if (wn == 0) ds <= D_END;
+
+            D_BOOT: if (!zeroing) begin
+                lo <= 0; bsp <= 0;
+                ds <= D_RUN;
+            end
+            D_HALT: ;                                // until a redirect or the stop itself
+            D_DONE: ;
+            default: ds <= D_HALT;
+        endcase
+
+        if (rd_x) ds <= D_RUN;
+        if (stop_q) begin
+            wn <= 0; wnn <= 0; wfly <= 0;
+            if (mon || HAS_MON == 0) ds <= D_DONE;
+            else begin
+                stopped <= 1'b1;
+                mon <= 1'b1;
+                ds <= D_BOOT;
+            end
+        end
+        if (rst) begin
+            ds <= D_BOOT;
+            mon <= HAS_MON != 0;
+            stopped <= 1'b0;
+            wn <= 0; wnn <= 0; wfly <= 0;
+        end
+    end
+    reg [3:0] wtake;
+
+    // ==== D to R ================================================================
+    wire i_seq   = wfetch || s_accept;               // a load or store of a step's own
+    wire i_rd    = d_rd || ds == D_RETR;
+    wire i_any   = d_dead || i_rd || d_pre || fin || i_seq || step_done;
+    wire i_mv0   = (fin || d_pre) && mv0;
+    wire i_mv1   = (fin || d_pre) && mv1;
+
+    reg              r_v;
+    reg [PCW-1:0]    r_pc;
+    reg [DEPTH_AW-1:0] r_dep;
+    reg [7:0]        r_op0, r_op1;
+    reg              r_we0, r_we1, r_wem;
+    reg [5:0]        r_t0, r_t1, r_tm;
+    reg [23:0]       r_im0, r_im1;
+    reg              r_ld, r_st, r_sp, r_fi, r_seq, r_ext, r_fuse;
+    reg [1:0]        r_w;
+    reg [12:0]       r_off;
+    reg [5:0]        r_slot;
+    reg [63:0]       r_sptr;
+    reg [7:0]        r_sbyte;
+    reg              r_rd, r_cond, r_brf, r_pred, r_tbad, r_bri, r_call, r_ret;
+    reg [1:0]        r_ctr;
+    reg [PCW-1:0]    r_bi;
+    reg [HIST-1:0]   r_hist;
+    reg [PCW-1:0]    r_alt;
+    reg              r_ev, r_eva;                    // it stops the program; after it has finished
+    reg [1:0]        r_evw;
+    reg [7:0]        r_evc;
+    reg [8:0][EW-1:0] r_n;                           // names of the operands
+    localparam O0X = 0, O0Y = 1, O0Z = 2, O1X = 3, O1Y = 4, O1Z = 5, OMX = 6, OMY = 7, OF = 8;
+
+    function [EW-1:0] name(input [3:0] p);
+        name = {ma[p], ev[p], mt[p]};
+    endfunction
+
+    always @(posedge clk) begin
+        r_v    <= i_any && !rst && !flush;
+        r_pc   <= ir_pc;
+        r_dep  <= depth;
+        r_op0  <= fin && a0r && !d_dead ? w0[31:24] : i_mv0 ? OP_MOV : 8'd0;
+        r_op1  <= fin && a1r && !d_dead ? w1[31:24] : i_mv1 ? OP_MOV : 8'd0;
+        // a returning bundle's own results die with the frame, and their
+        // registers may be the ones the caller's results were just copied to
+        r_we0  <= fin && a0r && !fk_ret || i_mv0;
+        r_we1  <= fin && a1r && !fk_ret || i_mv1;
+        r_wem  <= fin && mres;
+        r_t0   <= fin && a0r ? f0p[0] : dst0;
+        r_t1   <= fin && a1r ? f0p[1] : dst1;
+        r_tm   <= f0p[2];
+        r_im0  <= w0[23:0];
+        r_im1  <= w1[23:0];
+        r_fuse <= dfuse;
+        r_ld   <= fin && mld || wfetch;
+        r_st   <= fin && mst || s_accept;
+        r_sp   <= fin && msp;
+        r_fi   <= fin && mfi;
+        r_seq  <= i_seq;
+        r_w    <= i_seq ? {2{wfetch}} : wm[15:14];
+        r_ext  <= wm[13];
+        r_off  <= i_seq ? 13'd0 : mst ? wm[13:1] : wm[12:0];
+        r_slot <= wm[23:18];
+        r_sptr <= sptr;
+        r_sbyte <= in_byte;
+        r_rd   <= i_rd;
+        r_cond <= fin && fk_cond;
+        r_brf  <= fk_brf;
+        r_pred <= ir_ctr[1];
+        r_ctr  <= ir_ctr;
+        r_bi   <= ir_bi;
+        r_hist <= ir_hist;
+        r_tbad <= ir_tst != 0;
+        r_alt  <= ir_ctr[1] ? ir_pc + 1'b1 : ir_tpc;
+        r_bri  <= fin && fk_bri;
+        r_call <= fin_call;
+        r_ret  <= fin && fk_ret;
+        // what stops the program, unless something earlier does
+        r_ev   <= d_dead || fin && last || step_done && fk_sys && scode == 8'd0;
+        r_eva  <= !d_dead && !(fin && (call_bad || fk_halt));
+        r_evw  <= d_dead || fin && (call_bad || ret_bad || fk_br) ? 2'd2 : fin && fk_halt ? 2'd1 : 2'd0;
+        r_evc  <= d_dead ? (ir_run ? F_RUNOFF : F_ILL) : step_done ? sop0[7:0]
+                : fk_halt || ret0 ? 8'd0 : ret_bad ? F_NRES : fk_br ? F_BRANGE : call_f != 0 ? call_f : F_DEPTH;
+        if (ds == D_HELD || ds == D_LRX || ds == D_LRN) begin
+            for (int i = 0; i < 9; i = i + 1) r_n[i][EW-1 -: 2] <= older(r_n[i][EW-1 -: 2]);
+        end else begin
+            r_n[O0X] <= wsel_v ? {2'd0, 1'b1, wt} : name(p0x);
+            r_n[O0Y] <= name(w0[19:16]);
+            r_n[O0Z] <= name(w0[15:12]);
+            r_n[O1X] <= name(p1x);
+            r_n[O1Y] <= name(w1[19:16]);
+            r_n[O1Z] <= name(w1[15:12]);
+            r_n[OMX] <= name(pmx);
+            r_n[OMY] <= name(pmy);
+            r_n[OF]  <= name(pfx);
+        end
+    end
+
+    // ==== R: read ===============================================================
+    (* ram_style = "distributed" *) reg [65:0] rf0 [0:63];
+    (* ram_style = "distributed" *) reg [65:0] rf1 [0:63];
+    (* ram_style = "distributed" *) reg [65:0] rf2 [0:63];
+    wire [65:0] xr0, xr1;                            // leaving X
+    reg  [65:0] y_r0, y_r1;
+    wire [65:0] zr0, zr1, zrm;                       // leaving Z
+
+    // The first steps of the choice are early, the results leaving X come last.
+    function [65:0] far(input [EW-1:0] e, input [65:0] a, input [65:0] b, input [65:0] c);
+        case ({e[7:6], e[10:9]})                     // {bank, age}
+            4'b0010: far = y_r0;
+            4'b0011: far = zr0;
+            4'b0000: far = a;
+            4'b0110: far = y_r1;
+            4'b0111: far = zr1;
+            4'b0100: far = b;
+            4'b1011: far = zrm;
+            default: far = c;
+        endcase
+    endfunction
+    function [65:0] near(input [EW-1:0] e, input [65:0] other, input [65:0] sp, input use_sp);
+        near = use_sp ? sp
+             : !e[8] ? NONEV
+             : e[10:9] == 2'd1 ? (e[6] ? xr1 : xr0) : other;
+    endfunction
+    wire [8:0][65:0] far_v;
+    genvar g;
+    generate for (g = 0; g < 9; g = g + 1) begin : port
+        assign far_v[g] = far(r_n[g], rf0[r_n[g][5:0]], rf1[r_n[g][5:0]], rf2[r_n[g][5:0]]);
+    end endgenerate
+    wire [65:0] o0x = near(r_n[O0X], far_v[O0X], 66'd0, 1'b0);
+    wire [65:0] o0y = near(r_n[O0Y], far_v[O0Y], {T_VAL, {40{r_im0[23]}}, r_im0}, r_op0 == OP_CON);
+    wire [65:0] o0z = near(r_n[O0Z], far_v[O0Z], 66'd0, 1'b0);
+    wire [65:0] o1x = near(r_n[O1X], far_v[O1X], 66'd0, 1'b0);
+    wire [65:0] o1y = near(r_n[O1Y], far_v[O1Y], {T_VAL, {40{r_im1[23]}}, r_im1}, r_op1 == OP_CON);
+    wire [65:0] o1z = near(r_n[O1Z], far_v[O1Z], 66'd0, 1'b0);
+    wire [65:0] omx = near(r_n[OMX], far_v[OMX], {T_VAL, r_sptr}, r_seq);
+    wire [65:0] omy = near(r_n[OMY], far_v[OMY], {T_VAL, 56'd0, r_sbyte}, r_seq);
+    wire [65:0] ofx = near(r_n[OF], far_v[OF], 66'd0, 1'b0);
+
+    // ==== X: execute ============================================================
+    reg              x_v;
+    reg [PCW-1:0]    x_pc, x_alt, x_bi;
+    reg [HIST-1:0]   x_hist;
+    reg [DEPTH_AW-1:0] x_dep;
+    reg [65:0]       x_0x, x_0y, x_0z, x_1x, x_1y, x_1z, x_mx, x_my, x_f;
+    reg              x_we0, x_we1, x_wem, x_ld, x_st, x_sp, x_fi, x_seq, x_ext, x_fuse;
+    reg [5:0]        x_t0, x_t1, x_tm, x_slot;
+    reg [1:0]        x_w, x_ctr;
+    reg [12:0]       x_off;
+    reg              x_rd, x_cond, x_brf, x_pred, x_tbad, x_bri, x_call, x_ret, x_ev, x_eva;
+    reg [1:0]        x_evw;
+    reg [7:0]        x_evc;
+    always @(posedge clk) begin
+        x_v <= r_v && !flush && !rst;
+        {x_0x, x_0y, x_0z, x_1x, x_1y, x_1z, x_mx, x_my, x_f} <= {o0x, o0y, o0z, o1x, o1y, o1z, omx, omy, ofx};
+        {x_bi, x_hist} <= {r_bi, r_hist};
+        {x_pc, x_alt, x_dep, x_t0, x_t1, x_tm, x_slot, x_w, x_ctr, x_off, x_ext, x_fuse} <=
+            {r_pc, r_alt, r_dep, r_t0, r_t1, r_tm, r_slot, r_w, r_ctr, r_off, r_ext, r_fuse};
+        {x_we0, x_we1, x_wem, x_ld, x_st, x_sp, x_fi, x_seq} <= {r_we0, r_we1, r_wem, r_ld, r_st, r_sp, r_fi, r_seq};
+        {x_rd, x_brf, x_pred, x_tbad, x_bri, x_call, x_ret} <= {r_rd, r_brf, r_pred, r_tbad, r_bri, r_call, r_ret};
+        {x_ev, x_eva, x_evw, x_evc} <= {r_ev, r_eva, r_evw, r_evc};
+        x_cond <= r_cond && r_v && !flush && !rst;
+    end
+
+    wire        mul0, mul1;
+    wire        y_dg0, y_dg1, y_nar0, y_nar1;         // the divider answers; a NaR is the answer
+    wire [1:0]  y_nc0, y_nc1;
+    wire [63:0] mr0, mr1;
+    alu alu0 (.clk(clk), .op_d(r_op0), .x(x_0x), .y(x_0y), .z(x_0z), .r(xr0), .is_mul(mul0),
+              .y_div(y_dg0), .y_nar(y_nar0), .y_code(y_nc0), .mul(mr0));
+    alu alu1 (.clk(clk), .op_d(r_op1), .x(x_1x), .y(x_1y), .z(x_1z), .r(xr1), .is_mul(mul1),
+              .y_div(y_dg1), .y_nar(y_nar1), .y_code(y_nc1), .mul(mr1));
+
+    // ---- branches ----
+    wire x_ok    = x_v && !flush;
+    wire x_fp    = x_f[65:64] != T_VAL;
+    wire x_taken = (x_f[63:0] != 0) != x_brf;
+    wire x_mis   = x_cond && !flush && x_taken != x_pred;
+    reg  y_taken;
+    always @(posedge clk) y_taken <= x_taken;
+    always @(posedge clk) if (x_cond && !flush)
+        bht[x_bi] <= x_taken ? (&x_ctr ? 2'd3 : x_ctr + 2'd1) : (x_ctr == 0 ? 2'd0 : x_ctr - 2'd1);
+    always @(posedge clk) begin
+        rd_v <= 1'b0; rd_x <= 1'b0; rd_dep <= 1'b0;
+        if (!flush && (ret_mis || step_done && fk_ret)) begin
+            rd_v <= 1'b1; rd_dep <= 1'b1; rd_pc <= ret_mis ? c_rpc : rpc_q;
+        end
+        if (ds == D_CALLI && y_v && y_rd) begin rd_v <= 1'b1; rd_pc <= func_q[0 +: PCW]; end
+        if (y_v && y_bri) begin rd_v <= 1'b1; rd_pc <= ebb_q[0 +: PCW]; end
+        if (ds == D_BOOT) begin rd_v <= !zeroing; rd_dep <= 1'b1; rd_pc <= entry_pc[0 +: PCW]; end
+        if (x_mis) begin rd_v <= 1'b1; rd_x <= 1'b1; rd_dep <= 1'b0; rd_pc <= x_alt; end
+        if (rst || stop_q) begin rd_v <= 1'b0; rd_x <= 1'b0; end
+    end
+    reg [PCW-1:0] rpc_q;
+    always @(posedge clk) if (ds == D_POP) rpc_q <= c_rpc;
+
+    // the tables behind indirect targets
+    reg [31:0] ebb_q, func_q;
+    always @(posedge clk) begin
+        ebb_q  <= ebb_mem[{usr, x_f[EBB_AW-1:0]}];
+        func_q <= func_mem[{usr, x_f[FUNC_AW-1:0]}];
+    end
+
+    // ---- scratchpad: which slots this frame has written ----
+    reg  [63:0] smask;
+    reg  [63:0] smask_st [0:(1<<DEPTH_AW)-1];
+    wire [63:0] smask_n = smask | (x_sp ? 64'd1 << x_slot : 64'd0);
+    wire [DEPTH_AW-1:0] x_dep1 = x_dep - 1'b1;
+    wire [63:0] smask_c = smask_st[x_dep1];
+    always @(posedge clk) begin
+        if (x_ok && x_call) smask_st[x_dep] <= smask_n;
+        if (ds == D_BOOT) smask <= 0;
+        else if (x_ok) smask <= x_call ? 64'd0 : x_ret ? smask_c : smask_n;
+    end
+    reg [65:0] scr [0:(1<<(DEPTH_AW+6))-1];
+    reg [65:0] scr_q;
+    always @(posedge clk) begin
+        if (x_ok && x_sp) scr[{x_dep, x_slot}] <= x_my;
+        scr_q <= scr[{x_dep, x_slot}];
+    end
+
+    // ---- memory address and store data ----
+    wire [63:0] ea  = x_mx[63:0] + {{51{x_off[12]}}, x_off};
+    wire [12:0] xw0 = {1'b0, ea[MEM_AW-1:3]};
+    wire [12:0] xw1 = xw0 + 13'd1;
+    wire [2:0]  xo  = ea[2:0];
+    wire [3:0]  xnb = 4'd1 << x_w;
+    wire        mp  = x_mx[65:64] != T_VAL || x_st && x_my[65:64] != T_VAL;
+    wire        mpn = x_mx[65:64] == T_NONE || x_st && x_my[65:64] == T_NONE;
+
+    // ==== Y: memory =============================================================
+    reg              y_v;
+    reg [PCW-1:0]    y_pc;
+    reg [DEPTH_AW-1:0] y_dep;
+    reg              y_we0, y_we1, y_wem, y_mul0, y_mul1;
+    reg [5:0]        y_t0, y_t1, y_tm;
+    reg              y_ld, y_st, y_fi, y_seq, y_ext, y_mp, y_mf, y_fv;
+    reg [1:0]        y_w;
+    reg [63:0]       y_ea, y_sd;
+    reg [7:0]        y_swe;
+    reg [12:0]       y_w0, y_w1;
+    reg [2:0]        y_o;
+    reg              y_cross;
+    reg [65:0]       y_mx;
+    reg              y_rd, y_bri, y_fp, y_frng, y_ev, y_eva;
+    reg [1:0]        y_evw;
+    reg [7:0]        y_evc;
+    always @(posedge clk) begin
+        y_v <= x_ok && !rst;
+        {y_pc, y_dep, y_t0, y_t1, y_tm, y_w, y_ext} <= {x_pc, x_dep, x_t0, x_t1, x_tm, x_w, x_ext};
+        {y_r0, y_r1} <= {xr0, xr1};
+        {y_we0, y_we1, y_wem} <= {x_we0, x_we1, x_wem};
+        {y_mul0, y_mul1} <= {mul0, mul1};
+        {y_seq, y_fi, y_rd, y_bri} <= {x_seq, x_fi, x_rd, x_bri};
+        y_ld <= x_ld;
+        y_st <= x_st && !mp;
+        y_mp <= mp;
+        y_mf <= x_st && mp && !mpn;                  // a store realizes a NaR
+        y_fv <= smask[x_slot];
+        y_mx <= x_mx;
+        y_ea <= ea;
+        y_w0 <= xw0; y_w1 <= xw1; y_o <= xo;
+        y_cross <= {1'b0, xo} + xnb > 4'd8;
+        for (int i = 0; i < 8; i = i + 1) begin          // byte lane i
+            y_sd[8*i +: 8] <= x_my[8*((i - xo) & 7) +: 8];
+            y_swe[i] <= ((i - xo) & 7) < xnb;
+        end
+        y_fp   <= x_fp;
+        y_frng <= x_rd ? x_f[63:0] >= {48'd0, n_funcs} : x_f[63:0] >= {48'd0, n_ebbs};
+        // conditional branches: a poisoned condition, or taken to nowhere
+        y_ev  <= x_ev || x_cond && (x_fp || x_taken && x_tbad);
+        y_eva <= x_cond ? !x_fp : x_eva;
+        y_evw <= x_cond ? 2'd2 : x_evw;
+        y_evc <= x_cond ? (x_fp ? F_POISON : F_BRANGE) : x_evc;
+    end
+
+    // Data memory: eight byte lanes, so that any address works in one access.
+    // Loads read at the end of X, stores write at the end of Y; a load right
+    // behind a store takes the bytes from it.
+    wire        y_ok   = y_v && !stop_q;
+    wire        y_in   = y_ea[63:MEM_AW] == 0 && !(y_cross && y_w1[12]);
+    wire        y_bak  = y_in && pages[y_w0[11:9]] && (!y_cross || pages[y_w1[11:9]]);
+    // The monitor writes the loaded program's half, a byte per store, at
+    //   0x10000 + 16*bundle   0x20000 + 4*bundle (its link word)
+    //   0x30000 + 4*EBB       0x40000 + 4*function
+    //   0x50000 n_bundles, n_ebbs, n_funcs, entry (u16 each); 0x50008 pages
+    // 0x60000 + a is the monitor's own 256-byte packet buffer.
+    wire [2:0]  region = y_ea[18:16];
+    wire        pwin   = mon && y_ea[63:19] == 0 && region != 0 && region <= 3'd5;
+    wire        bwin   = mon && y_ea[63:19] == 0 && region == 3'd6;
+    wire        pw_we  = y_ok && y_st && pwin;
+    wire [7:0]  pb     = y_sd[8*y_o +: 8];
+    wire [3:0]  lane   = region == 3'd1 ? y_ea[3:0] : {2'b0, y_ea[1:0]};
+    always @(posedge clk) if (pw_we) begin
+        for (int l = 0; l < 16; l = l + 1)
+            if (region == 3'd1 && lane == l) code_mem[{1'b1, y_ea[CODE_AW+3:4]}][l*8 +: 8] <= pb;
+        for (int l = 0; l < 4; l = l + 1) begin
+            if (region == 3'd2 && lane == l) link_mem[{1'b1, y_ea[CODE_AW+1:2]}][l*8 +: 8] <= pb;
+            if (region == 3'd3 && lane == l) ebb_mem[{1'b1, y_ea[EBB_AW+1:2]}][l*8 +: 8] <= pb;
+            if (region == 3'd4 && lane == l) func_mem[{1'b1, y_ea[FUNC_AW+1:2]}][l*8 +: 8] <= pb;
+        end
+        if (region == 3'd5 && !y_ea[3]) begin
+            if (y_ea[0]) ucfg[y_ea[2:1]][15:8] <= pb;
+            else ucfg[y_ea[2:1]][7:0] <= pb;
+        end
+    end
+
+    // Freeing the pages zeroes the memory, so that a page reads as zero when
+    // the next program first stores to it. 4096 clocks; the monitor's next
+    // packet takes far longer to arrive.
+    reg  [11:0] zp;
+    initial zeroing = 1'b0;
+    always @(posedge clk) begin
+        if (y_ok && y_st && y_in) begin
+            pages[y_w0[11:9]] <= 1'b1;
+            if (y_cross) pages[y_w1[11:9]] <= 1'b1;
+        end
+        zp <= zp + 1'b1;
+        if (&zp) zeroing <= 1'b0;
+        if (pw_we && region == 3'd5 && y_ea[3:0] == 4'd8) begin
+            pages <= pb;
+            zeroing <= 1'b1;
+            zp <= 0;
+        end
+    end
+
+    reg  [63:0] z_sd;                                // the store before, for a load right behind it
+    reg  [7:0]  z_swe;
+    reg  [12:0] z_w0, z_w1;
+    reg  [2:0]  z_o;
+    wire [63:0] lanes;
+    wire        same00 = y_w0 == z_w0, same01 = y_w0 == z_w1, same10 = y_w1 == z_w0;
+    generate for (g = 0; g < 8; g = g + 1) begin : mem
+        reg [7:0] m [0:(1<<(MEM_AW-3))-1];
+        reg [7:0] q;
+        wire [MEM_AW-4:0] ra = g < xo ? xw1[MEM_AW-4:0] : xw0[MEM_AW-4:0];
+        wire [MEM_AW-4:0] wa = zeroing ? zp : g < y_o ? y_w1[MEM_AW-4:0] : y_w0[MEM_AW-4:0];
+        wire        we = zeroing || y_ok && y_st && y_in && y_swe[g];
+        wire [7:0]  wd = zeroing ? 8'd0 : y_sd[8*g +: 8];
+        always @(posedge clk) begin
+            q <= m[ra];
+            if (we) m[wa] <= wd;
+        end
+        wire hit = z_swe[g] && ((g < y_o) == (g < z_o) ? same00 : g < y_o ? same10 : same01);
+        assign lanes[8*g +: 8] = hit ? z_sd[8*g +: 8] : q;
+`ifndef SYNTHESIS
+        initial begin : preload
+            string d;
+            reg [7:0] all [0:(1<<MEM_AW)-1];
+            for (int j = 0; j < (1<<(MEM_AW-3)); j = j + 1) m[j] = 0;
+            if ($value$plusargs("prog=%s", d)) begin
+                $readmemh({d, "/mem.hex"}, all);
+                for (int j = 0; j < (1<<(MEM_AW-3)); j = j + 1) m[j] = all[8*j + g];
+            end
+        end
+`endif
+    end endgenerate
+    (* ram_style = "block" *)
+    reg [7:0] pbuf [0:255];
+    reg [7:0] pbuf_q;
+    always @(posedge clk) begin
+        if (y_ok && y_st && bwin) pbuf[y_ea[7:0]] <= pb;
+        pbuf_q <= pbuf[ea[7:0]];
+    end
+
+    // ---- what stops the program ----
+    wire y_mem  = y_st && !y_in && !pwin && !bwin;   // a store to nowhere
+    wire y_brib = !y_frng && (ml & mask(ebb_q[20:16])) != mask(ebb_q[20:16]);
+    wire y_evs  = y_mf || y_mem || y_ev || y_bri && (y_fp || y_frng || y_brib);
+    wire y_after = !y_mf && !y_mem && (y_bri ? !y_fp : y_eva);   // for sim/trace.sv: the bundle itself has finished
+    always @(posedge clk) begin
+        stop_q <= 1'b0;
+        if (y_ok && y_evs || halt_req) stop_q <= !rst;
+        if (y_ok && y_evs) begin
+            why     <= y_mf || y_mem || y_bri ? 2'd2 : y_evw;
+            code    <= y_mf ? F_POISON : y_mem ? F_MEM
+                     : y_bri ? (y_fp ? F_POISON : y_frng ? F_BRANGE : F_BRI) : y_evc;
+            stop_pc <= {{(16-PCW){1'b0}}, y_pc};
+        end else if (halt_req) begin
+            why <= halt_why; code <= halt_code; stop_pc <= {{(16-PCW){1'b0}}, ir_pc};
+        end
+        done <= !rst && (done || ds == D_DONE);
+    end
+
+    // ==== Z: write ==============================================================
+    reg              z_v, z_seq, z_we0, z_we1, z_wem, z_mul0, z_mul1;
+    reg [5:0]        z_t0, z_t1, z_tm;
+    reg [65:0]       z_r0, z_r1, z_alt;
+    reg [63:0]       z_raw;
+    reg [1:0]        z_w;
+    reg              z_s, z_mem;                     // the sign to extend with; memory answered
+    reg [63:0]       y_raw;
+    always @* for (int i = 0; i < 8; i = i + 1) y_raw[8*i +: 8] = lanes[8*((y_o + i) & 7) +: 8];
+    always @(posedge clk) begin
+        z_v   <= y_ok && !rst;
+        z_seq <= y_seq && y_ld;
+        z_we0 <= y_ok && y_we0 && !y_dg0;
+        z_we1 <= y_ok && y_we1 && !y_dg1;
+        z_wem <= y_ok && y_wem;
+        {z_mul0, z_mul1, z_t0, z_t1, z_tm} <= {y_mul0, y_mul1, y_t0, y_t1, y_tm};
+        z_r0 <= y_nar0 ? nar(y_nc0, {{(16-PCW){1'b0}}, y_pc}) : y_r0;
+        z_r1 <= y_nar1 ? nar(y_nc1, {{(16-PCW){1'b0}}, y_pc}) : y_r1;
+        z_raw <= y_raw;
+        if (bwin) z_raw[7:0] <= pbuf_q;
+        z_w   <= y_w;
+        z_s   <= y_ext && !bwin && (y_w == 2'd0 ? y_raw[7] : y_w == 2'd1 ? y_raw[15] : y_raw[31]);
+        z_mem <= !y_fi && !y_mp && (y_bak || bwin);
+        z_alt <= y_fi ? (y_fv ? scr_q : NONEV) : y_mp ? y_mx : nar(2'd1, {{(16-PCW){1'b0}}, y_pc});
+        z_sd <= y_sd; z_w0 <= y_w0; z_w1 <= y_w1; z_o <= y_o;
+        z_swe <= y_swe & {8{y_ok && y_st && y_in}};
+    end
+    assign zrm = !z_mem ? z_alt
+               : {T_VAL, z_w == 2'd3 ? z_raw[63:32] : {32{z_s}},
+                         z_w[1] ? z_raw[31:16] : {16{z_s}},
+                         z_w != 2'd0 ? z_raw[15:8] : {8{z_s}}, z_raw[7:0]};
+    assign zr0 = z_mul0 ? {T_VAL, mr0} : z_r0;
+    assign zr1 = z_mul1 ? {T_VAL, mr1} : z_r1;
+
+    // ---- division: one at a time, beside the pipeline ----
+    // Its operands are taken from X in any clock in which nothing is being
+    // divided; whether that was a division to do is known in Y.
+    reg         dv_run, dv_v0, dv_v1, dv_r0, dv_r1;  // which banks wait for it, and for the remainder
+    reg  [5:0]  dv_t0, dv_t1;
+    reg         dv2_v, dv2_s, dv2_r;                 // A1's, when it is another division than A0's
+    reg  [63:0] dv2_a, dv2_b;
+    wire        dv_busy;
+    wire [63:0] dv_q, dv_r;
+    reg  [1:0]  x_r, x_s;                            // remainder wanted; signed
+    reg         x_d0, y_d0, y_fuse;                  // A0's is a division; A1's is the same one
+    always @(posedge clk) begin
+        x_r <= {r_op1[2], r_op0[2]};                 // 0a div, 0b divu, 0c rem, 0d remu
+        x_s <= {!r_op1[0], !r_op0[0]};
+        x_d0 <= r_op0 >= 8'h0a && r_op0 <= 8'h0d;
+        {y_d0, y_fuse} <= {x_d0, x_fuse};
+    end
+    reg         r_div, x_div, y_div;                 // there may be one in R, in X, in Y
+    reg  [DEPTH_AW-1:0] div_dep;                     // the frame it belongs to
+    wire        res_we = ds == D_RES && f0v[0];
+    wire        go0  = y_v && y_we0 && y_dg0, go1 = y_v && y_we1 && y_dg1;
+    wire        both = y_d0 && !y_fuse;              // A1's waits for A0's
+    wire        dv_ready = dv_run && !dv_busy;
+    wire        dw0  = dv_ready && dv_v0 && !z_we0 && !res_we, dw1 = dv_ready && dv_v1 && !z_we1;
+    wire        dv_end = dv_ready && (!dv_v0 || dw0) && (!dv_v1 || dw1);
+    wire        dv_kill = stop_q || rst || ds == D_RETW && pipe_empty && div_dep == depth;
+    wire        dv_next = dv_end && dv2_v;
+    wire        dv_load = !dv_run && !y_div;
+    always @(posedge clk) begin
+        if (fin && ir_dv) div_dep <= depth;
+        div_mine <= !fin_call && (fin_ret || ds == D_POP ? div_dep == ra : fin && ir_dv || div_dep == depth);
+    end
+    always @(posedge clk) begin
+        div_act <= fin && ir_dv || r_div || x_div || go0 || go1 || dv_run && (!dv_end || dv2_v);
+        r_div <= fin && ir_dv && !flush;
+        x_div <= r_div && !flush;
+        y_div <= x_div && !flush;
+        if (dw0) dv_v0 <= 1'b0;
+        if (dw1) dv_v1 <= 1'b0;
+        if (dv_end) dv_run <= 1'b0;
+        if (dv_next) begin
+            dv_run <= 1'b1; dv_v1 <= 1'b1; dv_r1 <= dv2_r; dv2_v <= 1'b0;
+        end
+        if (dv_load) begin
+            {dv2_a, dv2_b, dv2_s, dv2_r} <= {x_1x[63:0], x_1y[63:0], x_s[1], x_r[1]};
+            {dv_r1, dv_r0, dv_t1, dv_t0} <= {x_r, x_t1, x_t0};
+        end
+        if (go0 || go1) begin
+            dv_run <= 1'b1;
+            dv_v0  <= go0;
+            dv_v1  <= go1 && !both;
+            dv2_v  <= go1 && both;
+        end
+        if (dv_kill) begin dv_run <= 1'b0; dv2_v <= 1'b0; end
+    end
+    divider div (
+        .clk(clk), .kill(dv_kill), .load(dv_load || dv_next), .start(go0 || go1 && !both || dv_next),
+        .sgn(!dv_load ? dv2_s : x_d0 ? x_s[0] : x_s[1]),
+        .a(!dv_load ? dv2_a : x_d0 ? x_0x[63:0] : x_1x[63:0]),
+        .b(!dv_load ? dv2_b : x_d0 ? x_0y[63:0] : x_1y[63:0]),
+        .busy(dv_busy), .q(dv_q), .r(dv_r)
+    );
+
+    // ---- register write ports: the pipeline, or a division or a step ----
+    always @(posedge clk) begin
+        if (z_we0) rf0[z_t0] <= zr0;
+        else if (dw0 || res_we || bk_rv && bk_t[7:6] == 2'd0)
+            rf0[dw0 ? dv_t0 : res_we ? f0p[0] : bk_t[5:0]] <=
+                dw0 ? {T_VAL, dv_r0 ? dv_r : dv_q} : res_we ? sres : bk_q;
+        if (z_we1) rf1[z_t1] <= zr1;
+        else if (dw1 || bk_rv && bk_t[7:6] == 2'd1)
+            rf1[dw1 ? dv_t1 : bk_t[5:0]] <= dw1 ? {T_VAL, dv_r1 ? dv_r : dv_q} : bk_q;
+        if (z_wem) rf2[z_tm] <= zrm;
+        else if (bk_rv && bk_t[7:6] == 2'd2) rf2[bk_t[5:0]] <= bk_q;
+    end
+endmodule

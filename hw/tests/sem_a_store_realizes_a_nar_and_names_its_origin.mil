@@ -1,0 +1,16 @@
+; from millet-sim/tests/semantics.rs::a_store_realizes_a_nar_and_names_its_origin
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con 0x7f0000            ; nothing is mapped there
+
+    m   load b0, 0, 8, zero, 3
+
+    a0  nop
+
+    a0  nop
+                                ; b0=NaR b1=addr
+
+    m   store b1, 0, 8, b0
+
+    f   sys 0

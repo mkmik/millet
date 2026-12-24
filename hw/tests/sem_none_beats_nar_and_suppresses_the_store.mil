@@ -1,0 +1,22 @@
+; from millet-sim/tests/semantics.rs::none_beats_nar_and_suppresses_the_store
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con 0x7f0000
+
+    m   load b0, 0, 8, zero, 3
+    a0  none
+                                ; b0=None b1=addr
+
+    a0  nop
+
+    a0  nop
+                                ; b0=NaR b1=None b2=addr
+
+    a0  add b0, b1              ; NaR + None = None
+
+    m   store b2, 0, 8, b0      ; suppressed; a NaR here would fault
+
+    a0  con 0
+
+    f   sys 0

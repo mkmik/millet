@@ -7,6 +7,8 @@
 ;
 ; Exits with the sum (10) as the process exit code.
 
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
 .data 0x1000
 .u64 1, 2, 3, 4
 

@@ -7,6 +7,15 @@
 //! written `%name` against a `-> name` earlier in the EBB, which is notation
 //! over the very same positions: `check.rs` resolves it while it walks the
 //! belt it already models.
+//!
+//! What all of that means depends on the machine: how many slots of each kind
+//! a bundle has, how long the belt is, how many scratchpad slots there are.
+//! So a file starts by saying which machine it is written for, and the
+//! assembler refuses it unless that is the one it encodes for:
+//!
+//! ```text
+//! .member alu=2 mem=1 flow=1 belt=16 scratch=64
+//! ```
 
 use std::collections::HashMap;
 
@@ -130,15 +139,6 @@ pub fn assemble(src: &str, cfg: &Config) -> Result<Assembled, AsmError> {
                             "E6",
                             *line,
                             format!("function `{name}` declares arity {arity}; the call encoding allows at most 3"),
-                        );
-                    }
-                    if *nres as usize > isa::MAX_ARGS {
-                        p.err(
-                            "E6",
-                            *line,
-                            format!(
-                                "function `{name}` declares {nres} results; retn allows at most 3"
-                            ),
                         );
                     }
                     let fidx = funcs.len() as u16;
@@ -319,6 +319,8 @@ struct Parser<'a> {
     defs: HashMap<String, i64>,
     /// Names read by the op being parsed, in `NAMED` index order.
     reads: Vec<String>,
+    /// The line `.member` has to be on: the first that is not blank.
+    member_at: usize,
 }
 
 type ParseOut = (Vec<Item>, Vec<DataSeg>, Option<String>);
@@ -331,6 +333,7 @@ impl<'a> Parser<'a> {
             diags: Vec::new(),
             defs: HashMap::new(),
             reads: Vec::new(),
+            member_at: 0,
         }
     }
 
@@ -344,6 +347,23 @@ impl<'a> Parser<'a> {
         let mut entry: Option<String> = None;
         let mut cur = SrcBundle::default();
         let src = self.src.to_string();
+
+        // Before anything else, the file says which machine it is written for.
+        let first = src
+            .lines()
+            .position(|l| !strip_comment(l).trim().is_empty());
+        self.member_at = first.map_or(1, |i| i + 1);
+        let head = first.and_then(|i| src.lines().nth(i)).unwrap_or("");
+        if split_first_word(strip_comment(head).trim()).0 != ".member" {
+            self.err(
+                "E0",
+                self.member_at,
+                format!(
+                    "a source file starts by saying which machine it is written for: `{}`",
+                    member_line(self.cfg)
+                ),
+            );
+        }
 
         let flush = |cur: &mut SrcBundle, items: &mut Vec<Item>| {
             if !cur.is_empty() {
@@ -418,6 +438,7 @@ impl<'a> Parser<'a> {
                 }
             }
             "entry" => *entry = Some(rest.trim().to_string()),
+            "member" => self.member(rest, line),
             "func" | "ebb" => {
                 let is_func = word == "func";
                 match self.head(rest, line, is_func) {
@@ -471,13 +492,62 @@ impl<'a> Parser<'a> {
                     "u32" => 4,
                     _ => 8,
                 };
-                for part in rest.split(',') {
-                    let v = self.imm(part.trim(), line)?;
+                for part in split_commas(rest) {
+                    // a .u64 can be more than an immediate can
+                    let big = (width == 8).then(|| parse_u64(part)).flatten();
+                    let v = match big {
+                        Some(v) => v as i64,
+                        None => self.imm(part, line)?,
+                    };
                     out.extend_from_slice(&(v as u64).to_le_bytes()[..width]);
                 }
             }
         }
         Ok(out)
+    }
+
+    /// `.member alu=N mem=N flow=N belt=N scratch=N`: comes first, and names
+    /// the machine this assembler encodes for.
+    fn member(&mut self, rest: &str, line: usize) {
+        if line != self.member_at {
+            self.err(
+                "E0",
+                line,
+                "`.member` comes once, before everything else".into(),
+            );
+            return;
+        }
+        let keys = ["alu", "mem", "flow", "belt", "scratch"];
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        let vals: Option<Vec<usize>> = (words.len() == keys.len())
+            .then(|| {
+                words
+                    .iter()
+                    .zip(keys)
+                    .map(|(w, k)| w.strip_prefix(k)?.strip_prefix('=')?.parse().ok())
+                    .collect()
+            })
+            .flatten();
+        let Some(v) = vals else {
+            self.err(
+                "E0",
+                line,
+                "expected `.member alu=N mem=N flow=N belt=N scratch=N`, in that order".into(),
+            );
+            return;
+        };
+        let got = format!(
+            ".member alu={} mem={} flow={} belt={} scratch={}",
+            v[0], v[1], v[2], v[3], v[4]
+        );
+        let want = member_line(self.cfg);
+        if got != want {
+            self.err(
+                "E0",
+                line,
+                format!("this file is written for `{got}`; this assembler implements `{want}`"),
+            );
+        }
     }
 
     /// `.func name(arity) -> nres` / `.ebb name(arity)`
@@ -515,6 +585,10 @@ impl<'a> Parser<'a> {
             Some(r) => self.imm(r, line)?,
             None => 0,
         };
+        if !(0..=isa::MAX_ARGS as i64).contains(&nres) {
+            self.err("E6", line, format!("{nres} results; retn allows 0 to 3"));
+            return Err(());
+        }
         if !is_func && ret.is_some() {
             self.err("E0", line, "`.ebb` does not take a result count".into());
             return Err(());
@@ -541,7 +615,7 @@ impl<'a> Parser<'a> {
         let args: Vec<&str> = if rest.trim().is_empty() {
             Vec::new()
         } else {
-            rest.split(',').map(|s| s.trim()).collect()
+            split_commas(rest)
         };
         let n = args.len();
         let want = |p: &mut Self, k: usize| -> Result<(), ()> {
@@ -715,9 +789,8 @@ impl<'a> Parser<'a> {
                         );
                         return Err(());
                     };
-                    let parts: Vec<&str> = head
-                        .split(',')
-                        .map(|s| s.trim())
+                    let parts: Vec<&str> = split_commas(head)
+                        .into_iter()
                         .filter(|s| !s.is_empty())
                         .collect();
                     let Some(t) = parts.first() else {
@@ -829,8 +902,8 @@ impl<'a> Parser<'a> {
                 "sys" => {
                     want(self, 1)?;
                     let c = self.imm(args[0], line)?;
-                    if !(0..=2).contains(&c) {
-                        self.err("E0", line, format!("unknown sys code {c} (0..2)"));
+                    if !(0..=6).contains(&c) {
+                        self.err("E0", line, format!("unknown sys code {c} (0..6)"));
                         return Err(());
                     }
                     Op::Sys(c as u8)
@@ -984,7 +1057,17 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn parse_imm(s: &str, defs: &HashMap<String, i64>) -> Option<i64> {
+/// The machine this assembler encodes for, as the `.member` line that starts
+/// every source file: ALU, memory and flow slots per bundle (the encoding's
+/// four, `Slot::ALL`), belt positions, scratchpad slots.
+pub fn member_line(cfg: &Config) -> String {
+    format!(
+        ".member alu=2 mem=1 flow=1 belt={} scratch={}",
+        cfg.belt, cfg.scratch
+    )
+}
+
+pub(crate) fn parse_imm(s: &str, defs: &HashMap<String, i64>) -> Option<i64> {
     let s = s.trim();
     if let Some(v) = defs.get(s) {
         return Some(*v);
@@ -1010,14 +1093,23 @@ fn parse_imm(s: &str, defs: &HashMap<String, i64>) -> Option<i64> {
     Some(if neg { -v } else { v })
 }
 
+/// A decimal or hex number that needs all 64 bits.
+fn parse_u64(s: &str) -> Option<u64> {
+    let s = s.replace('_', "");
+    match s.strip_prefix("0x") {
+        Some(h) => u64::from_str_radix(h, 16).ok(),
+        None => s.parse().ok(),
+    }
+}
+
 fn is_ident(s: &str) -> bool {
     let mut c = s.chars();
     c.next().is_some_and(|c| c.is_alphabetic() || c == '_')
         && c.all(|c| c.is_alphanumeric() || c == '_')
 }
 
-fn strip_comment(line: &str) -> &str {
-    // `;` starts a comment, except inside a string literal.
+pub(crate) fn strip_comment(line: &str) -> &str {
+    // `;` starts a comment, except inside a string or character literal.
     let bytes = line.as_bytes();
     let mut in_str = false;
     let mut i = 0;
@@ -1025,6 +1117,7 @@ fn strip_comment(line: &str) -> &str {
         match bytes[i] {
             b'"' => in_str = !in_str,
             b'\\' if in_str => i += 1,
+            b'\'' if !in_str => i += char_literal(&bytes[i..]) - 1,
             b';' if !in_str => return &line[..i],
             _ => {}
         }
@@ -1033,7 +1126,37 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
-fn split_first_word(s: &str) -> (&str, &str) {
+/// How long the character literal at the start of `s` is; 1 if it is only a
+/// quote.
+fn char_literal(s: &[u8]) -> usize {
+    let first = if s.get(1) == Some(&b'\\') { 3 } else { 2 };
+    let end = s.iter().skip(first).position(|&c| c == b'\'');
+    match end {
+        Some(n) if first == 3 || n == 0 => first + n + 1,
+        _ => 1,
+    }
+}
+
+/// The parts of a comma-separated list, trimmed. `','` is a character.
+pub(crate) fn split_commas(s: &str) -> Vec<&str> {
+    let bytes = s.as_bytes();
+    let (mut out, mut from, mut i) = (Vec::new(), 0, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => i += char_literal(&bytes[i..]) - 1,
+            b',' => {
+                out.push(s[from..i].trim());
+                from = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(s[from..].trim());
+    out
+}
+
+pub(crate) fn split_first_word(s: &str) -> (&str, &str) {
     let s = s.trim_start();
     match s.find(char::is_whitespace) {
         Some(i) => (&s[..i], &s[i..]),

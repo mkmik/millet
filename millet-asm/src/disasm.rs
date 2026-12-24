@@ -17,6 +17,8 @@ pub fn func_name(img: &Image, i: usize) -> String {
 pub fn disassemble(img: &Image) -> Result<String, String> {
     let mut out = String::new();
     out.push_str("; disassembled by mas -d\n");
+    out.push_str(&crate::asm::member_line(&millet_core::Config::default()));
+    out.push('\n');
     out.push_str(&format!(
         ".entry {}\n\n",
         func_name(img, img.entry as usize)

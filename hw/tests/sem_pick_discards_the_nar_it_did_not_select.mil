@@ -1,0 +1,20 @@
+; from millet-sim/tests/semantics.rs::pick_discards_the_nar_it_did_not_select
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con 0x7f0000
+    a1  con 7
+                                ; b0=7 b1=addr
+
+    m   load b1, 0, 8, zero, 3
+    a0  con 0                   ; a false guard
+                                ; b0=cond b1=7 b2=addr
+
+    a0  nop
+
+    a0  nop
+                                ; b0=NaR b1=cond b2=7 b3=addr
+
+    a0  pick b1, b0, b2
+
+    f   sys 0

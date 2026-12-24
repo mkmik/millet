@@ -1,0 +1,26 @@
+; from millet-sim/tests/semantics.rs::calli_selects_its_target_at_run_time
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con @odd
+    a1  con @even
+                                ; belt: b0=@even b1=@odd
+
+    a0  con 1                   ; the selector
+                                ; belt: b0=1 b1=@even b2=@odd
+
+    a0  pick b0, b1, b2
+
+    f   calli b0 -> 1
+
+    f   sys 0
+
+.func odd(0) -> 1
+    a0  con 3
+
+    f   retn b0
+
+.func even(0) -> 1
+    a0  con 4
+
+    f   retn b0

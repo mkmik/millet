@@ -3,9 +3,15 @@
 use millet_asm::asm;
 use millet_core::Config;
 
+/// The snippets below are each about one check; this says which machine.
+fn assemble(src: &str) -> Result<asm::Assembled, asm::AsmError> {
+    let cfg = Config::default();
+    asm::assemble(&format!("{}\n{src}", asm::member_line(&cfg)), &cfg)
+}
+
 /// Assemble and return (error codes, warning codes).
 fn codes(src: &str) -> (Vec<&'static str>, Vec<&'static str>) {
-    match asm::assemble(src, &Config::default()) {
+    match assemble(src) {
         Ok(a) => (vec![], a.diags.iter().map(|d| d.code).collect()),
         Err(e) => (
             e.diags
@@ -345,7 +351,7 @@ fn a_bundle_may_not_reuse_a_slot() {
 
 /// Every error message, joined; for the checks that are about the wording.
 fn message(src: &str) -> String {
-    match asm::assemble(src, &Config::default()) {
+    match assemble(src) {
         Ok(_) => panic!("expected an error"),
         Err(e) => e
             .diags
@@ -357,7 +363,7 @@ fn message(src: &str) -> String {
 }
 
 fn image(src: &str) -> Vec<u8> {
-    asm::assemble(src, &Config::default())
+    assemble(src)
         .unwrap_or_else(|e| {
             let m: Vec<String> = e.diags.iter().map(|d| d.render("<test>")).collect();
             panic!("{}", m.join("\n"))
@@ -603,4 +609,75 @@ fn names_are_scoped_to_their_ebb() {
 ",
         "E1",
     );
+}
+
+// ---------------------------------------------------------------------------
+// `.member`: what the file means depends on the machine, so it says which.
+
+fn member_error(src: &str) -> String {
+    match asm::assemble(src, &Config::default()) {
+        Ok(_) => panic!("expected an error"),
+        Err(e) => e
+            .diags
+            .iter()
+            .map(|d| d.msg.clone())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+#[test]
+fn a_file_says_which_machine_it_is_for() {
+    let m = member_error("; no .member\n.func main(0) -> 0\n    f   retn\n");
+    assert!(m.contains("starts by saying which machine"), "{m}");
+}
+
+#[test]
+fn a_file_for_another_machine_is_refused() {
+    let m = member_error(
+        ".member alu=4 mem=2 flow=1 belt=32 scratch=64\n.func main(0) -> 0\n    f   retn\n",
+    );
+    assert!(m.contains("this assembler implements"), "{m}");
+    let m = member_error(".member alu=2 mem=1 flow=1 belt=16\n.func main(0) -> 0\n    f   retn\n");
+    assert!(m.contains("in that order"), "{m}");
+}
+
+/// `;` and `,` can be characters, and a `.u64` can use its top bit.
+#[test]
+fn literals() {
+    let a = assemble(
+        "
+.data 0x1000
+.u8 ';', ',' ; and a comment
+.u64 0xffffffffffffffff, 9223372036854775808
+
+.func main(0) -> 0
+    a0  con ';'     ; a comment; still one
+    a1  con ','
+
+    f   retn
+",
+    )
+    .unwrap_or_else(|e| panic!("{:?}", e.diags));
+    let mut want = b";,".to_vec();
+    want.extend(u64::MAX.to_le_bytes());
+    want.extend((1u64 << 63).to_le_bytes());
+    assert_eq!(a.image.data[0].bytes, want);
+    assert_eq!(a.image.bundles[0][0] & 0xffffff, b';' as u32);
+    assert_eq!(a.image.bundles[0][1] & 0xffffff, b',' as u32);
+}
+
+#[test]
+fn e6_a_result_count_that_does_not_fit() {
+    assert_error("\n.func main(0) -> 256\n    f   retn\n", "E6");
+}
+
+/// The simulator backs no page for a `.data` with no bytes, so the hardware's
+/// files must not either.
+#[test]
+fn an_empty_data_section_backs_no_page() {
+    let a = assemble("\n.data 0x1800\n\n.func main(0) -> 0\n    f   retn\n").unwrap();
+    let l = millet_asm::board::layout(&a.image).unwrap();
+    let pages = &l.hex.iter().find(|(n, _)| *n == "pages").unwrap().1;
+    assert!(!pages.contains('1'), "{pages}");
 }

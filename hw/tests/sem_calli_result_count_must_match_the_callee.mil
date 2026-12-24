@@ -1,0 +1,15 @@
+; from millet-sim/tests/semantics.rs::calli_result_count_must_match_the_callee
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con @two
+
+    f   calli b0 -> 1
+
+    f   sys 0
+
+.func two(0) -> 2
+    a0  con 1
+    a1  con 2
+
+    f   retn b0, b1

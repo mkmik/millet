@@ -136,3 +136,36 @@ fn speculation_survives_a_null_dereference() {
 fn dispatch_computes_its_targets() {
     expect_exit("dispatch", 13);
 }
+
+#[test]
+fn mandelbrot_four_pixels_at_a_time() {
+    assert_eq!(
+        expect_exit("ilp/mandel", 0),
+        include_str!("../../examples/ilp/mandel.expected")
+    );
+}
+
+#[test]
+fn life_two_rows_at_a_time() {
+    assert_eq!(
+        expect_exit("ilp/life", 0),
+        include_str!("../../examples/ilp/life.expected")
+    );
+}
+
+/// The kernels are written once, member-independent, in `.gm`; the `.mil`
+/// beside each is what `mspec` makes of it for the member everything else
+/// implements.
+#[test]
+fn the_kernels_are_specialized_from_their_gm() {
+    for name in ["mandel", "life"] {
+        let dir = examples_dir().join("ilp");
+        let gm = std::fs::read_to_string(dir.join(format!("{name}.gm"))).unwrap();
+        let mil = std::fs::read_to_string(dir.join(format!("{name}.mil"))).unwrap();
+        let s = millet_asm::spec::specialize(&gm, Default::default()).unwrap();
+        assert!(
+            s.text == mil,
+            "examples/ilp/{name}.mil is stale: mspec examples/ilp/{name}.gm > examples/ilp/{name}.mil"
+        );
+    }
+}

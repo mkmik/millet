@@ -1,0 +1,62 @@
+; pending.mil — every frame issues results while an older one, a slow load,
+; is still in flight, 31 frames deep: over 500 results in all, but few of them
+; in flight at once. The hardware must reuse the room of the ones that dropped.
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.data 0x1000
+.u64 5
+
+.func main(0) -> 0
+    a0  con 30
+
+    f   call rec, b0
+
+    a0  con 0
+
+    f   sys 0
+
+.func rec(1) -> 0
+    a0  con 0x1000
+
+    m   load b0, 0, 8, zero, 15
+    a0  con 1
+
+    a0  sub b2, b0
+    a1  eq b2, b0
+
+    m   spill s0, b1
+
+    m   spill s1, b0
+
+    a0  add b0, b0
+    a1  add b0, b0
+
+    a0  add b0, b0
+    a1  add b0, b0
+
+    a0  add b0, b0
+    a1  add b0, b0
+
+    a0  add b0, b0
+    a1  add b0, b0
+
+    a0  add b0, b0
+    a1  add b0, b0
+
+    m   fill s1
+
+    m   fill s0
+
+    a0  con @rec
+    a1  con @leaf
+
+    a0  pick b2, b0, b1
+
+    f   calli b0, b1 -> 0
+
+    a0  nop
+
+    f   retn
+
+.func leaf(1) -> 0
+    f   retn

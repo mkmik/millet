@@ -1,0 +1,10 @@
+; from millet-sim/tests/semantics.rs::an_indirect_transfer_realizes_a_poisoned_target
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  none
+
+    f   bri b0
+
+.ebb tgt(0)
+    f   halt

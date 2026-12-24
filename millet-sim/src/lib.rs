@@ -15,6 +15,9 @@ use std::io::{Read, Write};
 use millet_core::isa::{AluOp, BrKind, Op, Slot, decode, format_op};
 use millet_core::{Config, Image, NarKind, Tag, Value};
 
+pub mod ilp;
+use ilp::{Class, Ctl, Dep, IlpOp};
+
 const PAGE: u64 = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +52,8 @@ pub struct Options {
     pub trace_json: bool,
     /// Safety net for runaway programs; 0 means unlimited.
     pub max_bundles: u64,
+    /// Record every executed op and what it read, for the limit study in `ilp`.
+    pub ilp: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +62,8 @@ struct Pending {
     issue: usize,
     slot: Slot,
     vals: Vec<Value>,
+    /// The `ilp` record of the op that produced it, 0 when not recording.
+    id: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -68,6 +75,14 @@ struct Frame {
     /// Bundles executed in this frame; latencies are frame-local (PRD §6.2).
     time: usize,
     pc: usize,
+    /// For `ilp`: which recorded op dropped each belt position (0: none or
+    /// from before the frame), the EBB visit being run, drops since it began.
+    prov: Vec<u32>,
+    region: u32,
+    region_drops: usize,
+    /// For `ilp`: what each scratchpad slot was last spilled from, and by
+    /// which recorded spill.
+    scr_prov: Vec<(Dep, u32)>,
 }
 
 impl Frame {
@@ -81,12 +96,19 @@ impl Frame {
             pending: Vec::new(),
             time: 0,
             pc,
+            prov: vec![0; cfg.belt],
+            region: 0,
+            region_drops: 0,
+            scr_prov: vec![(Dep { id: 0, pos: 0 }, 0); cfg.scratch],
         }
     }
 
-    fn drop_value(&mut self, v: Value) {
+    fn drop_value(&mut self, v: Value, id: u32) {
         self.belt.pop();
         self.belt.insert(0, v);
+        self.prov.pop();
+        self.prov.insert(0, id);
+        self.region_drops += 1;
         self.live = ((self.live << 1) | 1) & mask(self.belt.len());
     }
 
@@ -156,6 +178,9 @@ pub struct Machine<'a> {
     frames: Vec<Frame>,
     pub stats: Stats,
     pub points: Vec<TracePoint>,
+    /// Every executed op, in execution order, when `opts.ilp` is set.
+    pub ilp_ops: Vec<IlpOp>,
+    regions: u32,
     opts: Options,
     out: &'a mut dyn Write,
     log: &'a mut dyn Write,
@@ -179,6 +204,8 @@ impl<'a> Machine<'a> {
             frames: Vec::new(),
             stats: Stats::default(),
             points: Vec::new(),
+            ilp_ops: Vec::new(),
+            regions: 0,
             opts,
             out,
             log,
@@ -204,7 +231,8 @@ impl<'a> Machine<'a> {
     }
 
     fn load_bytes(&self, addr: u64, len: usize) -> Result<Vec<u8>, Stop> {
-        let mut out = Vec::with_capacity(len);
+        // not `with_capacity`: `len` can be any number a program computed
+        let mut out = Vec::new();
         for i in 0..len {
             let a = addr.wrapping_add(i as u64);
             match self.mem.get(&(a / PAGE)) {
@@ -232,6 +260,11 @@ impl<'a> Machine<'a> {
             Ok(_) => Stop::Exit(0),
             Err(s) => s,
         }
+    }
+
+    /// The bundle being run, or the one that stopped the program.
+    pub fn pc(&self) -> usize {
+        self.frames.last().map_or(0, |f| f.pc)
     }
 
     /// Run the topmost frame until it returns; pops it on the way out.
@@ -279,6 +312,20 @@ impl<'a> Machine<'a> {
         }
 
         let t = self.frames[depth].time;
+        if self.opts.ilp && img.ebb_at(pc as u32).is_some() {
+            self.regions += 1;
+            let f = &mut self.frames[depth];
+            f.region = self.regions;
+            f.region_drops = 0;
+        }
+        // What each position held at entry, as `ilp` dependences.
+        let dep = |f: &Frame, p: u8| Dep {
+            id: f.prov[p as usize],
+            pos: (p as usize).saturating_sub(f.region_drops) as u8,
+        };
+        let deps_of = |f: &Frame, op: &Op| -> Vec<Dep> {
+            op.belt_reads().iter().map(|&p| dep(f, p)).collect()
+        };
         let entry_belt = self.frames[depth].belt.clone();
         let live_in = self.frames[depth].live;
         self.points.push(TracePoint {
@@ -307,6 +354,7 @@ impl<'a> Machine<'a> {
         let mut stores: Vec<(u64, u8, u64)> = Vec::new();
         let mut skipped: Vec<u64> = Vec::new();
         let mut spills: Vec<(usize, Value)> = Vec::new();
+        let mut spill_deps: Vec<(usize, (Dep, u32))> = Vec::new();
 
         // -- slots A0, A1, M -------------------------------------------------
         for slot in [Slot::A0, Slot::A1, Slot::M] {
@@ -377,6 +425,68 @@ impl<'a> Machine<'a> {
                     return Err(Stop::Fault(format!("bundle {pc}: unexpected op {other:?}")));
                 }
             };
+            let mut id = 0;
+            if self.opts.ilp {
+                let f = &self.frames[depth];
+                // Scratchpad slots are given addresses of their own, so the
+                // limit study orders spills and fills the way it orders memory.
+                let mem = match &op {
+                    Op::Load {
+                        addr,
+                        offset,
+                        width,
+                        ..
+                    }
+                    | Op::Store {
+                        addr,
+                        offset,
+                        width,
+                        ..
+                    } => Some((
+                        b(*addr).bits.wrapping_add(*offset as i64 as u64),
+                        *width as u32,
+                        matches!(op, Op::Store { .. }),
+                    )),
+                    Op::Spill { slot: s, .. } => Some((ilp::SCRATCH + *s as u64 * 8, 8, true)),
+                    Op::Fill { slot: s } => Some((ilp::SCRATCH + *s as u64 * 8, 8, false)),
+                    _ => None,
+                };
+                let deps = deps_of(f, &op);
+                // the id this op is about to get
+                let me = self.ilp_ops.len() as u32 + 1;
+                let (spill, alias) = match &op {
+                    Op::Spill { slot: s, .. } => {
+                        spill_deps.push((*s as usize, (deps[0], me)));
+                        (true, None)
+                    }
+                    Op::Fill { slot: s } => (false, Some(f.scr_prov[*s as usize])),
+                    _ => (false, None),
+                };
+                let (alias, spilled_by) = match alias {
+                    Some((d, by)) => (Some(d), by),
+                    None => (None, 0),
+                };
+                self.ilp_ops.push(IlpOp {
+                    region: f.region,
+                    class: if slot == Slot::M { Class::M } else { Class::A },
+                    lat: op.latency().unwrap_or(1) as u8,
+                    drops: val.is_some() as u8,
+                    deps,
+                    mem,
+                    ctl: Ctl::None,
+                    spill,
+                    alias,
+                    spilled_by,
+                    mul: matches!(
+                        op,
+                        Op::Alu {
+                            op: AluOp::Mul | AluOp::Div | AluOp::Divu | AluOp::Rem | AluOp::Remu,
+                            ..
+                        }
+                    ),
+                });
+                id = self.ilp_ops.len() as u32;
+            }
             if let Some(v) = val {
                 let lat = op.latency().unwrap_or(1) as usize;
                 self.frames[depth].pending.push(Pending {
@@ -384,6 +494,7 @@ impl<'a> Machine<'a> {
                     issue: t,
                     slot,
                     vals: vec![v],
+                    id,
                 });
             }
         }
@@ -405,6 +516,9 @@ impl<'a> Machine<'a> {
         }
         // The scratchpad holds operands, not bytes: a spilled NaR fills back as
         // the same NaR (PRD §8.6).
+        for (s, d) in spill_deps {
+            self.frames[depth].scr_prov[s] = d;
+        }
         for (s, v) in &spills {
             self.frames[depth].scratch[*s] = *v;
             if self.opts.trace {
@@ -418,8 +532,32 @@ impl<'a> Machine<'a> {
         let mut branch_indirect = false;
         let mut returning: Option<Vec<Value>> = None;
         let fop = ops[Slot::F.index()].clone();
+        let mut fid = 0;
         if let Some(op) = &fop {
             self.stats.slot_ops[Slot::F.index()] += 1;
+            if self.opts.ilp {
+                let f = &self.frames[depth];
+                let ctl = match op {
+                    Op::Call { .. } | Op::CallI { .. } => Ctl::Call,
+                    Op::Sys(c) if !matches!(c, 0 | 6) => Ctl::Sys,
+                    Op::Conform(_) | Op::Rescue(_) => Ctl::None,
+                    _ => Ctl::Transfer,
+                };
+                self.ilp_ops.push(IlpOp {
+                    region: f.region,
+                    class: Class::F,
+                    lat: 1,
+                    drops: 0,
+                    deps: deps_of(f, op),
+                    mem: None,
+                    ctl,
+                    spill: false,
+                    alias: None,
+                    spilled_by: 0,
+                    mul: false,
+                });
+                fid = self.ilp_ops.len() as u32;
+            }
             if self.opts.trace {
                 let line = format!("       {:<3} {}", Slot::F.tag(), self.render(op));
                 let _ = writeln!(self.log, "{line}");
@@ -502,7 +640,7 @@ impl<'a> Machine<'a> {
                     let mut callee = Frame::new(&self.cfg, entry);
                     // Arguments drop in listed order: last-listed is b0.
                     for a in args {
-                        callee.drop_value(b(*a));
+                        callee.drop_value(b(*a), 0);
                     }
                     self.frames.push(callee);
                     self.stats.calls += 1;
@@ -522,11 +660,15 @@ impl<'a> Machine<'a> {
                         )));
                     }
                     if !res.is_empty() {
+                        if fid != 0 {
+                            self.ilp_ops[fid as usize - 1].drops = res.len() as u8;
+                        }
                         self.frames[depth].pending.push(Pending {
                             retire_at: t,
                             issue: t,
                             slot: Slot::F,
                             vals: res,
+                            id: fid,
                         });
                     }
                 }
@@ -543,11 +685,15 @@ impl<'a> Machine<'a> {
                     }
                     let v = self.syscall(*code, b(0).bits, b(1).bits, b(2).bits)?;
                     if let Some(v) = v {
+                        if fid != 0 {
+                            self.ilp_ops[fid as usize - 1].drops = 1;
+                        }
                         self.frames[depth].pending.push(Pending {
                             retire_at: t,
                             issue: t,
                             slot: Slot::F,
                             vals: vec![Value::val(v)],
+                            id: fid,
                         });
                     }
                 }
@@ -572,7 +718,7 @@ impl<'a> Machine<'a> {
         let mut drops: Vec<(Value, Slot, usize)> = Vec::new();
         for p in &retiring {
             for v in &p.vals {
-                self.frames[depth].drop_value(*v);
+                self.frames[depth].drop_value(*v, p.id);
                 drops.push((*v, p.slot, t - p.issue));
                 if self.opts.trace {
                     let line = format!(
@@ -585,30 +731,48 @@ impl<'a> Machine<'a> {
             }
         }
 
+        if fid != 0 {
+            let read: Vec<u8> = match &fop {
+                Some(Op::Conform(list)) => list.clone(),
+                Some(Op::Rescue(m)) => (0..16).filter(|i| m >> i & 1 != 0).collect(),
+                _ => Vec::new(),
+            };
+            let f = &self.frames[depth];
+            self.ilp_ops[fid as usize - 1]
+                .deps
+                .extend(read.iter().map(|&p| dep(f, p)));
+        }
+
         // -- reshape (post-drop, applied last) --------------------------------
         match &fop {
             Some(Op::Conform(list)) => {
                 let f = &mut self.frames[depth];
                 let old = f.belt.clone();
                 let mut nb = vec![Value::NONE; old.len()];
+                let mut np = vec![0; old.len()];
                 for (i, p) in list.iter().enumerate() {
                     nb[i] = old[*p as usize];
+                    np[i] = f.prov[*p as usize];
                 }
                 f.belt = nb;
+                f.prov = np;
                 f.live = mask(list.len());
             }
             Some(Op::Rescue(m)) => {
                 let f = &mut self.frames[depth];
                 let old = f.belt.clone();
                 let mut nb = vec![Value::NONE; old.len()];
+                let mut np = vec![0; old.len()];
                 let mut k = 0;
                 for i in 0..old.len() {
                     if m & (1 << i) != 0 {
                         nb[k] = old[i];
+                        np[k] = f.prov[i];
                         k += 1;
                     }
                 }
                 f.belt = nb;
+                f.prov = np;
                 f.live = mask(k);
             }
             _ => {}
@@ -792,11 +956,33 @@ impl<'a> Machine<'a> {
                 if a != 0 {
                     return Err(Stop::Fault(format!("read from unsupported fd {a}")));
                 }
-                let mut buf = vec![0u8; c as usize];
+                // one read may return less than was asked for
+                let mut buf = vec![0u8; c.min(1 << 20) as usize];
                 let n = std::io::stdin().read(&mut buf).unwrap_or(0);
                 self.store_bytes(b, &buf[..n]);
                 Ok(Some(n as u64))
             }
+            // getc: one byte from stdin through the belt, all ones at the end
+            3 => {
+                let mut buf = [0u8];
+                let n = std::io::stdin().read(&mut buf).unwrap_or(0);
+                Ok(Some(if n == 1 { buf[0] as u64 } else { u64::MAX }))
+            }
+            // putc: the low byte of b0 to stdout
+            4 => {
+                let _ = self.out.write_all(&[a as u8]);
+                let _ = self.out.flush();
+                if self.opts.trace_json {
+                    self.out_log.push(a as u8);
+                }
+                Ok(None)
+            }
+            // the board monitor's: how the last program it ran stopped, and
+            // run the program it loaded. Nothing has run under msim.
+            5 => Ok(Some(0)),
+            6 => Err(Stop::Fault(
+                "sys 6 runs the program the board's monitor loaded; msim has none".into(),
+            )),
             other => Err(Stop::Fault(format!("unknown sys code {other}"))),
         }
     }

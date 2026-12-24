@@ -1,0 +1,29 @@
+; io.mil — sys read from fd 0 (io.stdin), echoed to fd 1 and fd 2; exits
+; with the byte count.
+
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.data 0x1000
+.zero 64
+
+.func main(0) -> 0
+    a0  con 64 -> len
+    a1  con 0x1000 -> ptr
+
+    a0  con 0 -> fd
+
+    f   sys 2 -> n
+
+    a0  con 1 -> one
+    f   conform %one, %ptr, %n
+
+    f   sys 1 -> w1
+
+    a0  con 2 -> two
+    f   conform %two, %ptr, %w1
+
+    f   sys 1 -> w2
+
+    f   conform %w2
+
+    f   sys 0
