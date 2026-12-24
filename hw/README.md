@@ -231,9 +231,10 @@ on it with `mdb`, stops the board, and exits with the last program's exit
 code.
 
 It is the real monitor and core at 115200 baud, so it is slow: `hello.mil`
-takes about a second, `fib.mil` 8 s, loading `tests/alu.mil` 12 s. A program
-that never stops (one reading input until it ends) leaves the simulated board
-busy, as on the real one: restart `make pty`, the simulated reset button.
+takes about 2 s, `fib.mil` 8 s, loading and running `tests/alu.mil` 27 s. A
+program that never stops (one reading input until it ends) leaves the
+simulated board busy, as on the real one: restart `make pty`, the simulated
+reset button.
 
 ## On the board
 
@@ -289,9 +290,9 @@ Everything is in one address space, all of it written with `M`:
 A program the monitor runs sees only RAM, and only the monitor can write the
 rest. Loading a program means: free RAM, write its `.data`, its code and its
 tables, then `c` (`prog.rsp` is exactly that list of packets). The program
-starts with a fresh belt. Memory is fresh as well: freed pages read as
-unused, and a page zeroes itself the first time something is stored to it.
-After the program stops, its memory stays as it was, so `m` can read it.
+starts with a fresh belt. Memory is fresh as well: freeing RAM zeroes all of
+it and marks every page as unused. After the program stops, its memory stays
+as it was, so `m` can read it.
 
 While the program runs, the serial port is the program's: what it writes
 goes to the host, and what the host sends is its stdin. The board holds up to
