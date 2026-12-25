@@ -1,0 +1,68 @@
+# Millet's map. `todography lint --strict` checks it; `todography open` draws it.
+# Format: https://mkmik.github.io/todography/reference/format.html
+title = "millet"
+
+[[band]]
+id = "tools"
+title = "What you write and look with"
+
+[[band]]
+id = "isa"
+title = "What a program can say"
+
+[[band]]
+id = "core"
+title = "How the core runs it"
+
+[[band]]
+id = "mem"
+title = "Memory"
+
+[[band]]
+id = "sys"
+title = "Protection and operating systems"
+
+[[band]]
+id = "board"
+title = "The board"
+
+[[milestone]]
+id = "m1"
+title = "Milestone 1: real programs, and slow operations that don't stop the core"
+summary = "C programs run from DRAM, and other work goes on during a division or a cache miss"
+
+[[milestone]]
+id = "m2"
+title = "Milestone 2: tight loops"
+summary = "A loop starts a new iteration every bundle or two, without extra code around it"
+
+[[milestone]]
+id = "m3"
+title = "Milestone 3: wider members"
+summary = "More slots per bundle, code scheduled for each member, vectors, floating point"
+
+[[milestone]]
+id = "m4"
+title = "Milestone 4: an operating system"
+summary = "Interrupts, protection between programs, cheap calls across it, threads"
+
+[[milestone]]
+id = "m5"
+title = "Milestone 5: big programs, more cores"
+summary = "Code from DRAM, prediction that runs ahead of it, caches that several cores share"
+
+[[kind]]
+id = "isa"
+summary = "Something a program can say or rely on: an instruction or a rule"
+
+[[kind]]
+id = "hw"
+summary = "Hardware that a program notices only as speed or size"
+
+[[kind]]
+id = "tool"
+summary = "A program that runs on your computer"
+
+[[kind]]
+id = "software"
+summary = "Code that runs on Millet itself"
