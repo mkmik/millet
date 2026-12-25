@@ -1,0 +1,68 @@
+#!/bin/sh
+# Compiles C and qbe files to one Millet program.
+#
+#   mcc [-o output] [--member ALU,MEM,BELT] [-I dir] [-D name] file.c|file.ssa ...
+#
+# -I and -D are for the files after them. The ending of the output says where
+# to stop:
+#
+#   .ssa    what cproc makes of a C file, without the library
+#   .gm     Millet code for any member of the family
+#   .mil    the code for one member
+#   .mimg   the assembled program; the default is a.mimg
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+rust=$here/../target/release
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+n=0 out=a.mimg member=2,1,16 flags='-D__millet__'
+
+usage() {
+	sed -n '2,/^set/{/^set/d;s/^# \{0,1\}//;p;}' "$0" >&2
+	exit 2
+}
+
+# the assembler's warnings are for people who write the code by hand
+quiet() { # output command...
+	to=$1; shift
+	"$@" > "$to" 2> "$tmp/err" || { cat "$tmp/err" >&2; exit 1; }
+}
+
+add() { # one more input for qbe
+	n=$((n+1))
+	il=$tmp/$(printf %04d $n).${1##*/} # so that *.ssa has them in order
+	case $1 in
+	*.c)
+		# shellcheck disable=SC2086 # $flags is more than one
+		cc -E -undef -nostdinc $flags -I "$here/lib/include" "$1" > "$il"
+		# riscv64: va_list is a pointer, char is unsigned
+		"$here/build/cproc/cproc-qbe" -t riscv64 < "$il" > "$il.ssa" ;;
+	*) cp "$1" "$il.ssa" ;;
+	esac
+}
+
+while [ $# -gt 0 ]; do
+	case $1 in
+	-o) out=${2?}; shift ;;
+	--member) member=${2?}; shift ;;
+	-[ID]) flags="$flags $1${2?}"; shift ;;
+	-[ID]*) flags="$flags $1" ;;
+	*.c|*.ssa) add "$1" ;;
+	*) usage ;;
+	esac
+	shift
+done
+[ $n -gt 0 ] || usage
+
+case $out in
+*.ssa) cat "$tmp"/*.ssa > "$out"; exit ;;
+*.gm|*.mil|*.mimg) ;;
+*) usage ;;
+esac
+add "$here/lib/libc.c"
+"$here/build/qbe/qbe" -t millet -o "$tmp/gm" "$tmp"/*.ssa
+case $out in *.gm) mv "$tmp/gm" "$out"; exit ;; esac
+quiet "$tmp/mil" "$rust/mspec" --member "$member" "$tmp/gm"
+case $out in *.mil) mv "$tmp/mil" "$out"; exit ;; esac
+quiet "$tmp/log" "$rust/mas" -o "$out" "$tmp/mil"

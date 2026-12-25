@@ -1,0 +1,65 @@
+# data that points to data and to code, blit, alloca inside a loop
+type :pair = { l, w }
+data $table = { l $one, l $two, l $table + 24, w 7, h -1, b 1 2 }
+data $zeros = align 16 { z 40 }
+data $fmt = { b "%ld %d %d\n", b 0 }
+
+function l $one(l %x) {
+@start
+	%r =l add %x, 1
+	ret %r
+}
+function l $two(l %x) {
+@start
+	%r =l shl %x, 1
+	ret %r
+}
+# makes a list out of pieces of the stack, then counts them
+function l $grow(w %n) {
+@start
+	%list =l alloc8 8
+	storel 0, %list
+@loop
+	%i =w phi @start 0, @body %i1
+	%c =w csltw %i, %n
+	jnz %c, @body, @sum
+@body
+	%i1 =w add %i, 1
+	%sz =l extsw %i1
+	%sz =l mul %sz, 8
+	%p =l alloc8 %sz
+	%old =l loadl %list
+	storel %old, %p
+	storel %p, %list
+	jmp @loop
+@sum
+	%k =l phi @loop 0, @sum %k1
+	%q1 =l loadl %list
+	%k1 =l add %k, 1
+	%n1 =l loadl %q1
+	storel %n1, %list
+	jnz %n1, @sum, @end
+@end
+	ret %k1
+}
+export function w $main() {
+@start
+	%f0 =l loadl $table
+	%x0 =l call %f0(l 20)
+	%at =l add $table, 8
+	%f1 =l loadl %at
+	%x1 =l call %f1(l %x0)
+	%at =l add $table, 16
+	%p =l loadl %at
+	%w =w loadsw %p
+	%hp =l add %p, 4
+	%h =w loadsh %hp
+	%r =w call $printf(l $fmt, ..., l %x1, w %w, w %h)
+	blit $table, $zeros, 32
+	%zp =l add $zeros, 24
+	%z =w loaduw %zp
+	%g =l call $grow(w 5)
+	%gw =w copy %g
+	%z =w add %z, %gw
+	ret %z
+}

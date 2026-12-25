@@ -3,7 +3,8 @@
 Explorations on the Mill ISA — a minimum-viable Mill-like ISA with an
 assembler and a simulator. `PRD.md` is the specification; `docs/ISA.md` is the
 opcode table as built; this file is how to drive it. `hw/` runs the same
-images on an FPGA (an Alchitry Au); `hw/README.md` covers that.
+images on an FPGA (an Alchitry Au); `hw/README.md` covers that. `cc/` compiles
+C programs for it; `cc/README.md` covers that.
 
 There are no registers. Every value lives on a 16-position belt and is named
 by how recently it was produced. You place every operation in a specific slot
@@ -283,6 +284,8 @@ millet-sim/    the simulator                                  (binary: msim)
 millet-view/   the trace viewer                              (binary: mview)
 examples/      hand-written .mil programs
 examples/ilp/  programs with ILP, member-independent .gm and their .mil
+cc/            the C compiler: cproc, and QBE with a Millet target
+hw/            the core in SystemVerilog, and the FPGA board
 tests/golden/  committed --trace-json traces (MILLET_BLESS=1 to regenerate)
 docs/ISA.md    opcode table, encodings, image format
 ```
@@ -309,6 +312,10 @@ belt-8 variant is a parameter change rather than a fork.
   predicted belt liveness for each bundle against what the simulator actually
   had live when it executed it;
 - golden `--trace-json` traces for the small programs.
+
+`make -C cc test` compiles the programs in `cc/tests` for this computer and for
+Millet, and compares what they print. `hw/README.md` has the tests of the
+hardware.
 
 `millet-sim/tests/semantics.rs` covers the rules the PRD flags as subtle:
 post-drop reshape numbering, drop ordering, the store/load window, frame-local
