@@ -10,9 +10,9 @@
 ;
 ; Written to have instruction-level parallelism: every iteration of the inner
 ; loop advances four independent pixels, 14 ALU ops each. They are written one
-; after another, which is easy to read and suits a narrow machine. mspec keeps
-; the order of the source, so the table shows little gain as it is: a wider
-; machine overlaps pixels only when their ops are written interleaved.
+; after another, which is easy to read; mspec interleaves them. The more pixels
+; it overlaps, the more values are on the belt at once, so a wider machine
+; needs a longer belt, too: the table shows both.
 ;
 ; Fixed point Q12 (4096 = 1.0). Each pixel runs 32 iterations of z = z^2 + c and
 ; counts the ones that started inside |z| < 2; the count picks a character.
@@ -59,14 +59,13 @@
     f   call group, %ptr, %cy, %cx
 
     a0  con 4 -> four
-
-    a0  add %ptr, %four -> ptr1
     a1  con DX4 -> dx4
 
-    a0  add %cx, %dx4 -> cx1
+    a0  add %ptr, %four -> ptr1
     a1  con END -> end
 
-    a0  ltu %ptr1, %end -> more
+    a0  add %cx, %dx4 -> cx1
+    a1  ltu %ptr1, %end -> more
     f   conform %ptr1, %cx1, %rows, %cy, %more; the condition rides along and is cut on entry
 
     f   brt %more, col
@@ -84,11 +83,10 @@
     f   sys 1                           ; write(1, BUF, W + 1)
 
     a0  con 1 -> one
-
-    a0  sub %rows, %one -> rows1
     a1  con DY -> dy
 
-    a0  add %cy, %dy -> cy1
+    a0  sub %rows, %one -> rows1
+    a1  add %cy, %dy -> cy1
     f   conform %rows1, %cy1
 
     f   brt %rows1, row
@@ -102,22 +100,21 @@
 ; group(cx, cy, ptr): the characters of four pixels, cx, cx + DX, cx + 2DX and
 ; cx + 3DX on row cy, written to ptr .. ptr + 3.
 .func group(cx, cy, ptr) -> 0
+    a0  con DX -> dx
+    a1  con 0 -> z                      ; a slot nothing spilled to reads as None
     m   spill s16, %cy
 
+    a0  add %cx, %dx -> cx1
     m   spill s18, %ptr
 
-    a0  con DX -> dx
+    a0  add %cx1, %dx -> cx2
     m   spill s12, %cx
 
-    a0  add %cx, %dx -> cx1
-
-    a0  add %cx1, %dx -> cx2
+    a0  add %cx2, %dx -> cx3
     m   spill s13, %cx1
 
-    a0  add %cx2, %dx -> cx3
     m   spill s14, %cx2
 
-    a0  con 0 -> z                      ; a slot nothing spilled to reads as None
     m   spill s15, %cx3
 
     m   spill s0, %z
@@ -336,32 +333,25 @@
 
 .ebb out(0)
     a0  con RAMP -> ramp
-    m   fill s18 -> ptr
-
     m   fill s8 -> cnt                  ; pixel 0
 
-    a0  nop
-
-    a0  nop
-
-    a0  add %ramp, %cnt -> at
-
-    m   load %at, 0, 1, zero, 3 -> ch
-
-    a0  nop
-
-    a0  nop
-
-    m   store %ptr, 0, 1, %ch
+    m   fill s18 -> ptr
 
     m   fill s9 -> cnt_0                ; pixel 1
 
-    a0  nop
+    a0  add %ramp, %cnt -> at
+    m   fill s10 -> cnt_1               ; pixel 2
 
-    a0  nop
+    m   load %at, 0, 1, zero, 3 -> ch
 
     a0  add %ramp, %cnt_0 -> at_0
+    m   fill s11 -> cnt_2               ; pixel 3
 
+    a0  add %ramp, %cnt_1 -> at_1
+
+    m   store %ptr, 0, 1, %ch
+
+    a0  add %ramp, %cnt_2 -> at_2
     m   load %at_0, 0, 1, zero, 3 -> ch_0
 
     a0  nop
@@ -370,14 +360,6 @@
 
     m   store %ptr, 1, 1, %ch_0
 
-    m   fill s10 -> cnt_1               ; pixel 2
-
-    a0  nop
-
-    a0  nop
-
-    a0  add %ramp, %cnt_1 -> at_1
-
     m   load %at_1, 0, 1, zero, 3 -> ch_1
 
     a0  nop
@@ -385,14 +367,6 @@
     a0  nop
 
     m   store %ptr, 2, 1, %ch_1
-
-    m   fill s11 -> cnt_2               ; pixel 3
-
-    a0  nop
-
-    a0  nop
-
-    a0  add %ramp, %cnt_2 -> at_2
 
     m   load %at_2, 0, 1, zero, 3 -> ch_2
 

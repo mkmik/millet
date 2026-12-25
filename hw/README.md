@@ -178,8 +178,8 @@ design has not run on a board yet. If it misbehaves there,
 | program | bundles | operations | clocks | time at 50 MHz |
 |---|---|---|---|---|
 | `examples/fib.mil` (recursive calls) | 175,188 | 186,127 | 196,730 | 3.9 ms |
-| `examples/ilp/life.mil` | 58,694 | 104,508 | 61,840 | 1.2 ms |
-| `examples/ilp/mandel.mil` | 919,899 | 1,408,892 | 924,143 | 18.5 ms |
+| `examples/ilp/life.mil` | 57,866 | 104,668 | 61,012 | 1.2 ms |
+| `examples/ilp/mandel.mil` | 914,115 | 1,408,892 | 918,313 | 18.4 ms |
 
 `life` and `mandel` are written for two ALUs, and finish 1.7 and 1.5
 operations per clock. The times leave out the serial port, which sends a

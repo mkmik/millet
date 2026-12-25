@@ -16,9 +16,8 @@
 //! with the `.member` line of the member it was made for. A `.gm` file has
 //! none of its own.
 //!
-//! For a member (ALU slots, memory slots, belt length) the ops are placed in
-//! the order they are written, each as early as its operands, a free slot and
-//! these rules allow:
+//! For a member (ALU slots, memory slots, belt length) each op is placed as
+//! early as its operands, a free slot and these rules allow:
 //! - a flow op (branch, call, `sys`, `conform`, `retn`) waits until all ops
 //!   before it have retired, so nothing is in flight across an edge (PRD §4),
 //!   and the ops after it go in later bundles;
@@ -26,20 +25,24 @@
 //!   to its slot, and a `call` or `sys` after the last store;
 //! - an EBB that falls through ends once its last op has retired.
 //!
-//! Then it looks for a read whose value has fallen off the belt, adds an op
-//! that brings the value back, and places everything again: a `con` is issued
-//! again, a value that came from a `fill` is filled again, and anything else
-//! is spilled to a scratchpad slot its function does not use and filled
-//! before the read. The values a `sys` reads are copied to the front of the
-//! belt just before it.
+//! That is done twice, with the ops in the order they are written, and with
+//! those between two flow ops in the order that finishes first if the belt is
+//! long enough. The one that takes fewer bundles in the end is the output.
+//!
+//! After placing the ops it looks for a read whose value has fallen off the
+//! belt, adds an op that brings the value back, and places everything again: a
+//! `con` is issued again, a value that is in a scratchpad slot already is
+//! filled from there, and anything else is spilled to a slot its function does
+//! not use and filled before the read. The values a `sys` reads are copied to
+//! the front of the belt just before it.
 //!
 //! On a short belt, or a wide member with a belt of 16, every value it brings
 //! back can push another one off. Then it gives up with an error; writing the
 //! ops in another order often helps.
 //!
-//! ponytail: ops issue in the order they are written (no list scheduling), so
-//! the order in the source decides how much a wider member can overlap; a real
-//! specializer reorders them.
+//! ponytail: the reordering does not look at the belt, so on a wide member it
+//! often loses to the written order; a real specializer weighs the two for each
+//! op.
 
 use std::collections::{HashMap, HashSet};
 
@@ -573,7 +576,25 @@ fn schedule(e: &Ebb, m: Member, used: &HashSet<usize>) -> Result<Scheduled, Stri
         }
     }
     copy_sys_operands(&mut ops, &mut names);
-    let mut spilled: HashMap<usize, usize> = HashMap::new();
+    // The order the ops are written in, or the one that overlaps more. That
+    // one can lose: it needs more of the belt.
+    let written = fit(e, ops.clone(), names.clone(), m, used);
+    match (written, fit(e, reorder(&ops, m), names, m, used)) {
+        (Ok(w), Ok(r)) => Ok(if r.2.len < w.2.len { r } else { w }),
+        (Err(_), Ok(r)) => Ok(r),
+        (w, _) => w,
+    }
+}
+
+/// Places the ops, and brings back the values that are read too late.
+fn fit(
+    e: &Ebb,
+    mut ops: Vec<GOp>,
+    mut names: Vec<Option<String>>,
+    m: Member,
+    used: &HashSet<usize>,
+) -> Result<Scheduled, String> {
+    let mut spilled = HashSet::new();
     let mut free = (0..Config::default().scratch).filter(|s| !used.contains(s));
     for _ in 0..1_000 {
         let pl = place(&ops, m);
@@ -583,6 +604,65 @@ fn schedule(e: &Ebb, m: Member, used: &HashSet<usize>) -> Result<Scheduled, Stri
         bring_back(&mut ops, &mut names, k, v, &pl, &mut spilled, &mut free)?;
     }
     Err("too many values fall off the belt".into())
+}
+
+/// List scheduling: between two flow ops, each bundle takes those of the ops
+/// it could take that have the longest way to go. Loads and stores keep the
+/// order `place` needs.
+fn reorder(ops: &[GOp], m: Member) -> Vec<GOp> {
+    let mut out = Vec::with_capacity(ops.len());
+    for seg in ops.split_inclusive(|o| o.class == Class::F || o.copy) {
+        let last = seg.last().is_some_and(|o| o.class == Class::F || o.copy);
+        let (seg, end) = seg.split_at(seg.len() - last as usize);
+        // after[i]: the ops that wait for op i, and how long
+        let mut after: Vec<Vec<(usize, usize)>> = vec![Vec::new(); seg.len()];
+        let mut waits = vec![0; seg.len()];
+        for (j, b) in seg.iter().enumerate() {
+            for (i, a) in seg[..j].iter().enumerate() {
+                let is = |x: &str, y: &str| a.mnem == x && b.mnem == y;
+                let same = a.slot.is_some() && a.slot == b.slot;
+                let gap = if b.reads().any(|v| a.res.contains(&v)) {
+                    a.lat
+                } else if is("store", "load") || same && is("spill", "fill") {
+                    1
+                } else if is("load", "store") || is("store", "store") || same {
+                    0
+                } else {
+                    continue;
+                };
+                after[i].push((j, gap));
+                waits[j] += 1;
+            }
+        }
+        let mut far = vec![0; seg.len()];
+        for i in (0..seg.len()).rev() {
+            let next = after[i].iter().map(|&(j, gap)| gap + far[j]).max();
+            far[i] = next.unwrap_or(0).max(seg[i].lat);
+        }
+        let mut ready = vec![0; seg.len()];
+        let mut left: Vec<usize> = (0..seg.len()).collect();
+        for t in 0.. {
+            if left.is_empty() {
+                break;
+            }
+            let mut room = [m.alu, m.mem, 1];
+            while let Some(&i) = left
+                .iter()
+                .filter(|&&i| waits[i] == 0 && ready[i] <= t && room[seg[i].class as usize] > 0)
+                .max_by_key(|&&i| (far[i], usize::MAX - i))
+            {
+                room[seg[i].class as usize] -= 1;
+                left.retain(|&x| x != i);
+                out.push(seg[i].clone());
+                for &(j, gap) in &after[i] {
+                    waits[j] -= 1;
+                    ready[j] = ready[j].max(t + gap);
+                }
+            }
+        }
+        out.extend_from_slice(end);
+    }
+    out
 }
 
 /// Put copies of what each `sys` reads right before it, last-listed first, so
@@ -774,7 +854,7 @@ fn bring_back(
     k: usize,
     v: usize,
     pl: &Placement,
-    spilled: &mut HashMap<usize, usize>,
+    spilled: &mut HashSet<usize>,
     free: &mut impl Iterator<Item = usize>,
 ) -> Result<(), String> {
     // A `sys`'s copies stay together: bring the value back before the first.
@@ -796,22 +876,21 @@ fn bring_back(
         format!("`%{name}` falls off the belt before it can be spilled")
     };
     let p = producer(&ops[..r], v);
-    let refill = |p: usize| {
-        ops[p].mnem == "fill"
-            && !ops[p + 1..r]
-                .iter()
-                .any(|o| o.mnem == "spill" && o.slot == ops[p].slot)
+    // op i's slot still holds what it held then
+    let kept = |i: usize| {
+        !ops[i + 1..r]
+            .iter()
+            .any(|o| o.mnem == "spill" && o.slot == ops[i].slot)
     };
-    let (mut new, from) = match (p, spilled.get(&v)) {
+    let refill = |p: usize| ops[p].mnem == "fill" && kept(p);
+    // a slot that holds it already, from the source or from an earlier round
+    let home = (0..r)
+        .rev()
+        .find(|&i| ops[i].mnem == "spill" && ops[i].args[1] == Arg::Val(v) && kept(i));
+    let (mut new, from) = match (p, home) {
         (Some(p), _) if ops[p].mnem == "con" || refill(p) => (ops[p].clone(), p + 1),
-        (_, Some(&s)) => {
-            let at = ops
-                .iter()
-                .position(|o| o.slot == Some(s) && o.mnem == "spill" && o.args[1] == Arg::Val(v))
-                .unwrap_or(0);
-            if at == k {
-                return Err(early(v, names));
-            }
+        (_, Some(at)) => {
+            let s = ops[at].slot.unwrap_or(0);
             let mut f = GOp::new(
                 "fill",
                 vec![Arg::Lit(format!("s{s}"))],
@@ -824,8 +903,10 @@ fn bring_back(
         }
         _ => {
             // Spill it once it is ready, before anything that might drop it.
+            if !spilled.insert(v) {
+                return Err(early(v, names));
+            }
             let s = free.next().ok_or("no free scratchpad slot to spill to")?;
-            spilled.insert(v, s);
             let ready = p.map_or(0, |p| pl.at[p].0 + ops[p].lat);
             let at = (p.map_or(0, |p| p + 1)..=r)
                 .find(|&i| {
@@ -972,6 +1053,39 @@ mod tests {
         assembles(&s.text);
         assert!(s.text.contains("spill s0, %x"), "{}", s.text);
         assert!(s.text.contains("fill s0 -> x_f0"), "{}", s.text);
+    }
+
+    #[test]
+    fn a_value_that_is_in_a_slot_is_filled_from_there() {
+        let s = spec(
+            &far("    con 7 -> c\n    add %c, %c -> x\n    spill s5, %x"),
+            Member::default(),
+        );
+        assembles(&s.text);
+        assert_eq!(s.text.matches("spill").count(), 1, "{}", s.text);
+        assert!(s.text.contains("fill s5 -> x_f0"), "{}", s.text);
+        // not if the slot holds something else by then
+        let s = spec(
+            &far("    con 7 -> c\n    add %c, %c -> x\n    spill s5, %x\n    spill s5, %c"),
+            Member::default(),
+        );
+        assembles(&s.text);
+        assert!(!s.text.contains("fill s5"), "{}", s.text);
+    }
+
+    #[test]
+    fn ops_overlap_but_memory_keeps_its_order() {
+        let s = spec(
+            ".func main(0) -> 0\n    con 4096 -> p\n    load %p, 0, 8, zero, 3 -> a\n\
+             \x20   add %a, %a -> x\n    store %p, 0, 8, %x\n    load %p, 0, 8, zero, 3 -> b\n\
+             \x20   mul %p, %p -> c\n    mul %c, %c -> d\n    add %b, %d -> y\n    sys 0, %y\n",
+            Member::default(),
+        );
+        assembles(&s.text);
+        let at = |what| s.text.find(what).unwrap();
+        // written last, but there is nothing it has to wait for
+        assert!(at("mul") < at("add %a"), "{}", s.text);
+        assert!(at("-> a") < at("store") && at("store") < at("-> b"));
     }
 
     #[test]
