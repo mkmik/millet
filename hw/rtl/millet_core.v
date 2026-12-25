@@ -958,6 +958,8 @@ module millet_core #(
     assign out_valid = wn != 0;
     assign out_byte  = wbuf[7:0];
     wire   wfetch = ds == D_WRITE && !wfly && wnn == 0 && !scnt_0;
+    // no byte past the last: it may be in a page that is not there
+    wire [1:0] wfw = scnt[63:3] != 0 ? 2'd3 : scnt[2] ? 2'd2 : {1'b0, scnt[1]};
 
     reg       halt_req;                              // stop now, from a step
     reg [1:0] halt_why;
@@ -1074,12 +1076,12 @@ module millet_core #(
                     ds <= D_PAGE;
                 end
             D_WRITE: begin
-                if (wfetch) begin                    // eight bytes, or what is left
+                if (wfetch) begin                    // eight bytes, then four, two and one of what is left
                     wfly <= 1'b1;
                     wnn  <= 0;
-                    sptr <= sptr + 64'd8;
-                    scnt <= scnt > 64'd8 ? scnt - 64'd8 : 64'd0;
-                    wtake <= scnt > 64'd8 ? 4'd8 : scnt[3:0];
+                    sptr <= sptr + (64'd1 << wfw);
+                    scnt <= scnt - (64'd1 << wfw);
+                    wtake <= 4'd1 << wfw;
                 end
                 if (z_v && z_seq) wnn <= wtake;
                 if (scnt_0 && !wfly && wnn == 0 && wn == 0) begin
@@ -1190,7 +1192,7 @@ module millet_core #(
         r_sp   <= fin && msp;
         r_fi   <= fin && mfi;
         r_seq  <= i_seq;
-        r_w    <= i_seq ? {2{wfetch}} : wm[15:14];
+        r_w    <= i_seq ? (wfetch ? wfw : 2'd0) : wm[15:14];
         r_ext  <= wm[13];
         r_off  <= i_seq ? 13'd0 : mst ? wm[13:1] : wm[12:0];
         r_slot <= wm[23:18];
@@ -1433,7 +1435,8 @@ module millet_core #(
     wire        bwin   = mon && y_ea[63:19] == 0 && region == 3'd6;
     wire        pw_we  = y_ok && y_st && pwin;
     wire [7:0]  pb     = y_sd[8*y_o +: 8];
-    assign dr_free = pw_we && region == 3'd5 && y_ea[3:0] == 4'd8;
+    wire        pg_we  = pw_we && region == 3'd5 && y_ea[15:0] == 16'h0008;
+    assign dr_free = pg_we && pb == 0;
     wire [3:0]  lane   = region == 3'd1 ? y_ea[3:0] : {2'b0, y_ea[1:0]};
     always @(posedge clk) if (pw_we) begin
         for (int l = 0; l < 16; l = l + 1)
@@ -1461,7 +1464,7 @@ module millet_core #(
         end
         zp <= zp + 1'b1;
         if (&zp) zeroing <= 1'b0;
-        if (dr_free) begin
+        if (pg_we) begin
             pages <= pb;
             zeroing <= 1'b1;
             zp <= 0;
@@ -1470,11 +1473,11 @@ module millet_core #(
 
     reg  [63:0] z_sd;                                // the store before, for a load right behind it
     reg  [7:0]  z_swe;
-    reg  [12:0] z_w0, z_w1;
+    reg  [11:0] z_w0, z_w1;                          // without the carry: DRAM goes on at the next 32 KB
     reg  [2:0]  z_o;
     reg         z_dr;
     wire [63:0] lanes;
-    wire        same00 = y_w0 == z_w0, same01 = y_w0 == z_w1, same10 = y_w1 == z_w0;
+    wire        same00 = y_w0[11:0] == z_w0, same01 = y_w0[11:0] == z_w1, same10 = y_w1[11:0] == z_w0;
     generate for (g = 0; g < 8; g = g + 1) begin : mem
         reg [7:0] m [0:(1<<(MEM_AW-3))-1];
         reg [7:0] q;
@@ -1551,7 +1554,7 @@ module millet_core #(
         z_s   <= y_ext && !bwin && (y_w == 2'd0 ? y_raw[7] : y_w == 2'd1 ? y_raw[15] : y_raw[31]);
         z_mem <= !y_fi && !y_mp && (y_bak || y_dr && dr_bak || bwin);
         z_alt <= y_fi ? (y_fv ? scr_q : NONEV) : y_mp ? y_mx : nar(2'd1, {{(16-PCW){1'b0}}, y_pc});
-        z_sd <= y_sd; z_w0 <= y_w0; z_w1 <= y_w1; z_o <= y_o;
+        z_sd <= y_sd; z_w0 <= y_w0[11:0]; z_w1 <= y_w1[11:0]; z_o <= y_o;
         z_swe <= y_swe & {8{y_ok && y_st && (y_in || y_dr)}};
         z_dr <= y_sel;
     end

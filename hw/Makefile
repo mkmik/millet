@@ -2,7 +2,8 @@
 #
 #   make test               core RTL vs msim on every program: stdout, status, belt trace;
 #                           once more with all their data in the DRAM (test-low);
-#                           and the monitor's protocol, on msim. Runs in parallel with -j3.
+#                           random accesses to the DRAM's cache;
+#                           and the monitor's protocol, on msim. Runs in parallel with -j4.
 #   make top    PROG=x.mil  board-level RTL: load x through the monitor, run it, compare with msim
 #   make fuzz               core RTL vs msim on random programs (SEED=, N=), both ways too
 #   make ddr                dcache.v and the DRAM controller on a model of the DDR3 chip (needs iverilog)
@@ -11,7 +12,7 @@
 #   make synth              yosys: the netlist + utilisation
 #   make gls    PROG=x.mil  the same as top, on the synthesized netlist
 #   make gls-all            the same for every program but io, byteio and fib
-#   make gls-quick          the same for the six programs CI runs
+#   make gls-quick          the same for the seven programs CI runs
 #   make bit                nextpnr-xilinx + prjxray: the bitstream (docker)
 #   make load               put the bitstream on the board's FPGA over USB (until power-off)
 #   make flash              write it to the board's configuration flash instead
@@ -38,12 +39,12 @@ PART   := xc7a35tftg256-1
 CHIPDB := $(B)/chipdb/$(PART).bin
 # core clock = 100 MHz >> CLKDIV; the DRAM's clocks stay what they are
 CLKDIV ?= 1
-FREQ   := $(shell echo $$((100 >> $(CLKDIV))))
+FREQ   := $(shell awk 'BEGIN { print 100 / 2 ^ $(CLKDIV) }')
 IMAGE  := regymm/openxc7
 DOCKER := docker run --rm --platform linux/amd64 -v $(ROOT):$(ROOT) -w $(CURDIR) $(IMAGE)
 DB     := /nextpnr-xilinx/xilinx/external/prjxray-db/artix7
 
-.PHONY: all test test-core test-low test-mon fuzz fuzz-core fuzz-low top reload ddr pty synth gls gls-all gls-quick bit load flash run chipdb tools clean
+.PHONY: all test test-core test-low test-mon test-cache fuzz fuzz-core fuzz-low top reload ddr pty synth gls gls-all gls-quick bit load flash run chipdb tools clean
 all: test top reload gls bit
 
 tools:
@@ -61,7 +62,7 @@ $(B)/obj_core/Vtb_core: $(SIMCORE)
 	verilator $(VFLAGS) --top-module tb_core $^ --Mdir $(B)/obj_core -o Vtb_core
 
 # The same with DRAM in the place of the block RAM, behind a cache of two lines.
-# (tests/dram.mil is left out: its addresses do not exist here.)
+# (tests/dram*.mil and reload*.mil are left out: their addresses do not exist here.)
 $(B)/obj_low/Vtb_core: $(SIMCORE)
 	mkdir -p $(B)
 	verilator $(VFLAGS) -GLOW=1 --top-module tb_core $^ --Mdir $(B)/obj_low -o Vtb_core
@@ -70,12 +71,12 @@ $(B)/obj_top/Vtb_top: $(TOP) $(SIMTOP)
 	mkdir -p $(B)
 	verilator $(VFLAGS) --top-module tb_top $^ --Mdir $(B)/obj_top -o Vtb_top
 
-test: test-core test-low test-mon
+test: test-core test-low test-mon test-cache
 test-core: tools $(B)/obj_core/Vtb_core
 	sim/run_tests.sh $(B)/obj_core/Vtb_core
 test-low: tools $(B)/obj_low/Vtb_core
 	WORK=$(CURDIR)/$(B)/tests_low sim/run_tests.sh $(B)/obj_low/Vtb_core \
-	  $(filter-out tests/dram.mil,$(wildcard ../examples/*.mil tests/*.mil))
+	  $(filter-out tests/dram%.mil tests/reload%.mil,$(wildcard ../examples/*.mil tests/*.mil))
 test-mon: tools
 	python3 sim/test_mon.py $(BIN)/msim mon.mil
 
@@ -98,7 +99,7 @@ reload: tools $(MONHEX) $(B)/obj_top/Vtb_top
 	@mkdir -p $(R)
 	@$(BIN)/mhex tests/reload_dirty.mil $(R)/a && $(BIN)/mhex tests/reload_clean.mil $(R)/b
 	@$(B)/obj_top/Vtb_top +verilator+quiet +img=$(R)/a/prog.rsp +img2=$(R)/b/prog.rsp +out=$(R)/out > /dev/null
-	@if tail -c 15 $(R)/out | grep -q 'W00;pc:0006'; then echo "ok   reload"; \
+	@if tail -c 15 $(R)/out | grep -q 'W00;pc:000c'; then echo "ok   reload"; \
 	  else echo "FAIL reload:"; cat $(R)/out; exit 1; fi
 
 # The board RTL with its serial port on a pseudo-terminal, until Ctrl-C:
@@ -113,6 +114,14 @@ $(B)/ddr/sim: sim/tb_ddr.sv sim/ddr/sim_defines.vh rtl/dcache.v $(DDRDIR)/.ok
 	mkdir -p $(B)/ddr
 	iverilog -g2012 -DNO_TEST_MODEL -DSIM_MODEL -s tb_ddr -I sim/ddr -I $(DDRDIR)/testbench -o $@ sim/tb_ddr.sv \
 	  rtl/dcache.v $(DDRDIR)/testbench/ddr3.sv $(DDRDIR)/testbench/models/*.v $(DDR) 2> $(B)/ddr/build.log
+
+# The same accesses, 300,000 of them, on dram_model.sv: ten seconds.
+$(B)/obj_cache/Vtb_ddr: sim/tb_ddr.sv rtl/dcache.v sim/dram_model.sv
+	mkdir -p $(B)
+	verilator $(VFLAGS) -DFAST --timescale 1ps/1ps --top-module tb_ddr $^ --Mdir $(B)/obj_cache -o Vtb_ddr
+test-cache: $(B)/obj_cache/Vtb_ddr
+	$< +verilator+quiet +n=300000 | tee $(B)/cache.log
+	@grep -Eq '^ddr: 300000 accesses, [1-9][0-9]* resets, [1-9][0-9]* loads checked, 0 wrong' $(B)/cache.log
 
 ddr: $(B)/ddr/sim
 	@printf '%s\n' $(DDRSEEDS) | xargs -P 4 -I{} sim/run_ddr.sh $< {}
@@ -141,7 +150,8 @@ $(P)/au_top.json: $(TOP) rtl/au_top.v $(DDRDIR)/.ok $(MONHEX) $(P)/clkdiv
 $(DDRDIR)/.ok:
 	mkdir -p $(B)
 	curl -sSfL https://github.com/AngeloJacobo/UberDDR3/archive/$(DDRREV).tar.gz | tar -xz -C $(B)
-	touch $@
+	sed 's/tREFI = 7_800_000/tREFI = 7_000_000/' $(DDRDIR)/rtl/ddr3_controller.v > $@
+	grep -q 'tREFI = 7_000_000' $@ && mv $@ $(DDRDIR)/rtl/ddr3_controller.v && touch $@
 
 # The same without the DRAM controller and the clocks, for simulation.
 $(P)/board_syn.v: $(TOP) $(MONHEX)
@@ -173,7 +183,7 @@ GLS_PROGS ?= $(filter-out %/io.mil %/byteio.mil %/fib.mil,$(wildcard $(ROOT)/exa
 # What CI runs: ALU and mul/div, loads and stores, calls and the scratchpad,
 # indirect branches and calls, escaped output, and a fault.
 GLS_QUICK := tests/alu.mil tests/mem.mil tests/frames.mil $(ROOT)/examples/dispatch.mil \
-             tests/dollar.mil tests/sem_division_by_zero_faults.mil
+             tests/dollar.mil tests/dram_edges.mil tests/sem_division_by_zero_faults.mil
 JOBS ?= 4                                  # programs simulated at once
 gls-all: tools $(P)/obj_gls/Vtb_top
 	@printf '%s\n' $(GLS_PROGS) | xargs -P $(JOBS) -I{} sh -c 'l=$(B)/$$(basename {} .mil).gls.log; \

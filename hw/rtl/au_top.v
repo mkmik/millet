@@ -4,7 +4,7 @@
 // The DRAM (AS4C128M16D3LB, 256 MB, 16 bits wide) runs at 312.5 MHz, near the
 // slowest a DDR3 chip may go (303 MHz), and its controller, UberDDR3, at a
 // quarter of that. (github.com/AngeloJacobo/UberDDR3; the Makefile downloads
-// it.) It sets itself up and tests all of the memory after power-on. The reset
+// it.) It sets itself up and tests the memory after power-on. The reset
 // button leaves it alone, so that a loaded program stays.
 `default_nettype none
 module au_top #(
@@ -45,7 +45,7 @@ module au_top #(
     wire [23:0]  wb_addr;
     wire [127:0] wb_wdata, wb_rdata;
     board #(.CLK_HZ(100_000_000 >> CLKDIV)) board (
-        .clk(core_p), .rst_n(rst_n), .usb_rx(usb_rx), .usb_tx(usb_tx), .led(led),
+        .clk(core_p), .rst_n(rst_n && locked), .usb_rx(usb_rx), .usb_tx(usb_tx), .led(led),
         .dclk(dclk), .dready(dready), .wb_stb(wb_stb), .wb_we(wb_we), .wb_addr(wb_addr), .wb_wdata(wb_wdata),
         .wb_stall(wb_stall), .wb_ack(wb_ack), .wb_rdata(wb_rdata)
     );
@@ -55,7 +55,7 @@ module au_top #(
         .ROW_BITS(14), .COL_BITS(10), .BA_BITS(3), .BYTE_LANES(2),
         .SPEED_BIN(1),                               // the timing of the slowest DDR3, DDR3-1066
         .SDRAM_CAPACITY(3),                          // 2 Gbit
-        .BIST_MODE(1), .BIST_TEST_DATAMASK(0)        // test every address once; dcache writes whole bursts only
+        .BIST_MODE(1), .BIST_TEST_DATAMASK(0)        // test most addresses once; dcache writes whole bursts only
     ) dram (
         .i_controller_clk(dclk), .i_ddr3_clk(ck), .i_ref_clk(refclk), .i_ddr3_clk_90(ck90), .i_rst_n(locked),
         .i_wb_cyc(1'b1), .i_wb_stb(wb_stb), .i_wb_we(wb_we), .i_wb_addr(wb_addr), .i_wb_data(wb_wdata),

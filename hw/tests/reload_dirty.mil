@@ -1,13 +1,25 @@
-; reload_dirty.mil — leaves 0x5a at 0x3008 for reload_clean.mil not to see.
-; `make reload` runs this one and then that one on the same board.
+; reload_dirty.mil — leaves 0x5a at 0x3008 and at 0x10003008 for
+; reload_clean.mil not to see. `make reload` runs this one and then that one
+; on the same board.
 .member alu=2 mem=1 flow=1 belt=16 scratch=64
 
 .func main(0) -> 0
-    a0  con 0x3008
-    a1  con 0x5a
+    a0  con 0x3008 -> p
+    a1  con 0x5a -> v
 
-    m   store b1, 0, 8, b0
+    a0  con 1 -> one
+    a1  con 28 -> k28
 
-    a0  con 0
+    a0  shl %one, %k28 -> base
+
+    a0  add %base, %p -> q
+
+    m   store %p, 0, 8, %v
+
+    m   store %q, 0, 8, %v
+
+    a0  con 0 -> code
+
+    f   conform %code
 
     f   sys 0

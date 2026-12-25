@@ -24,7 +24,7 @@ jobs:
       - run: make -C hw fuzz
       - run: make -C hw reload
 
-  # The yosys netlist, simulated with six programs loaded into it in turn,
+  # The yosys netlist, simulated with seven programs loaded into it in turn,
   # against msim (hw/Makefile, gls-quick). Ubuntu's yosys is far older than
   # the one this was built with, so yosys and Verilator come from a fixed OSS CAD Suite
   # release (change the date to upgrade). It is a plain download: YosysHQ's
@@ -42,5 +42,7 @@ jobs:
           echo "$RUNNER_TEMP/oss-cad-suite/bin" >> "$GITHUB_PATH"
       - run: yosys -V && verilator --version
       - run: make -C hw gls-quick
+      # the netlist of the bitstream, which has the DRAM controller too
+      - run: make -C hw synth
       # the DRAM's cache and controller, on a model of the chip (Icarus Verilog)
       - run: make -C hw ddr

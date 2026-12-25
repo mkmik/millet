@@ -12,16 +12,25 @@ rm -f "$d"/au_top.fasm
 
 # What the log says of each clock, in the end. The core's clock is two (board.v):
 # cclk always runs, gclk stops now and then (nextpnr names it after one of its
-# users, board.core.alu0.clk). Paths from one to the other have
-# one period as well, but nextpnr only prints how long they are.
+# users, board.core.alu0.clk). For paths from one clock to another nextpnr only
+# prints how long they are. Between cclk and gclk they have one period, less
+# 4 ns for what nextpnr does not count: `go` also has to reach the clock buffer
+# that makes gclk, before the clock comes there, and cclk and gclk do not arrive
+# everywhere at the same time. To and from dclk, a word has to be there one
+# dclk period after it was sent (dcache.v).
 speed() {
     awk -v seed="$1" -v mhz="$mhz" -v q="'" '
-        /Max frequency for clock/ { split($0, a, q); n = a[2]; sub(/.*: */, ""); f[n] = $1; bad[n] = $1 < (n ~ /dclk/ ? 78.125 : mhz) }
-        /Max delay/ && /posedge [^ ]*clk .*-> posedge [^ ]*clk/ && !/dclk/ {
-            sub(/.*Max delay */, ""); n = $0; sub(/:[^:]*$/, "", n); gsub(/ +/, " ", n)
-            sub(/.*: */, ""); f[n] = 1000 / $1; bad[n] = f[n] < mhz }
-        END { for (n in f) { any = 1; worst += bad[n]; s = s sprintf(", %s %.1f%s", n, f[n], bad[n] ? " (too slow)" : "") }
-              print "seed " seed ": MHz" s; exit !any || worst }'
+        /Max frequency for clock/ { split($0, a, q); n = a[2]; sub(/.*: */, ""); f[n] = $1; clocks[n]
+                                    bad[n] = $1 < (n ~ /dclk/ ? 78.125 : mhz); unit[n] = "MHz" }
+        /Max delay posedge .* -> posedge / {
+            sub(/.*Max delay */, ""); n = $0; sub(/:[^:]*$/, "", n); gsub(/ +/, " ", n); gsub(/posedge /, "", n)
+            sub(/.*: */, ""); f[n] = $1; paths[n]
+            bad[n] = $1 > (n ~ /dclk/ ? 12.8 : 1000 / mhz - 4); unit[n] = "ns" }
+        END { for (n in f) { worst += bad[n]; s = s sprintf(", %s %.1f %s%s", n, f[n], unit[n], bad[n] ? " (too slow)" : "") }
+              for (n in clocks) c++
+              for (n in paths) p++
+              if (c != 3 || p != 4) { worst++; s = s ", not the 3 clocks and 4 pairs of them there should be" }
+              print "seed " seed ": " substr(s, 3); exit worst > 0 }'
 }
 
 one() {

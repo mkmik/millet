@@ -63,7 +63,7 @@ module board #(
     wire [11:0]  dr_xw0, dr_xw1;
     wire [2:0]   dr_xo;
     dcache #(.LW(8)) cache (
-        .clk(cclk), .go(go), .req(dr_req), .st(dr_st), .ask(dr_ask), .ea(dr_ea), .span(dr_cross), .sd(dr_sd),
+        .clk(cclk), .go(go), .rst(rst), .req(dr_req), .st(dr_st), .ask(dr_ask), .ea(dr_ea), .span(dr_cross), .sd(dr_sd),
         .swe(dr_swe), .w1(dr_w1), .xw0(dr_xw0[10:0]), .xw1(dr_xw1[10:0]), .xo(dr_xo), .q(dr_q), .bak(dr_bak),
         .slow(dr_slow), .free(dr_free),
         .dclk(dclk), .dready(dready), .wb_stb(wb_stb), .wb_we(wb_we), .wb_addr(wb_addr), .wb_wdata(wb_wdata),

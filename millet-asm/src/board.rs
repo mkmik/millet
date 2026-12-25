@@ -76,7 +76,7 @@ pub fn layout(img: &Image) -> Result<Layout, String> {
         let len = d.bytes.len() as u64;
         if d.addr >= DRAM && d.addr.saturating_add(len) <= 2 * DRAM {
             for (a, &b) in (d.addr - DRAM..).zip(&d.bytes) {
-                let page = dram.entry(a / PAGE as u64).or_insert(vec![0; PAGE]);
+                let page = dram.entry(a / PAGE as u64).or_insert_with(|| vec![0; PAGE]);
                 page[a as usize % PAGE] = b;
             }
             continue;

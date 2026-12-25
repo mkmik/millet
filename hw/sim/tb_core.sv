@@ -32,7 +32,7 @@ module tb_core #(parameter LOW = 0);
     wire [127:0] wb_wdata, wb_rdata;
     localparam LW = LOW ? 1 : 8;
     dcache #(.LW(LW), .LOW(LOW)) cache (
-        .clk(fclk), .go, .req(dr_req), .st(dr_st), .ask(dr_ask), .ea(dr_ea), .span(dr_cross), .sd(dr_sd), .swe(dr_swe),
+        .clk(fclk), .go, .rst, .req(dr_req), .st(dr_st), .ask(dr_ask), .ea(dr_ea), .span(dr_cross), .sd(dr_sd), .swe(dr_swe),
         .w1(dr_w1), .xw0(dr_xw0[LW+2:0]), .xw1(dr_xw1[LW+2:0]), .xo(dr_xo), .q(dr_q), .bak(dr_bak), .slow(dr_slow), .free(dr_free),
         .dclk, .dready, .wb_stb, .wb_we, .wb_addr, .wb_wdata, .wb_stall, .wb_ack, .wb_rdata
     );
