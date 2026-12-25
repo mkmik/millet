@@ -42,3 +42,5 @@ jobs:
           echo "$RUNNER_TEMP/oss-cad-suite/bin" >> "$GITHUB_PATH"
       - run: yosys -V && verilator --version
       - run: make -C hw gls-quick
+      # the DRAM's cache and controller, on a model of the chip (Icarus Verilog)
+      - run: make -C hw ddr

@@ -5,6 +5,7 @@
 //! must match `hw/rtl/millet_core.v`.
 
 use millet_core::{FuncEntry, Image};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 const CODE_MAX: usize = 1 << 10; // CODE_AW
@@ -12,10 +13,11 @@ const EBB_MAX: usize = 1 << 10; // EBB_AW
 const FUNC_MAX: usize = 1 << 10; // FUNC_AW
 const MEM_BYTES: usize = 1 << 15; // MEM_AW
 const PAGE: usize = 4096;
+const DRAM: u64 = 1 << 28; // where the DRAM starts, and how big it is
 
 pub struct Layout {
     /// Each `$readmemh` file: its name without `.hex`, and its contents.
-    pub hex: [(&'static str, String); 7],
+    pub hex: [(&'static str, String); 9],
     /// Packets, one per line: free all of RAM, write the program where the
     /// monitor's address map puts it, run it.
     pub rsp: String,
@@ -69,11 +71,20 @@ pub fn layout(img: &Image) -> Result<Layout, String> {
     // hardware keeps one bit per page of its memory window.
     let mut mem = vec![0u8; MEM_BYTES];
     let mut backed = [false; MEM_BYTES / PAGE];
+    let mut dram: BTreeMap<u64, Vec<u8>> = BTreeMap::new(); // whole pages, by number
     for d in img.data.iter().filter(|d| !d.bytes.is_empty()) {
+        let len = d.bytes.len() as u64;
+        if d.addr >= DRAM && d.addr.saturating_add(len) <= 2 * DRAM {
+            for (a, &b) in (d.addr - DRAM..).zip(&d.bytes) {
+                let page = dram.entry(a / PAGE as u64).or_insert(vec![0; PAGE]);
+                page[a as usize % PAGE] = b;
+            }
+            continue;
+        }
         let end = (d.addr as usize).saturating_add(d.bytes.len());
         if end > MEM_BYTES {
             return Err(format!(
-                ".data at {:#x} lies outside the hardware's {MEM_BYTES:#x}-byte memory",
+                ".data at {:#x} lies outside the hardware's memory: {MEM_BYTES:#x} bytes at 0, {DRAM:#x} at {DRAM:#x}",
                 d.addr
             ));
         }
@@ -82,6 +93,20 @@ pub fn layout(img: &Image) -> Result<Layout, String> {
     }
     let mem: String = mem.iter().map(|b| format!("{b:02x}\n")).collect();
     let pages: String = backed.iter().map(|&b| format!("{}\n", b as u8)).collect();
+
+    // dram.hex: 16 bytes a word; dpages.hex: a bit per page, 32 to a word
+    let (mut dramh, mut dbits) = (String::from("// DRAM\n"), BTreeMap::new());
+    for (p, bytes) in &dram {
+        writeln!(dramh, "@{:x}", p * PAGE as u64 / 16).unwrap();
+        for w in bytes.chunks(16) {
+            writeln!(dramh, "{:032x}", u128::from_le_bytes(w.try_into().unwrap())).unwrap();
+        }
+        *dbits.entry(p / 32).or_insert(0u32) |= 1 << (p % 32);
+    }
+    let mut dpages = String::from("// used DRAM pages\n");
+    for (i, w) in dbits {
+        writeln!(dpages, "@{i:x} {w:08x}").unwrap();
+    }
 
     let le = |ws: &[u32]| ws.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
     let codeb = le(&img.bundles.concat());
@@ -106,6 +131,8 @@ pub fn layout(img: &Image) -> Result<Layout, String> {
             ("cfg", cfg),
             ("mem", mem),
             ("pages", pages),
+            ("dram", dramh),
+            ("dpages", dpages),
         ],
         rsp,
     })

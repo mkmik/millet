@@ -24,7 +24,7 @@ import trace2txt
 
 LIMIT = 3000
 HERE = os.path.dirname(os.path.abspath(__file__))
-WORK = os.path.join(HERE, "..", "build", "fuzz")
+WORK = os.environ.get("WORK", os.path.join(HERE, "..", "build", "fuzz"))
 
 ADD, MUL, DIV, REMU, LAST2 = 0x01, 0x09, 0x0A, 0x0D, 0x13
 PICK, CON, NONE, ISNAR, ISNONE = 0x14, 0x15, 0x16, 0x17, 0x18

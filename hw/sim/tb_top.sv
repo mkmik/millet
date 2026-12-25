@@ -1,5 +1,6 @@
-// Board-level testbench: drives au_top's pins only, so it runs the RTL and
-// the synthesized netlist alike. It plays the host: it sends the monitor the
+// Board-level testbench: board.v, which is all of the design but the clocks and
+// the DRAM controller, with sim/dram_model.sv in the place of the DRAM. It drives
+// its ports only, so it runs the RTL and the synthesized netlist alike. It plays the host: it sends the monitor the
 // packets in +img=<file> (mhex's prog.rsp, one per line), waiting for each
 // reply, and writes what comes back after the final `c` — the program's own
 // output, then the monitor's stop reply — to +out=<file>. With +img2=<file>
@@ -22,7 +23,18 @@ module tb_top;
     import "DPI-C" function void pty_putc(input int c);
     bit pty = $test$plusargs("pty");
 
-    au_top dut (.clk(clk), .rst_n(rst_n), .usb_rx(rx), .usb_tx(tx), .led(led));
+    logic         cclk = 0, dclk = 0;     // the core's clock, 50 MHz, and the DRAM controller's, about 78
+    always @(posedge clk) cclk <= !cclk;
+    always #6 dclk = ~dclk;
+    wire          dready, stb, we, stall, ack;
+    wire  [23:0]  addr;
+    wire  [127:0] wdata, rdata;
+    board dut (
+        .clk(cclk), .rst_n(rst_n), .usb_rx(rx), .usb_tx(tx), .led(led),
+        .dclk(dclk), .dready(dready), .wb_stb(stb), .wb_we(we), .wb_addr(addr), .wb_wdata(wdata),
+        .wb_stall(stall), .wb_ack(ack), .wb_rdata(rdata)
+    );
+    dram_model dram (.clk(dclk), .ready(dready), .stb, .we, .addr, .wdata, .stall, .ack, .rdata);
 
     int     of = 32'h8000_0001;
     longint maxcyc = 400_000_000;

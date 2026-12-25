@@ -3,6 +3,7 @@
 # final status and the per-bundle belt trace must all match.
 #
 #   run_tests.sh <sim-binary> [prog.mil ...]   (default: examples/ and hw/tests/)
+#   WORK=<dir>: where the files of each test go (default: hw/build/tests)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -11,7 +12,7 @@ progs=("$@")
 [ ${#progs[@]} -eq 0 ] && progs=("$root"/examples/*.mil "$root"/hw/tests/*.mil)
 . "$here/ref_status.sh"
 bin="$root/target/release"
-work="$root/hw/build/tests"
+work=${WORK:-$root/hw/build/tests}
 mkdir -p "$work"
 
 pass=0; fail=0
