@@ -3,7 +3,7 @@
 // A write-back cache, direct mapped, 2^LW lines of 64 bytes, between
 // millet_core and a DRAM controller with a 128-bit Wishbone port on a clock of
 // its own (dclk). An access to a line that is here costs nothing, one to two
-// lines that are here 4 clocks. For any other, `go` drops: the core's clock stops (clkgate below) until the line
+// lines that are here 3 clocks. For any other, `go` drops: the core's clock stops (clkgate below) until the line
 // has come, so the core itself never has to know that DRAM is slow.
 //
 // It also keeps the promise that memory a program has not used yet is
@@ -95,7 +95,7 @@ module dcache #(
 
     // ---- the lines that differ from the DRAM ----
     (* ram_style = "distributed" *) reg dirty [0:(1<<LW)-1];
-    wire          set_d = st && (req && s == IDLE && hit1 || live && s == NEXT);
+    wire          set_d = st && (req && s == IDLE && hit1 || live && (s == NEXT || s == CHECK && chit));
     wire [LW-1:0] dirty_wa = s == IDLE ? ea[6 +: LW] : ci;
     always @(posedge clk) if (set_d || fill_last) dirty[dirty_wa] <= set_d;
 
@@ -121,7 +121,7 @@ module dcache #(
         reg  [7:0] mq;
         wire       y1 = g < ea[2:0];                   // this lane is in the next word
         wire [AW-1:0] ya = y1 ? w1[AW-1:0] : w0[AW-1:0];
-        wire [AW-1:0] ra = s == NEXT ? ya : s == EVICT ? line_w : g < xo ? xw1 : xw0;
+        wire [AW-1:0] ra = s == NEXT || s == CHECK ? ya : s == EVICT ? line_w : g < xo ? xw1 : xw0;
         wire [AW-1:0] wa = filling ? {ci, n[2:0]} : ya;
         wire       we = filling || req && st && swe[g] && (s == IDLE && hit || s == DONE);
         always @(posedge clk) begin
@@ -163,7 +163,7 @@ module dcache #(
             CHECK: begin
                 z <= !pg_q[cpg[4:0]];
                 if (!live) s <= LEAVE;
-                else if (chit) s <= ask ? DONE : NEXT;
+                else if (chit) s <= ask || !two || second ? DONE : NEXT;   // the words are being read
                 else if (!pg_q[cpg[4:0]] && !st) begin backed <= 1'b0; s <= DONE; end
                 else s <= ask ? DONE : MISS;
             end

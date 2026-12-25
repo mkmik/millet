@@ -99,7 +99,7 @@ A program has two memories:
 | `0` – `7fff` | 32 KB of block RAM, inside the FPGA | no extra clocks |
 | `10000000` – `1fffffff` | 256 MB of DRAM, the DDR3 chip on the board | no extra clocks if the cache has it, else about 30 clocks |
 
-An access that crosses from one 64-byte line of the DRAM to the next takes 4
+An access that crosses from one 64-byte line of the DRAM to the next takes 3
 extra clocks if the cache has both.
 
 The DRAM needs no setup and no new instructions: loads, stores, `.data`,
