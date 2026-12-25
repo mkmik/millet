@@ -41,7 +41,7 @@ module uart_rx #(parameter DIV = 868) (
     output wire [7:0] data,
     input  wire       take
 );
-    reg [2:0]  sync = 3'b111;
+    (* keep *) reg [2:0] sync = 3'b111;    // flip-flops, and not a LUT that shifts
     reg [3:0]  n = 0;            // 0 idle, else bits still to sample (incl. stop)
     reg [15:0] cnt = 0;
     reg [7:0]  sh = 0;

@@ -2,10 +2,11 @@
 // I/O cells, and Micron's model of a DDR3 chip, which checks the timing of every
 // command. The testbench plays the core: random loads and stores, of all
 // widths and at all offsets, against a copy of its own. Now and then it asks
-// for a page only, frees all of the memory, or resets the core while it waits. Icarus Verilog runs
-// it (make ddr); UberDDR3's repository has the models. With FAST defined
-// dram_model.sv is in the place of the controller and the chip, and Verilator
-// runs it (make cache): a thousand times faster, for many more accesses.
+// for a page only, frees all of the memory, or resets the core for a few
+// clocks. Icarus Verilog runs it (make ddr); UberDDR3's repository has the
+// models. With FAST defined dram_model.sv is in the place of the controller and
+// the chip, and Verilator runs it (make test-cache): a thousand times faster,
+// for many more accesses.
 `timescale 1ps / 1ps
 module tb_ddr;
     reg cclk = 0, dclk = 1, ck = 1, ck90 = 1, refclk = 1, rst_n = 0;
@@ -109,17 +110,19 @@ module tb_ddr;
         endcase
     endfunction
     integer    n = 0, bad = 0, loads = 0, i, p, off, w, seed = 1, xp = 0, xoff = 0, yp = 0, yoff = 0, N = 2000;
-    integer    rseed = 7;
+    integer    rseed = 7, hold = 0;
     integer    quiet = 0, resets = 0;
     reg [63:0] want;
-    reg        wbak, lost = 0;           // lost: a store, to a reset
+    reg        wbak, oxf, lost = 0;      // lost: a store or a free, to a reset
     initial begin
         if (!$value$plusargs("seed=%d", seed)) seed = 1;
         if (!$value$plusargs("n=%d", N)) N = 2000;
     end
     initial for (i = 0; i < PAGES*4096; i = i + 1) begin ref_m[i] = 0; used[i / 4096] = 0; end
 
-    always @(posedge gclk) if (dready) begin
+    reg started = 0;
+    always @(posedge dclk) if (dready) started <= 1;
+    always @(posedge gclk) if (started) begin
         // Y is done: stores take effect, loads are checked
         if (yv && yask && !rst && bak !== used[yp]) begin
             bad = bad + 1;
@@ -151,6 +154,7 @@ module tb_ddr;
         {yv, yst, yask, yfree, yea, yw, yd} <= {xv, xst, xask, xfree, xea, xw, xd};
         yp <= xp; yoff <= xoff;
         n = n + 1;
+        oxf = xfree;
         // the next one: often near the last, often a store and then a load
         w = $random(seed) & 3;
         if ($random(seed) & 3) off = (xoff + ($random(seed) & 31) - 12) & 4095;
@@ -170,7 +174,7 @@ module tb_ddr;
         // store was made, and whether its page is used now, is not known here
         if (rst) begin
             quiet = $random(seed) & ($random(seed) & 1 ? 63 : 3);
-            lost = yv && yst || lost && !yfree;
+            lost = yv && yst || oxf || yfree || lost;
             yv <= 0; yfree <= 0;
             if (lost) quiet = quiet + 1;
         end
@@ -190,9 +194,24 @@ module tb_ddr;
             $finish;
         end
     endtask
+    // a reset gets the core out of any wait, so this is what notices that waits do not end by themselves any more
+    integer waited = 0;
+    always @(posedge cclk) begin
+        waited = slow ? 0 : waited + !go;
+        if (waited == 20000) stop(1);
+    end
     always @(posedge cclk) begin
         rst <= 0;
-        if (!go && !rst && ($random(rseed) & 4095) == 0) begin rst <= 1; resets = resets + 1; end
+`ifdef FAST
+        dram.down <= 0;
+`endif
+        if (hold != 0) begin rst <= 1; hold <= hold - 1; end
+        else if (($random(rseed) & 4095) == 0) begin
+            rst <= 1; hold <= resets & 3; resets = resets + 1;
+`ifdef FAST
+            dram.down <= resets % 7 == 0;    // the board's PLL lost its lock
+`endif
+        end
     end
 
 endmodule

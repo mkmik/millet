@@ -1,0 +1,102 @@
+--- a/xilinx/arch.cc
++++ b/xilinx/arch.cc
+@@ -622,6 +622,8 @@
+ {
+     if (net_info->driver.cell == nullptr || net_info->driver.cell->bel == BelId() || sink.cell->bel == BelId())
+         return 0;
++    if (sink.cell->type == id_CARRY4 && sink.port == id_CIN) // a wire of its own, always short
++        return 100;
+     int src_x = net_info->driver.cell->bel.tile % chip_info->width,
+         src_y = net_info->driver.cell->bel.tile / chip_info->width;
+ 
+@@ -1249,6 +1251,53 @@
+     return false;
+ }
+ 
++// nextpnr-xilinx itself only times LUTs, carry chains, multiplexers and flip-flops. This is the timing of the
++// other blocks: how many ns before the clock on their pin `clk` an input has to be there, or how many after it an
++// output comes. False for pins that have nothing to do with a clock inside the FPGA.
++// The slowest numbers of prjxray-db/artix7/timings/*.sdf, and of Xilinx's DS181 (speed grade -1) for the SERDES.
++// Not here: a word just written to a LUT RAM takes 1.47 ns to an output that is already reading it.
++static bool block_timing(const Arch *arch, const CellInfo *cell, IdString port, std::string &clk, float &ns)
++{
++    std::string type = cell->type.str(arch), name = port.str(arch);
++    bool out = cell->ports.at(port).type == PORT_OUT;
++    auto is = [&](std::initializer_list<const char *> starts) {
++        return std::any_of(starts.begin(), starts.end(), [&](const char *s) { return boost::starts_with(name, s); });
++    };
++    auto param = [&](const char *n) { return int_or_default(cell->params, arch->id(n), 0); };
++    if (type == "SLICE_LUTX") { // as a RAM or a shift register
++        clk = "CLK";
++        ns = out ? 1.47 : 0.65;
++        return !is({"CLK"});
++    } else if (type == "BUFGCTRL") {
++        clk = "I0";
++        ns = 0.16;
++        return is({"CE0"});
++    } else if (type == "RAMB18E1_RAMB18E1" || type == "RAMB36E1_RAMB36E1") {
++        bool data = is({"DI"});
++        bool b = is({"ADDRB", "WEB", "ENB", "RSTRAMB", "RSTREGB", "REGCEB", "DIB", "DIPB", "DOB", "DOPB"});
++        if (str_or_default(cell->params, arch->id("RAM_MODE"), "TDP") == "SDP" && (out || data))
++            b = data; // one port reads, on A's clock, and one writes, on B's
++        clk = std::string(b ? "CLKBWRCLK" : "CLKARDCLK") + (type == "RAMB36E1_RAMB36E1" ? "L" : "");
++        ns = data ? 0.74 : !out ? 0.57 : param(b ? "DOB_REG" : "DOA_REG") ? 0.89 : 2.46;
++        return !is({"CLK"});
++    } else if (type == "DSP48E1_DSP48E1") {
++        // Only as a multiplier with a register in its middle and none behind it
++        NPNR_ASSERT(param("MREG") == 1 && param("PREG") == 0);
++        clk = "CLK";
++        ns = out ? 2.31 : is({"A"}) && !param("AREG") ? 1.93 : is({"B"}) && !param("BREG") ? 1.75 : 0.55;
++        return !is({"CLK"});
++    } else if (type == "ISERDESE2_ISERDESE2" || type == "OSERDESE2_OSERDESE2") {
++        clk = "CLKDIV";
++        ns = 0.7;
++        return type[0] == 'I' ? is({"Q", "RST", "BITSLIP", "CE"}) : is({"D", "T1", "T2", "T3", "T4", "RST", "OCE", "TCE"});
++    } else if (type == "IDELAYE2_IDELAYE2") {
++        clk = "C";
++        ns = out ? 0.76 : 0.21;
++        return is({"CNT", "LD", "CE", "INC"});
++    }
++    return false;
++}
++
+ TimingPortClass Arch::getPortTimingClass(const CellInfo *cell, IdString port, int &clockInfoCount) const
+ {
+     if (cell->type == id_SLICE_LUTX) {
+@@ -1256,7 +1305,7 @@
+             return TMG_IGNORE;
+         if (port == id_A1 || port == id_A2 || port == id_A3 || port == id_A4 || port == id_A5 || port == id_A6)
+             return TMG_COMB_INPUT;
+-        else if (port == id_O5 || port == id_O6)
++        else if ((port == id_O5 || port == id_O6) && !cell->lutInfo.is_srl)
+             return TMG_COMB_OUTPUT;
+     } else if (cell->type == id_CARRY4 && cell->bel != BelId()) {
+         return cell->ports.at(port).type == PORT_OUT ? TMG_COMB_OUTPUT : TMG_COMB_INPUT;
+@@ -1288,6 +1337,12 @@
+         if (port == id("O"))
+             return TMG_COMB_OUTPUT;
+     }
++    std::string clk;
++    float ns;
++    if (block_timing(this, cell, port, clk, ns)) {
++        clockInfoCount = 1;
++        return cell->ports.at(port).type == PORT_OUT ? TMG_REGISTER_OUTPUT : TMG_REGISTER_INPUT;
++    }
+     return TMG_IGNORE;
+ }
+ 
+@@ -1299,6 +1354,14 @@
+     info.clockToQ = getDelayFromNS(0.1);
+     info.clock_port = xc7 ? id_CK : id_CLK;
+     info.edge = RISING_EDGE;
++    std::string clk;
++    float ns;
++    if (cell->type == id_SLICE_FFX) {
++        info.clockToQ = getDelayFromNS(0.47);
++    } else if (block_timing(this, cell, port, clk, ns)) {
++        info.setup = info.clockToQ = getDelayFromNS(ns);
++        info.clock_port = id(clk);
++    }
+     return info;
+ }
+ 

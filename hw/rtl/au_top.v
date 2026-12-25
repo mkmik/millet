@@ -50,6 +50,10 @@ module au_top #(
         .wb_stall(wb_stall), .wb_ack(wb_ack), .wb_rdata(wb_rdata)
     );
 
+    // The controller and its IDELAYCTRL only see a reset that is on while dclk runs.
+    reg [7:0] up = 0;
+    always @(posedge dclk or negedge locked) if (!locked) up <= 0; else up <= {up[6:0], 1'b1};
+
     ddr3_top #(
         .CONTROLLER_CLK_PERIOD(12_800), .DDR3_CLK_PERIOD(3_200),       // ps
         .ROW_BITS(14), .COL_BITS(10), .BA_BITS(3), .BYTE_LANES(2),
@@ -57,7 +61,7 @@ module au_top #(
         .SDRAM_CAPACITY(3),                          // 2 Gbit
         .BIST_MODE(1), .BIST_TEST_DATAMASK(0)        // test most addresses once; dcache writes whole bursts only
     ) dram (
-        .i_controller_clk(dclk), .i_ddr3_clk(ck), .i_ref_clk(refclk), .i_ddr3_clk_90(ck90), .i_rst_n(locked),
+        .i_controller_clk(dclk), .i_ddr3_clk(ck), .i_ref_clk(refclk), .i_ddr3_clk_90(ck90), .i_rst_n(up[7]),
         .i_wb_cyc(1'b1), .i_wb_stb(wb_stb), .i_wb_we(wb_we), .i_wb_addr(wb_addr), .i_wb_data(wb_wdata),
         .i_wb_sel(16'hffff), .i_aux(4'd0),
         .o_wb_stall(wb_stall), .o_wb_ack(wb_ack), .o_wb_data(wb_rdata), .o_wb_err(), .o_aux(),

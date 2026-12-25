@@ -97,7 +97,7 @@ A program has two memories:
 | address | what | a load or store takes |
 |---|---|---|
 | `0` – `7fff` | 32 KB of block RAM, inside the FPGA | no extra clocks |
-| `10000000` – `1fffffff` | 256 MB of DRAM, the DDR3 chip on the board | no extra clocks if the cache has it, else about 30 clocks |
+| `10000000` – `1fffffff` | 256 MB of DRAM, the DDR3 chip on the board | no extra clocks if the cache has it, else about 20 clocks |
 
 An access that crosses from one 64-byte line of the DRAM to the next takes 3
 extra clocks if the cache has both.
@@ -117,8 +117,10 @@ uses [UberDDR3](https://github.com/AngeloJacobo/UberDDR3), which is open
 source and which openXC7 can build. The DRAM runs at 312.5 MHz, and
 the controller at 78.1 MHz. `make` downloads a fixed version of it into
 `build/`, and changes one number in it: it would refresh the DRAM every
-8.2 µs, and the chip wants 7.8. It is not kept in this repository because its license is GPL-3.0;
-a bitstream you give to others contains it, so that license applies to it.
+8.2 µs, and the chip wants 7.8. (That is up to 85 °C; a hotter chip
+needs twice as many refreshes, which this design does not do.) The controller is not kept in this repository because its license is
+GPL-3.0; a bitstream you give to others contains it, so that license applies
+to it.
 
 **The cache** (`rtl/dcache.v`) sits between the core and the controller. It
 holds 16 KB: 256 lines of 64 bytes. An address can be in one line only, the
@@ -150,7 +152,7 @@ off, the DRAM did not come up. The reset button works even then.
 | block RAM (36 Kb) | 41.5 | 50 |
 | DSP | 14 | 90 |
 
-The DRAM's controller and cache are about 4k of the LUTs, and the core is the
+The DRAM's controller and cache are about 5k of the LUTs, and the core is the
 rest. That is more LUTs than the XC7A35T is sold with. It still goes on the
 board: the XC7A35T is the same silicon
 as the XC7A50T (32,600 LUTs), and nextpnr uses all of it. AMD does not
@@ -268,10 +270,13 @@ The levels:
 4. **Place and route** (`pnr.sh`) runs once for each of `SEEDS`, all at the
    same time, and takes the first result that reaches the clock.
    `build/net/pnr.log` has its timing; the build fails if none gets there.
-   nextpnr-xilinx writes no back-annotated netlist, so there is no timing
-   simulation after routing. It also does not check hold times, the path to the
-   buffer that stops the core's clock, or the DRAM's pins. `pnr.sh` leaves 4 ns
-   for the second; the controller measures the third on the board.
+   nextpnr-xilinx itself only checks the time from one flip-flop to the next.
+   It says nothing about paths that begin or end at a block RAM, a multiplier,
+   the DRAM's I/O cells, or the buffer that stops the core's clock.
+   `nextpnr.patch` adds the times of those, and `make bit` builds a nextpnr with
+   it first (15 s). Still not checked: hold times, and the wires to the DRAM
+   chip, whose delays the controller measures on the board. There is no timing
+   simulation after routing.
 
 Synthesis (about 45 s) and place and route (12 minutes in a Docker that
 emulates x86, less without) happen once, not per program. `make chipdb` builds

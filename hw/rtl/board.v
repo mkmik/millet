@@ -46,7 +46,7 @@ module board #(
     assign cclk = clk;
 `endif
 
-    reg [3:0] rs = 4'hf;
+    (* keep *) reg [3:0] rs = 4'hf;       // four flip-flops, and not a LUT that shifts
     always @(posedge cclk) rs <= {rs[2:0], ~rst_n};
     wire rst = rs[3];
 

@@ -33,6 +33,7 @@ MONHEX := $(B)/mon/code.hex                # the monitor, which the board's bloc
 # The DRAM controller, from GitHub. GPL-3.0, so it is downloaded and not kept here.
 DDRREV := 8421f916c76f165d271704ad088f4a0ca7e4e3ca
 DDRDIR := $(B)/UberDDR3-$(DDRREV)
+DDROK  := $(DDRDIR)/.trefi-7000
 DDR    := $(addprefix $(DDRDIR)/rtl/,ddr3_top.v ddr3_controller.v ddr3_phy.v)
 VFLAGS := --binary --timing -O3 -Wno-fatal --default-language 1800-2017
 PART   := xc7a35tftg256-1
@@ -40,7 +41,8 @@ CHIPDB := $(B)/chipdb/$(PART).bin
 # core clock = 100 MHz >> CLKDIV; the DRAM's clocks stay what they are
 CLKDIV ?= 1
 FREQ   := $(shell awk 'BEGIN { print 100 / 2 ^ $(CLKDIV) }')
-IMAGE  := regymm/openxc7
+# regymm/openxc7 of 2026-10-01: nextpnr.patch is for the nextpnr in it
+IMAGE  := regymm/openxc7@sha256:35c910739e3a4b40850b85de31ebc8954985a66e982009f09123b70dbb0e75da
 DOCKER := docker run --rm --platform linux/amd64 -v $(ROOT):$(ROOT) -w $(CURDIR) $(IMAGE)
 DB     := /nextpnr-xilinx/xilinx/external/prjxray-db/artix7
 
@@ -110,7 +112,7 @@ pty: tools $(MONHEX) $(B)/obj_top/Vtb_top
 # dcache.v with the real DRAM controller, against Micron's model of a DDR3 chip.
 # Needs Icarus Verilog (OSS CAD Suite has it). A minute per seed, all at the same time.
 DDRSEEDS ?= 1 2 3 4
-$(B)/ddr/sim: sim/tb_ddr.sv sim/ddr/sim_defines.vh rtl/dcache.v $(DDRDIR)/.ok
+$(B)/ddr/sim: sim/tb_ddr.sv sim/ddr/sim_defines.vh rtl/dcache.v $(DDROK)
 	mkdir -p $(B)/ddr
 	iverilog -g2012 -DNO_TEST_MODEL -DSIM_MODEL -s tb_ddr -I sim/ddr -I $(DDRDIR)/testbench -o $@ sim/tb_ddr.sv \
 	  rtl/dcache.v $(DDRDIR)/testbench/ddr3.sv $(DDRDIR)/testbench/models/*.v $(DDR) 2> $(B)/ddr/build.log
@@ -141,17 +143,19 @@ W     := 600
 # $(call SYNTH,<options>,<what to do first>)
 SYNTH  = scratchpad -set synth_xilinx.abc9.W $(W); $(2) synth_xilinx $(1) -run :fine; maccmap; \
 	  techmap -map +/techmap.v t:\$$alu r:Y_WIDTH<=8 %i; synth_xilinx $(1) -run fine:;
-$(P)/au_top.json: $(TOP) rtl/au_top.v $(DDRDIR)/.ok $(MONHEX) $(P)/clkdiv
+$(P)/au_top.json: $(TOP) rtl/au_top.v $(DDROK) $(MONHEX) $(P)/clkdiv
 	yosys -q -l $(P)/synth.log -p "read_verilog -sv $(TOP) rtl/au_top.v $(DDR); \
 	  $(call SYNTH,-flatten -abc9 -arch xc7 -top au_top,chparam -set CLKDIV $(CLKDIV) au_top;) \
 	  write_json $@; tee -q -o $(P)/util.txt stat"
 	@grep -E ' (LUT|FD|RAMB|DSP|CARRY|MUXF|RAM)' $(P)/util.txt
 
-$(DDRDIR)/.ok:
+# DDROK is there when the controller is, changed so that it refreshes the chip often enough.
+# Another change needs another name for it.
+$(DDROK):
 	mkdir -p $(B)
 	curl -sSfL https://github.com/AngeloJacobo/UberDDR3/archive/$(DDRREV).tar.gz | tar -xz -C $(B)
-	sed 's/tREFI = 7_800_000/tREFI = 7_000_000/' $(DDRDIR)/rtl/ddr3_controller.v > $@
-	grep -q 'tREFI = 7_000_000' $@ && mv $@ $(DDRDIR)/rtl/ddr3_controller.v && touch $@
+	sed 's/tREFI = 7_800_000/tREFI = 7_000_000/' $(DDRDIR)/rtl/ddr3_controller.v > $@.tmp
+	grep -q 'tREFI = 7_000_000' $@.tmp && mv $@.tmp $(DDRDIR)/rtl/ddr3_controller.v && touch $@
 
 # The same without the DRAM controller and the clocks, for simulation.
 $(P)/board_syn.v: $(TOP) $(MONHEX)
@@ -200,9 +204,15 @@ $(CHIPDB):
 	  'cd /nextpnr-xilinx/xilinx && python3 python/bbaexport.py --device $(PART) --bba /out/$(PART).bba \
 	   && bbasm -l /out/$(PART).bba /out/$(PART).bin && rm /out/$(PART).bba'
 
+# nextpnr-xilinx, and the timing of block RAM, multipliers and I/O, which it leaves out
+$(B)/nextpnr-xilinx: nextpnr.patch
+	mkdir -p $(B)
+	$(DOCKER) sh -c 'cd /nextpnr-xilinx && git apply $(CURDIR)/$< \
+	  && { make -j4 nextpnr-xilinx > /tmp/log 2>&1 || { tail -20 /tmp/log; exit 1; }; } && cp nextpnr-xilinx $(CURDIR)/$@'
+
 SEEDS ?= 1 2 3 4 5 6                       # one placement each, at the same time; the first to reach FREQ is used
-$(P)/au_top.fasm: $(P)/au_top.json au.xdc $(CHIPDB) pnr.sh
-	$(DOCKER) ./pnr.sh $(CHIPDB) $(P) $(FREQ) $(SEEDS)
+$(P)/au_top.fasm: $(P)/au_top.json au.xdc $(CHIPDB) $(B)/nextpnr-xilinx pnr.sh
+	$(DOCKER) ./pnr.sh $(B)/nextpnr-xilinx $(CHIPDB) $(P) $(FREQ) $(SEEDS)
 
 $(P)/au_top.bit: $(P)/au_top.fasm
 	$(DOCKER) bash -c 'fasm2frames --part $(PART) --db-root $(DB) $< > $(P)/au_top.frames \
