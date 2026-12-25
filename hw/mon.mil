@@ -355,7 +355,7 @@
 
     f   conform %c2, %s2, %i, %ok2, %h2, %hi
 
-    f   brf %ok2, rv_end
+    f   brf %ok2, rv_half
 
     a0  or %hi, %h2 -> b
     a1  con 255 -> ff
@@ -373,8 +373,16 @@
 
     f   br rv_loop
 
+; Half a byte: more bytes than any packet may have, so that write refuses.
+.ebb rv_half(c, sum)
+    a0  con 257 -> i
+
+    f   conform %c, %sum, %i
+
+    f   br rv_end
+
 ; c ended the bytes. Unless it is the '#', the packet is not what it should
-; be: read on to the '#'.
+; be: read on to the '#', and refuse it like half a byte.
 .ebb rv_end(c, sum, i)
     a0  con '#' -> hash
 
@@ -386,7 +394,9 @@
 
     f   call skip, %sum -> s2
 
-    f   retn %i, %s2
+    a0  con 257 -> bad
+
+    f   retn %bad, %s2
 
 .ebb rv_ret(sum, i)
     f   retn %i, %sum
@@ -436,7 +446,13 @@
     a0  ne %top1, %k1 -> no1                ; and not all DRAM
     a1  ne %top2, %k1 -> no2
 
-    a0  or %no1, %no2 -> nodram
+    a0  con 0 -> none
+
+    a0  ne %n, %none -> some                ; no bytes have no last one
+
+    a0  and %no2, %some -> no3
+
+    a0  or %no1, %no3 -> nodram
 
     a0  and %bad345, %nodram -> badr
     a1  con PBUF -> src

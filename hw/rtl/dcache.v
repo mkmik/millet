@@ -14,7 +14,8 @@
 //
 // `rst` lets the core go on, so that a reset reaches it while it waits, even
 // for a DRAM that never comes up. The access it waited for is then given up
-// at the next step where that is safe.
+// at the next step where that is safe. If it was the first store to a page,
+// the page may stay behind as used, and zero.
 `default_nettype none
 module dcache #(
     parameter LW = 8,
@@ -48,7 +49,7 @@ module dcache #(
     localparam AW = LW + 3;           // 8-byte words in the cache
     localparam TW = 22 - LW;          // tag bits
     localparam [3:0] IDLE = 0, LOOK = 1, CHECK = 2, ZERO = 3, MISS = 4, EVICT = 5, WAIT = 6, FILL = 7,
-                     NEXT = 8, DONE = 9, CLEAR = 10;
+                     NEXT = 8, DONE = 9, CLEAR = 10, LEAVE = 11;
     (* fsm_encoding = "none" *) reg [3:0] s = IDLE;    // recoding it loses the initial value
 
     reg  [21:0]   cur;                // the line being looked at; ea's, then w1's
@@ -78,7 +79,7 @@ module dcache #(
     // ---- tags: read with the address in X, so that Y knows at once ----
     reg  [TW:0]   tags [0:(1<<LW)-1];                  // {valid, tag}
     reg  [TW:0]   tag_q;
-    wire          looking = s != IDLE && s != DONE;    // the tag and page of cur, not X's
+    wire          looking = s != IDLE && s != DONE && s != LEAVE;    // the tag and page of cur, not X's
     wire          fill_last = s == FILL && n == 4'd7;
     wire [LW-1:0] tag_wa = s == CLEAR ? zi[LW-1:0] : ci;
     always @(posedge clk) begin
@@ -145,23 +146,23 @@ module dcache #(
     end
 
     reg          free_p = 0;                           // free came while an access was being given up
-    wire [3:0]   idle = free || free_p ? CLEAR : IDLE;
     always @(posedge clk) begin
         n <= n + 1'b1;
-        gone <= s != IDLE && (gone || !req);
-        free_p <= s != CLEAR && s != IDLE && (free_p || free);
+        gone <= s != IDLE && s != LEAVE && (gone || !req);
+        free_p <= s != CLEAR && (free_p || free);
         case (s)
-            IDLE: begin
-                second <= two && hit1;
-                cur <= two && hit1 ? w1[24:3] : ea[27:6];
+            // LEAVE: after an access that was given up. What tag_q and q hold is
+            // not for the request that may be waiting by now, so that one looks.
+            IDLE, LEAVE: begin
+                second <= two && hit1 && s == IDLE;
+                cur <= two && hit1 && s == IDLE ? w1[24:3] : ea[27:6];
                 backed <= 1'b1;
-                if (free) s <= CLEAR;
-                else if (req && !hit) s <= LOOK;
+                s <= free || free_p ? CLEAR : go ? IDLE : LOOK;
             end
             LOOK: s <= CHECK;                          // tag and page are being read
             CHECK: begin
                 z <= !pg_q[cpg[4:0]];
-                if (!live) s <= idle;
+                if (!live) s <= LEAVE;
                 else if (chit) s <= ask ? DONE : NEXT;
                 else if (!pg_q[cpg[4:0]] && !st) begin backed <= 1'b0; s <= DONE; end
                 else s <= ask ? DONE : MISS;
@@ -201,7 +202,7 @@ module dcache #(
             NEXT: begin                                // reads the words, in case this was the last line
                 second <= 1'b1;
                 cur <= w1[24:3];
-                s <= !live ? idle : two && !second ? LOOK : DONE;
+                s <= !live ? LEAVE : two && !second ? LOOK : DONE;
             end
             DONE: s <= IDLE;                           // the core moves on
             CLEAR: begin zi <= zi + 1'b1; if (&zi) s <= IDLE; end

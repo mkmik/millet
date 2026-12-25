@@ -1452,7 +1452,7 @@ module millet_core #(
         end
     end
 
-    // Freeing the pages zeroes the memory, so that a page reads as zero when
+    // Freeing all pages zeroes the memory, so that a page reads as zero when
     // the next program first stores to it. 4096 clocks; the monitor's next
     // packet takes far longer to arrive.
     reg  [11:0] zp;
@@ -1466,7 +1466,7 @@ module millet_core #(
         if (&zp) zeroing <= 1'b0;
         if (pg_we) begin
             pages <= pb;
-            zeroing <= 1'b1;
+            zeroing <= pb == 0;
             zp <= 0;
         end
     end

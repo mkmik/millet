@@ -112,7 +112,7 @@ module tb_ddr;
     integer    rseed = 7;
     integer    quiet = 0, resets = 0;
     reg [63:0] want;
-    reg        wbak;
+    reg        wbak, lost = 0;           // lost: a store, to a reset
     initial begin
         if (!$value$plusargs("seed=%d", seed)) seed = 1;
         if (!$value$plusargs("n=%d", N)) N = 2000;
@@ -165,11 +165,17 @@ module tb_ddr;
         xfree = ($random(seed) & 511) == 0;
         xst <= !xask && ($random(seed) & 1);
         xv <= ($random(seed) & 7) != 0 && n < N;
-        // after a reset, nothing for a while; then the memory is freed, as the
-        // monitor does, for the store that was lost may have left a page behind
-        if (rst) begin quiet = 1 + ($random(seed) & 63); yv <= 0; yfree <= 0; end
-        if (quiet != 0) begin quiet = quiet - 1; xv <= 0; xfree = quiet == 0; end
-        else if (xfree) xv <= 0;
+        // after a reset, nothing for a while. If it hit a store, the memory is
+        // freed then, as the monitor does for the next program: whether the
+        // store was made, and whether its page is used now, is not known here
+        if (rst) begin
+            quiet = $random(seed) & ($random(seed) & 1 ? 63 : 3);
+            lost = yv && yst || lost && !yfree;
+            yv <= 0; yfree <= 0;
+            if (lost) quiet = quiet + 1;
+        end
+        if (quiet != 0) begin quiet = quiet - 1; xv <= 0; xfree = lost && quiet == 0; end
+        if (xfree) begin xv <= 0; lost = 0; end
         if (n == N + 4) begin
 `ifndef FAST
             if ((ref_t - ref_t0) / refs > 7_800_000) begin bad = bad + 1; $display("a refresh every %0d ps", (ref_t - ref_t0) / refs); end

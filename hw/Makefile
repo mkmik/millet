@@ -87,7 +87,7 @@ fuzz: fuzz-core fuzz-low
 fuzz-core: tools $(B)/obj_core/Vtb_core
 	python3 sim/fuzz.py $(B)/obj_core/Vtb_core $(BIN) $(SEED) $(N)
 fuzz-low: tools $(B)/obj_low/Vtb_core
-	WORK=$(CURDIR)/$(B)/fuzz_low python3 sim/fuzz.py $(B)/obj_low/Vtb_core $(BIN) $(SEED) $(N)
+	LOW=1 WORK=$(CURDIR)/$(B)/fuzz_low python3 sim/fuzz.py $(B)/obj_low/Vtb_core $(BIN) $(SEED) $(N)
 
 top: tools $(MONHEX) $(B)/obj_top/Vtb_top
 	sim/run_top.sh $(B)/obj_top/Vtb_top $(PROG)
