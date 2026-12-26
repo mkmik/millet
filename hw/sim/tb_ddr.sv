@@ -8,7 +8,9 @@
 // the chip, and Verilator runs it (make test-cache): a thousand times faster,
 // for many more accesses.
 `timescale 1ps / 1ps
-module tb_ddr;
+module tb_ddr #(
+    parameter LW = 2                  // 4 lines, so that they push each other out; 8 is the board's
+);
     reg cclk = 0, dclk = 1, ck = 1, ck90 = 1, refclk = 1, rst_n = 0;
     always #10000 cclk = !cclk;
     always #6400 dclk = !dclk;
@@ -25,7 +27,7 @@ module tb_ddr;
     reg  [27:0] xea = 0, yea = 0;
     reg  [1:0]  xw = 0, yw = 0;
     reg  [63:0] xd = 0, yd = 0;
-    wire [24:0] xw0 = xea[27:3], xw1 = xw0 + 1;
+    wire [24:0] xw0 = xask ? yea[27:3] : xea[27:3], xw1 = xw0 + 1;   // the core asks for a page while X is elsewhere
     reg  [63:0] sd;
     reg  [7:0]  swe;
     integer l;
@@ -37,9 +39,9 @@ module tb_ddr;
     wire         bak, slow, wb_stb, wb_we, wb_stall, wb_ack, dready;
     wire [23:0]  wb_addr;
     wire [127:0] wb_wdata, wb_rdata;
-    dcache #(.LW(2)) cache (
+    dcache #(.LW(LW)) cache (
         .clk(cclk), .go(go), .rst(rst), .req(yv), .st(yst), .ask(yask), .ea(yea), .span(yea[2:0] + (1 << yw) > 8),
-        .sd(sd), .swe(swe), .w1(yea[27:3] + 25'd1), .xw0(xw0[4:0]), .xw1(xw1[4:0]), .xo(xea[2:0]),
+        .sd(sd), .swe(swe), .w1(yea[27:3] + 25'd1), .xw0(xw0[LW+2:0]), .xw1(xw1[LW+2:0]), .xo(xea[2:0]),
         .q(q), .bak(bak), .slow(slow), .free(yfree),
         .dclk(dclk), .dready(dready), .wb_stb(wb_stb), .wb_we(wb_we), .wb_addr(wb_addr), .wb_wdata(wb_wdata),
         .wb_stall(wb_stall), .wb_ack(wb_ack), .wb_rdata(wb_rdata)
@@ -80,10 +82,10 @@ module tb_ddr;
 
     // the average time between refreshes, which the chip's model does not check
     integer refs = 0;
-    time    ref_t0 = 0, ref_t = 0;
-    always @(posedge ck_p) if (dready && !cs_n && !ras_n && !cas_n && we_n) begin
-        if (ref_t0 == 0) ref_t0 = $time; else refs = refs + 1;
-        ref_t = $time;
+    time    ref_t0 = 0;
+    always @(posedge ck_p) if (dready) begin
+        if (ref_t0 == 0) ref_t0 = $time;
+        if (!cs_n && !ras_n && !cas_n && we_n) refs = refs + 1;
     end
     initial #3_000_000_000 stop(1);
 `endif
@@ -105,8 +107,8 @@ module tb_ddr;
     reg        used [0:PAGES-1];
     function [27:0] place(input integer p);
         case (p)
-            0: place = 28'h0000000; 1: place = 28'h0001000; 2: place = 28'h5a57000;
-            3: place = 28'h5a58000; 4: place = 28'hfffe000; default: place = 28'hffff000;
+            0: place = 28'h0000000; 1: place = 28'h0001000; 2: place = 28'h7fff000;
+            3: place = 28'h8000000; 4: place = 28'hfffe000; default: place = 28'hffff000;
         endcase
     endfunction
     integer    n = 0, bad = 0, loads = 0, i, p, off, w, seed = 1, xp = 0, xoff = 0, yp = 0, yoff = 0, N = 2000;
@@ -182,7 +184,7 @@ module tb_ddr;
         if (xfree) begin xv <= 0; lost = 0; end
         if (n == N + 4) begin
 `ifndef FAST
-            if ((ref_t - ref_t0) / refs > 7_800_000) begin bad = bad + 1; $display("a refresh every %0d ps", (ref_t - ref_t0) / refs); end
+            if (($time - ref_t0) / (refs + 1) > 7_800_000) begin bad = bad + 1; $display("%0d refreshes in %0d ps", refs, $time - ref_t0); end
 `endif
             stop(0);
         end
@@ -194,11 +196,12 @@ module tb_ddr;
             $finish;
         end
     endtask
-    // a reset gets the core out of any wait, so this is what notices that waits do not end by themselves any more
+    // A reset gets the core out of any wait, so this is what notices waits that do not end by themselves.
+    // None takes more than 2400 clocks. The last third of the accesses has no resets.
     integer waited = 0;
     always @(posedge cclk) begin
-        waited = slow ? 0 : waited + !go;
-        if (waited == 20000) stop(1);
+        waited = go ? 0 : waited + 1;
+        if (waited == 3000) stop(1);
     end
     always @(posedge cclk) begin
         rst <= 0;
@@ -206,7 +209,7 @@ module tb_ddr;
         dram.down <= 0;
 `endif
         if (hold != 0) begin rst <= 1; hold <= hold - 1; end
-        else if (($random(rseed) & 4095) == 0) begin
+        else if (n < N - N / 3 && ($random(rseed) & 4095) == 0) begin
             rst <= 1; hold <= resets & 3; resets = resets + 1;
 `ifdef FAST
             dram.down <= resets % 7 == 0;    // the board's PLL lost its lock

@@ -255,7 +255,7 @@ def one(sim, bins, seed):
     g = Gen(seed)
     if len(g.bundles) > 1024:
         shutil.rmtree(d)
-        return None, 0, {}
+        return None, 0, {}, False
     with open(at("p.mimg"), "wb") as f:
         f.write(g.image())
     with open(at("stdin"), "wb") as f:
@@ -294,27 +294,28 @@ def one(sim, bins, seed):
     if err:
         with open(at("ref.trace"), "w") as f:
             f.write("\n".join(want) + "\n")
-        return f"seed {seed}: {err}", len(got), clocks
+        return f"seed {seed}: {err}", len(got), clocks, short
     shutil.rmtree(d)
-    return None, len(got), clocks
+    return None, len(got), clocks, short
 
 
 def main():
     sim, bins, first, count = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
     jobs = int(sys.argv[5]) if len(sys.argv) > 5 else 4
-    bad = bundles = 0
+    bad = bundles = cut = 0
     where = collections.Counter()
     with ThreadPoolExecutor(jobs) as ex:
-        for err, n, clocks in ex.map(lambda s: one(sim, bins, s), range(first, first + count)):
+        for err, n, clocks, short in ex.map(lambda s: one(sim, bins, s), range(first, first + count)):
             bundles += n
+            cut += short
             where.update(clocks)
             if err:
                 bad += 1
                 if bad <= 20:
                     print(err, flush=True)
-    print(f"fuzz: {count} programs, {bundles} bundles, {bad} failed")
+    print(f"fuzz: {count} programs, {bundles} bundles, {bad} failed, {cut} cut short by the hardware's limits")
     print("clocks spent on: " + ", ".join(f"{w} {n}" for w, n in where.most_common()))
-    sys.exit(bad != 0)
+    sys.exit(bad != 0 or cut > count // 4)      # more than a quarter: the hardware does not run them
 
 
 if __name__ == "__main__":

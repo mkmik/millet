@@ -9,15 +9,28 @@
      int src_x = net_info->driver.cell->bel.tile % chip_info->width,
          src_y = net_info->driver.cell->bel.tile / chip_info->width;
  
-@@ -1249,6 +1251,53 @@
+@@ -771,9 +773,9 @@
+              driver_type == id_BUFCE_BUFCE || driver_type == id_BUFGCE_DIV_BUFGCE_DIV) &&
+             clk_driver.port == id_O)
+             is_global = true;
+-        else if (no_users == 1 && from_pll_or_mmcm &&
+-                 (clk_net_user_type == id_BUFGCTRL || clk_net_user_type == id_BUFCE_BUFCE ||
+-                  clk_net_user_type == id_BUFGCE_DIV_BUFGCE_DIV))
++        else if (from_pll_or_mmcm && // to one buffer or to several, which it then reaches at the same time
++                 std::all_of(clk_net->users.begin(), clk_net->users.end(),
++                             [&](const PortRef &u) { return u.cell->type == id_BUFGCTRL; }))
+             is_global = true;
+         else if (to_pll_mmcm_clkin1)
+             is_global = true;
+@@ -1249,6 +1251,57 @@
      return false;
  }
  
-+// nextpnr-xilinx itself only times LUTs, carry chains, multiplexers and flip-flops. This is the timing of the
-+// other blocks: how many ns before the clock on their pin `clk` an input has to be there, or how many after it an
-+// output comes. False for pins that have nothing to do with a clock inside the FPGA.
-+// The slowest numbers of prjxray-db/artix7/timings/*.sdf, and of Xilinx's DS181 (speed grade -1) for the SERDES.
-+// Not here: a word just written to a LUT RAM takes 1.47 ns to an output that is already reading it.
++// nextpnr-xilinx itself only times LUTs, carry chains, multiplexers and flip-flops, and flip-flops too kindly. This is
++// the timing of those and of the other blocks: how many ns before the clock on their pin `clk` an input has to be
++// there, or how many after it an output comes. False for pins that have nothing to do with a clock inside the FPGA.
++// The slowest numbers for speed grade -1 in AMD's data sheet DS181 and in prjxray-db/artix7/timings/*.sdf.
++// Not here: a word just written to a LUT RAM takes 1.32 ns to an output that is already reading it.
 +static bool block_timing(const Arch *arch, const CellInfo *cell, IdString port, std::string &clk, float &ns)
 +{
 +    std::string type = cell->type.str(arch), name = port.str(arch);
@@ -26,9 +39,13 @@
 +        return std::any_of(starts.begin(), starts.end(), [&](const char *s) { return boost::starts_with(name, s); });
 +    };
 +    auto param = [&](const char *n) { return int_or_default(cell->params, arch->id(n), 0); };
-+    if (type == "SLICE_LUTX") { // as a RAM or a shift register
++    if (type == "SLICE_FFX") {
++        clk = "CK";
++        ns = out ? 0.53 : is({"SR"}) ? 0.53 : is({"CE"}) ? 0.21 : 0.11;
++        return !is({"CK"});
++    } else if (type == "SLICE_LUTX") { // as a RAM or a shift register
 +        clk = "CLK";
-+        ns = out ? 1.47 : 0.65;
++        ns = out ? 1.61 : is({"DI"}) ? 0.72 : 0.66;
 +        return !is({"CLK"});
 +    } else if (type == "BUFGCTRL") {
 +        clk = "I0";
@@ -50,7 +67,7 @@
 +        return !is({"CLK"});
 +    } else if (type == "ISERDESE2_ISERDESE2" || type == "OSERDESE2_OSERDESE2") {
 +        clk = "CLKDIV";
-+        ns = 0.7;
++        ns = is({"T", "RST"}) ? 0.88 : 0.72;
 +        return type[0] == 'I' ? is({"Q", "RST", "BITSLIP", "CE"}) : is({"D", "T1", "T2", "T3", "T4", "RST", "OCE", "TCE"});
 +    } else if (type == "IDELAYE2_IDELAYE2") {
 +        clk = "C";
@@ -63,7 +80,7 @@
  TimingPortClass Arch::getPortTimingClass(const CellInfo *cell, IdString port, int &clockInfoCount) const
  {
      if (cell->type == id_SLICE_LUTX) {
-@@ -1256,7 +1305,7 @@
+@@ -1256,7 +1309,7 @@
              return TMG_IGNORE;
          if (port == id_A1 || port == id_A2 || port == id_A3 || port == id_A4 || port == id_A5 || port == id_A6)
              return TMG_COMB_INPUT;
@@ -72,7 +89,7 @@
              return TMG_COMB_OUTPUT;
      } else if (cell->type == id_CARRY4 && cell->bel != BelId()) {
          return cell->ports.at(port).type == PORT_OUT ? TMG_COMB_OUTPUT : TMG_COMB_INPUT;
-@@ -1288,6 +1337,12 @@
+@@ -1288,6 +1341,12 @@
          if (port == id("O"))
              return TMG_COMB_OUTPUT;
      }
@@ -85,18 +102,36 @@
      return TMG_IGNORE;
  }
  
-@@ -1299,6 +1354,14 @@
+@@ -1299,6 +1358,12 @@
      info.clockToQ = getDelayFromNS(0.1);
      info.clock_port = xc7 ? id_CK : id_CLK;
      info.edge = RISING_EDGE;
 +    std::string clk;
 +    float ns;
-+    if (cell->type == id_SLICE_FFX) {
-+        info.clockToQ = getDelayFromNS(0.47);
-+    } else if (block_timing(this, cell, port, clk, ns)) {
++    if (block_timing(this, cell, port, clk, ns)) {
 +        info.setup = info.clockToQ = getDelayFromNS(ns);
 +        info.clock_port = id(clk);
 +    }
      return info;
  }
+ 
+--- a/xilinx/fasm.cc
++++ b/xilinx/fasm.cc
+@@ -1596,11 +1596,14 @@
+         }
+         pop();
+ 
+-        // FIXME: should these be calculated somehow?
++        // LKTABLE (when the PLL counts as locked) and TABLE (its loop filter) depend on CLKFBOUT_MULT. nextpnr-xilinx
++        // itself always writes what a multiplier of 8 needs. These are for 25 and BANDWIDTH "OPTIMIZED", from
++        // f4pga-arch-defs, xilinx/xc7/techmap/cells_map.v, which has the others too.
++        NPNR_ASSERT(int(float_or_default(ci, "CLKFBOUT_MULT", 1)) == 25);
+         write_int_vector("FILTREG1_RESERVED[11:0]", 0x8, 12);
+-        write_int_vector("LKTABLE[39:0]", 0xB5BE8FA401ULL, 40);
++        write_int_vector("LKTABLE[39:0]", 0xFFD90FA401ULL, 40);
+         write_bit("LOCKREG3_RESERVED[0]");
+-        write_int_vector("TABLE[9:0]", 0x3B4, 10);
++        write_int_vector("TABLE[9:0]", 0x170, 10);
+         pop(2);
+     }
  

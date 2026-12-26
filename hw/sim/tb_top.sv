@@ -10,8 +10,9 @@
 // pseudo-terminal (sim/pty.cpp), whose path the testbench prints, and the
 // simulation runs until it is stopped.
 `timescale 1ns / 1ps
-module tb_top;
-    localparam BIT = 868;  // clocks per bit at 100 MHz, 115200 baud
+module tb_top #(
+    parameter BIT = 868    // clocks per bit at 100 MHz, 115200 baud
+);
 
     logic       clk = 0, rst_n = 0;
     logic       tx, rx = 1;
@@ -63,11 +64,11 @@ module tb_top;
         $finish(0);
     end
 
-    // Each packet gets + and then a reply packet. After `c` the reply waits
+    // Each packet gets + and then a reply packet, OK to all but `c`. After `c` the reply waits
     // for the program to stop, and everything before it is the program's.
     task automatic load(input string name);
         int f;
-        string line;
+        string line, reply;
         logic [7:0] b;
         bit run;
         f = $fopen(name, "r");
@@ -89,10 +90,13 @@ module tb_top;
                 get(b);
             end
             if (run) $fwrite(of, "%c", b);
+            reply = "";
             do begin
                 get(b);
                 if (run) $fwrite(of, "%c", b);
+                reply = {reply, string'(b)};
             end while (b != "#");
+            if (!run && reply != "OK#") $fatal(1, "tb_top: the monitor answered %s to %s", reply, line);
             repeat (2) begin
                 get(b);
                 if (run) $fwrite(of, "%c", b);
