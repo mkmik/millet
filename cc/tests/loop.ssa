@@ -1,0 +1,18 @@
+# phis: a loop, and two values that change places each time around
+data $fmt = { b "%d %d\n", b 0 }
+
+export function w $main() {
+@start
+@loop
+	%i =w phi @start 0, @loop %i1
+	%a =w phi @start 1, @loop %b
+	%b =w phi @start 2, @loop %a
+	%s =w phi @start 0, @loop %s1
+	%s1 =w add %s, %i
+	%i1 =w add %i, 1
+	%c =w csltw %i1, 11
+	jnz %c, @loop, @end
+@end
+	%r =w call $printf(l $fmt, ..., w %a, w %b)
+	ret %s1
+}

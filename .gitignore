@@ -1,3 +1,4 @@
 /target
 *.mimg
 /hw/build
+/cc/build/

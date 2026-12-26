@@ -24,6 +24,14 @@ jobs:
       - run: make -C hw fuzz
       - run: make -C hw reload
 
+  # The C compiler: downloads and builds qbe and cproc, then compares what every
+  # program in cc/tests prints with what the runner's own C compiler makes of it.
+  cc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -C cc test
+
   # The yosys netlist, simulated with seven programs loaded into it in turn,
   # against msim (hw/Makefile, gls-quick). Ubuntu's yosys is far older than
   # the one this was built with, so yosys and Verilator come from a fixed OSS CAD Suite

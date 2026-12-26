@@ -1,0 +1,26 @@
+--- a/eval.c
++++ b/eval.c
+@@ -205,13 +205,18 @@
+ 			}
+ 			break;
+ 		case TLOR:
+-			if (l->kind != EXPRCONST)
+-				break;
+-			return l->u.constant.u ? l : r;
+ 		case TLAND:
+-			if (l->kind != EXPRCONST)
++			/* the result is 0 or 1, not one of the operands */
++			if (l->kind != EXPRCONST || (l->type->prop | r->type->prop) & PROPFLOAT)
+ 				break;
+-			return l->u.constant.u ? r : l;
++			if (!l->u.constant.u == (expr->op == TLOR)) {
++				if (r->kind != EXPRCONST)
++					break;
++				l = r;
++			}
++			expr->kind = EXPRCONST;
++			expr->u.constant.u = l->u.constant.u != 0;
++			break;
+ 		default:
+ 			if (l->kind != EXPRCONST || r->kind != EXPRCONST)
+ 				break;

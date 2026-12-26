@@ -6,9 +6,9 @@
 ;
 ; Written to have instruction-level parallelism: every iteration of the inner
 ; loop advances four independent pixels, 14 ALU ops each. They are written one
-; after another, which is easy to read and suits a narrow machine. mspec keeps
-; the order of the source, so the table shows little gain as it is: a wider
-; machine overlaps pixels only when their ops are written interleaved.
+; after another, which is easy to read; mspec interleaves them. The more pixels
+; it overlaps, the more values are on the belt at once, so a wider machine
+; needs a longer belt, too: the table shows both.
 ;
 ; Fixed point Q12 (4096 = 1.0). Each pixel runs 32 iterations of z = z^2 + c and
 ; counts the ones that started inside |z| < 2; the count picks a character.

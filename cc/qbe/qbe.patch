@@ -1,0 +1,129 @@
+--- a/all.h
++++ b/all.h
+@@ -59,6 +59,7 @@
+ 	void (*abi1)(Fn *);
+ 	void (*isel)(Fn *);
+ 	void (*emitfn)(Fn *, FILE *);
++	void (*emitdat)(Dat *, FILE *); /* null: the usual one */
+ 	void (*emitfin)(FILE *);
+ 	char asloc[4];
+ 	char assym[4];
+@@ -470,6 +471,7 @@
+ /* main.c */
+ extern Target T;
+ extern char debug['Z'+1];
++extern int inputno; /* counts the input files */
+ 
+ /* util.c */
+ typedef enum {
+--- a/main.c
++++ b/main.c
+@@ -4,6 +4,7 @@
+ #include <getopt.h>
+ 
+ Target T;
++int inputno;
+ 
+ char debug['Z'+1] = {
+ 	['P'] = 0, /* parsing */
+@@ -25,6 +26,7 @@
+ extern Target T_arm64;
+ extern Target T_arm64_apple;
+ extern Target T_rv64;
++extern Target T_millet;
+ 
+ static Target *tlist[] = {
+ 	&T_amd64_sysv,
+@@ -33,6 +35,7 @@
+ 	&T_arm64,
+ 	&T_arm64_apple,
+ 	&T_rv64,
++	&T_millet,
+ 	0
+ };
+ static FILE *outf;
+@@ -43,9 +46,13 @@
+ {
+ 	if (dbg)
+ 		return;
+-	emitdat(d, outf);
++	if (T.emitdat)
++		T.emitdat(d, outf);
++	else
++		emitdat(d, outf);
+ 	if (d->type == DEnd) {
+-		fputs("/* end data */\n\n", outf);
++		if (!T.emitdat)
++			fputs("/* end data */\n\n", outf);
+ 		freeall();
+ 	}
+ }
+@@ -100,12 +107,14 @@
+ 	fillcfg(fn);
+ 	filllive(fn);
+ 	fillloop(fn);
+-	fillcost(fn);
+-	spill(fn);
+-	rega(fn);
+-	fillcfg(fn);
+-	simpljmp(fn);
+-	fillcfg(fn);
++	if (T.ngpr) {
++		fillcost(fn);
++		spill(fn);
++		rega(fn);
++		fillcfg(fn);
++		simpljmp(fn);
++		fillcfg(fn);
++	}
+ 	assert(fn->rpo[0] == fn->start);
+ 	for (n=0;; n++)
+ 		if (n == fn->nblk-1) {
+@@ -115,7 +124,8 @@
+ 			fn->rpo[n]->link = fn->rpo[n+1];
+ 	if (!dbg) {
+ 		T.emitfn(fn, outf);
+-		fprintf(outf, "/* end function %s */\n\n", fn->name);
++		if (!T.emitdat)
++			fprintf(outf, "/* end function %s */\n\n", fn->name);
+ 	} else
+ 		fprintf(stderr, "\n");
+ 	freeall();
+@@ -124,7 +134,8 @@
+ static void
+ dbgfile(char *fn)
+ {
+-	emitdbgfile(fn, outf);
++	if (!T.emitdat)
++		emitdbgfile(fn, outf);
+ }
+ 
+ int
+@@ -190,6 +201,7 @@
+ 		}
+ 
+ 	do {
++		inputno++;
+ 		f = av[optind];
+ 		if (!f || strcmp(f, "-") == 0) {
+ 			inf = stdin;
+--- a/Makefile
++++ b/Makefile
+@@ -10,7 +10,8 @@
+ AMD64OBJ = amd64/targ.o amd64/sysv.o amd64/isel.o amd64/emit.o amd64/winabi.o
+ ARM64OBJ = arm64/targ.o arm64/abi.o arm64/isel.o arm64/emit.o
+ RV64OBJ  = rv64/targ.o rv64/abi.o rv64/isel.o rv64/emit.o
+-OBJ      = $(COMMOBJ) $(AMD64OBJ) $(ARM64OBJ) $(RV64OBJ)
++MILLETOBJ= millet/targ.o millet/abi.o millet/isel.o millet/emit.o
++OBJ      = $(COMMOBJ) $(AMD64OBJ) $(ARM64OBJ) $(RV64OBJ) $(MILLETOBJ)
+ 
+ SRCALL   = $(OBJ:.o=.c)
+ 
+@@ -27,6 +28,7 @@
+ $(AMD64OBJ): amd64/all.h
+ $(ARM64OBJ): arm64/all.h
+ $(RV64OBJ): rv64/all.h
++$(MILLETOBJ): millet/all.h
+ main.o: config.h
+ 
+ config.h:
