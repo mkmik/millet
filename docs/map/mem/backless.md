@@ -20,6 +20,6 @@ everywhere and finds no page table entry returns zero. Only when such a line
 is pushed out of the cache does the hardware pick real memory for it, without
 the operating system.
 
-Millet does a little of this: the cache in PR 14 clears a 4 KB page at the
+Millet does a little of this: the DRAM's cache clears a 4 KB page at the
 first store to it. But a load from a page nobody stored to gives a NaR, not
 zero.

@@ -48,6 +48,7 @@ marked unused must be zero — the disassembler rejects a word that sets them.
 | `0x16` | `none`   | A    | 1       | drops a None |
 | `0x17` | `isnar`  | A    | 1       | `b_a` → 1 if it is a NaR |
 | `0x18` | `isnone` | A    | 1       | `b_a` → 1 if it is a None |
+| `0x19` | `retire` | A    | —       | `n`, 1–15; how many earlier results land here (see below) |
 | `0x20` | `load`   | M    | `delay` | `b_addr, offset, width, ext, delay` |
 | `0x21` | `store`  | M    | —       | `b_addr, offset, width, b_val` |
 | `0x22` | `spill`  | M    | —       | `sN, b_val` |
@@ -78,8 +79,8 @@ belt being a static property (PRD §3.2):
   an amount the assembler knows and the callee is not one of those. The
   simulator faults if the callee's declaration disagrees with the call site.
 - **E2 cannot check a `bri` edge**, since the successor set is not known. The
-  simulator checks the entry arity when the branch lands instead. E9 still
-  applies statically: nothing may be in flight at the transfer.
+  simulator checks the entry arity when the branch lands instead. Nor can
+  `mas` tell the target what is in flight, so nothing may be (E9).
 
 ### Latency convention
 
@@ -103,6 +104,30 @@ with a `delay` of 3, or a `fill`, needs no such place.
 Neither rule depends on how fast the machine is. If a result is not there in the
 bundle it lands in, the machine waits; the program cannot see that.
 
+### Results that land after a branch, and `retire`
+
+A branch does not wait for results in flight. They keep counting down and land
+in whatever block runs next, so a loop can start an iteration before the last
+one is done.
+
+The belt must look the same whichever way a block was reached. In the first
+pass of such a loop, the results of earlier passes do not exist. `retire n`
+fills the gap: it says that `n` results from earlier bundles land at the end
+of this one, and for each one that does not come it drops a None.
+
+- The Nones drop first, before the real results. The missing results would
+  have been the oldest ones, so all others land where they always do.
+- Only results from earlier bundles count, not those this bundle makes itself.
+- One `retire` per bundle, in slot A0 or A1. A second one is a fault.
+- If more than `n` results land, it does nothing. `mas` rejects that (E11).
+
+`mas` works out by itself what is in flight at the start of each block. A
+`retire` is needed only where a result comes on some ways but not on others
+(E9).
+
+`retn` throws away what is in flight, so a loop's last iterations need no
+code either. A call keeps the caller's results until it returns.
+
 ## Slot encodings
 
 ```
@@ -112,6 +137,7 @@ pick:            [op:8][b_c:4][b_t:4][b_f:4][unused:12]
 con:             [op:8][imm:24]                          ; signed
 none:            [op:8][unused:24]
 isnar/isnone:    [op:8][b_a:4][unused:20]
+retire:          [op:8][n:4][unused:20]                  ; n is 1..15
 load:            [op:8][b_addr:4][delay:6][w:2][ext:1][offset:11]
 store:           [op:8][b_addr:4][b_val:4][w:2][offset:13][z:1]
 spill/fill:      [op:8][slot:6][b_val:4][unused:14]       ; fill: b_val zero

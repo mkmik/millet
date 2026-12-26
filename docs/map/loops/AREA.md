@@ -11,5 +11,7 @@ loop, and copies or unrolling for values that later iterations need. The Mill
 needs none of that: the belt renames values by itself, and Nones stand in for
 results that do not exist yet.
 
-Millet has the base for it (belt, None, stores that skip a None) but none of
-the loop instructions. Start with t8y:/loops/pipelined.
+Millet can do this in loops written by hand: a result may land after a branch,
+and `retire` stands in for the ones that do not exist yet
+(t8y:/loops/pipelined). Still missing: loops with a belt of their own, values
+from many iterations ago, and loops of one bundle.

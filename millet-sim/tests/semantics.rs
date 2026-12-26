@@ -222,6 +222,40 @@ fn drops_sort_by_issuing_bundle_then_slot() {
     );
 }
 
+/// `retire` stands in for the results that are missing, and those are the
+/// oldest: their Nones drop first, so the real ones keep their positions.
+#[test]
+fn retire_puts_its_nones_behind_the_real_results() {
+    assert_eq!(
+        exit_code(
+            "
+.func main(0) -> 0
+    a0  con 1 -> one
+    a1  con 7 -> x
+
+    a0  mul %x, %x
+    f   brt %one, join
+
+.ebb other(1)                   ; not run: this way brings two results
+    a0  nop
+
+    a0  mul b0, b0
+    a1  mul b0, b0
+
+.ebb join(1)
+    a0  nop
+
+    a0  retire 2                ; belt: b0=49 b1=None b2=7
+
+    a0  add b0, b2
+
+    f   sys 0
+"
+        ),
+        56
+    );
+}
+
 /// PRD §8.2 — a load samples memory at issue, so a store inside its delay
 /// window is invisible to it.
 #[test]

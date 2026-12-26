@@ -2,6 +2,7 @@
 title = "C compiler"
 summary = "C to QBE's intermediate code, to .gm, to bundles, to an image"
 aka = ["cproc", "qbe", "C"]
+refs = ["cc/README.md"]
 kind = "tool"
 intent = "goal"
 research = "outline"
@@ -10,14 +11,13 @@ milestone = "m1"
 [[feature]]
 id = "qbe"
 title = "A Millet backend for QBE, which writes .gm"
-status = "wip"
-note = "In progress in a worktree of its own, not on main"
+status = "done"
 
 [[feature]]
 id = "c"
 title = "C programs through cproc, with a small C library"
-status = "wip"
-note = "In progress together with #qbe. No float or double"
+status = "done"
+note = "No float or double"
 needs = ["#qbe"]
 
 [[needs]]

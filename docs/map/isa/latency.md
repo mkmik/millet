@@ -15,14 +15,13 @@ status = "done"
 
 [[feature]]
 id = "loads"
-title = "A load says itself when it lands, 3 to 15 bundles later"
+title = "A load says itself when it lands, 3 to 63 bundles later"
 status = "done"
 
 [[feature]]
 id = "division"
 title = "A division says itself when it lands, 4 to 63 bundles later"
-status = "wip"
-note = "In progress in a worktree of its own. On main it is always 8 bundles, and the core waits for the rest"
+status = "done"
 +++
 
 This is how the Mill hides slow operations without hardware that reorders

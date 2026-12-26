@@ -4,14 +4,14 @@ summary = "A loop starts a new iteration before the last one is done"
 aka = ["software pipelining", "steady state", "prologue", "epilogue", "DSP"]
 kind = "isa"
 intent = "goal"
-research = "outline"
+research = "done"
 milestone = "m2"
-refs = ["https://millcomputing.com/pptx/pipelining.06.pptx", "MILL-NOTES.md 1c"]
+refs = ["examples/memcpy_pipelined.mil", "hw/tests/pipeline.mil", "https://millcomputing.com/pptx/pipelining.06.pptx", "MILL-NOTES.md 1c"]
 
 [[feature]]
 id = "by-hand"
-title = "memcpy written by hand at 2 bundles per byte; it needs 6 today"
-status = "todo"
+title = "memcpy written by hand at 2 bundles per byte instead of 6"
+status = "done"
 note = "Load and store share the one memory slot, so 2 is the least on today's member"
 
 [[needs]]
@@ -48,14 +48,14 @@ soft = true
 why = "Saves the conform bundle when the belt has to be reordered"
 +++
 
-What happens today: `memcpy.mil` loads a byte, waits for it, stores it and
-branches. That is 6 bundles per byte, and most slots are empty. The branch has
-to wait because nothing may be in flight when a block ends (check E9).
+`memcpy.mil` loads a byte, waits for it, stores it and branches. That is 6
+bundles per byte, and most slots are empty.
 
-What the Mill does: the loop body is the steady state. Each pass does one step
-of several iterations at once. In the first passes the later steps have no
-input yet, so they get Nones. A None goes through the arithmetic, and the
-store of a None does nothing. So the same body also starts the loop.
+`memcpy_pipelined.mil` does what the Mill does: the loop body is the steady
+state. Each pass does one step of several iterations at once. In the first
+passes the later steps have no input yet, so they get Nones. A None goes
+through the arithmetic, and the store of a None does nothing. So the same body
+also starts the loop. It needs 2 bundles per byte.
 
 A machine that finds parallel work by itself needs a lot of hardware to do
 this. Here the program says it, so this is where Millet can show its strength.

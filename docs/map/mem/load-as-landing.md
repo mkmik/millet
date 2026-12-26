@@ -33,9 +33,8 @@ on = "/isa/latency#loads"
 why = "It changes what the delay of a load means"
 
 [[needs]]
-on = "/mem/dram#cache"
-soft = true
-why = "PR 14 changes the same stage of the core, so do the core part after it"
+on = "/mem/retire-stations#one"
+why = "Loads that wait for the DRAM have to follow the new rule too"
 +++
 
 **Decided on 2026-12-25: Millet takes the Mill's rule.** The value a program
@@ -63,3 +62,6 @@ read the block RAM three clocks before the value is needed, whatever the
 delay. Two loads never want the memory in the same clock, unless they land in
 the same bundle, and that already takes extra clocks. The two stores right
 behind the read still have to be compared with its address.
+
+That is not enough for the DRAM. A load that misses has to start early, so
+the stores made while it waits must change its value on the way.

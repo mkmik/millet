@@ -487,6 +487,12 @@ fn parse_op(
                         .into(),
                 );
             }
+            "retire" => {
+                return Err(
+                    "`retire` counts results in flight, which depend on the member: mspec does not overlap iterations yet"
+                        .into(),
+                );
+            }
             _ => return Err(format!("unknown mnemonic `{mnem}`")),
         }
     };

@@ -357,6 +357,7 @@ impl<'a> Machine<'a> {
         let mut skipped: Vec<u64> = Vec::new();
         let mut spills: Vec<(usize, Value)> = Vec::new();
         let mut spill_deps: Vec<(usize, (Dep, u32))> = Vec::new();
+        let mut retire: Option<(usize, Slot)> = None;
 
         // -- slots A0, A1, M -------------------------------------------------
         for slot in [Slot::A0, Slot::A1, Slot::M] {
@@ -386,6 +387,14 @@ impl<'a> Machine<'a> {
                 Op::Con { imm } => Some(Value::val(*imm as i64 as u64)),
                 Op::NoneVal => Some(Value::NONE),
                 Op::IsNar { a } => Some(Value::val((b(*a).tag == Tag::Nar) as u64)),
+                Op::Retire { n } => {
+                    if retire.replace((*n as usize, slot)).is_some() {
+                        return Err(Stop::Fault(format!(
+                            "bundle {pc}: a second `retire` is not legal there"
+                        )));
+                    }
+                    None
+                }
                 Op::IsNone { a } => Some(Value::val((b(*a).tag == Tag::None) as u64)),
                 Op::Load {
                     addr,
@@ -431,7 +440,7 @@ impl<'a> Machine<'a> {
                 }
             };
             let mut id = 0;
-            if self.opts.ilp {
+            if self.opts.ilp && !matches!(op, Op::Retire { .. }) {
                 let f = &self.frames[depth];
                 // Scratchpad slots are given addresses of their own, so the
                 // limit study orders spills and fills the way it orders memory.
@@ -728,6 +737,21 @@ impl<'a> Machine<'a> {
         }
         retiring.sort_by_key(|p| (p.issue, p.slot));
         let mut drops: Vec<(Value, Slot, usize)> = Vec::new();
+        // `retire`: Nones for the results that did not come. The missing ones
+        // are the oldest, so theirs is the first place in the order of drops.
+        // (If more come than it says, it does nothing; mas rejects that.)
+        if let Some((n, slot)) = retire {
+            let old = retiring.iter().filter(|p| p.issue < t);
+            let landed: usize = old.map(|p| p.vals.len()).sum();
+            for _ in landed..n {
+                self.frames[depth].drop_value(Value::NONE, 0);
+                drops.push((Value::NONE, slot, 0));
+                if self.opts.trace {
+                    let line = format!("       drop <- None  (slot {} retire)", slot.tag());
+                    let _ = writeln!(self.log, "{line}");
+                }
+            }
+        }
         for p in &retiring {
             for v in &p.vals {
                 self.frames[depth].drop_value(*v, p.id);

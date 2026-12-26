@@ -1,0 +1,75 @@
+; memcpy_pipelined.mil — the copy loop of memcpy.mil with overlapped
+; iterations: 2 bundles per byte instead of 6.
+;
+; memcpy.mil loads a byte, waits for it, stores it and only then starts with
+; the next one. Here every pass starts the load of one byte and stores the
+; byte whose load an earlier pass started:
+;
+;   pass 0:  load 0   -
+;   pass 1:  load 1   store 0
+;   pass 2:  load 2   store 1
+;   ...
+;
+; So a load is still in flight when the loop branches back, and it lands in
+; the first bundle of the next pass. In pass 0 there is no such load. `retire
+; 1` says that one result from an earlier bundle lands here, and drops a None
+; if it does not. Storing a None does nothing, so pass 0 needs no code of its
+; own.
+;
+; It takes one pass more than there are bytes, to store the last one. That pass
+; also loads the byte after the source. That does no harm: nothing reads it,
+; and `retn` drops what is still in flight.
+;
+; A byte is loaded before the byte in front of it is stored, so source and
+; destination must not overlap.
+
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.data 0x1000
+.ascii "millet: a new byte every two bundles\n"
+
+.data 0x2000
+.zero 64
+
+.def SRC 0x1000
+.def DST 0x2000
+.def LEN 37
+
+.func main(0) -> 0
+    a0  con LEN -> len
+    a1  con SRC -> src
+
+    a0  con DST -> dst
+
+    f   call memcpy, %len, %src, %dst
+
+    a0  con LEN -> len
+    a1  con DST -> ptr
+
+    a0  con 1 -> fd                 ; belt: b0=fd b1=ptr b2=len
+
+    f   sys 1
+
+    f   retn
+
+; ---------------------------------------------------------------------------
+
+.func memcpy(dst, src, n) -> 0
+    a0  con 1 -> one
+
+    a0  add %n, %one -> left        ; passes to go
+    f   conform %dst, %src, %left, %one
+
+.ebb mp_loop(dst, src, left, one)
+    a0  sub %left, %one -> left1
+    a1  retire 1                    ; the last pass's load lands here
+    m   load %src, 0, 1, zero, 3 -> byte
+    f   conform %left1, %one, %src, %dst, %byte
+
+    a0  add %src, %one -> src1
+    a1  add %dst, %one -> dst1      ; b0=dst1 b1=src1 b2=left1 b3=one
+    m   store %dst, -1, 1, %byte    ; dst is one ahead: this is the last pass's byte
+    f   brt %left1, mp_loop
+
+.ebb mp_done(0)
+    f   retn

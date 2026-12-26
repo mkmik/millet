@@ -14,7 +14,7 @@ status = "done"
 
 [[feature]]
 id = "checks"
-title = "Static checks E1 to E9"
+title = "Static checks E1 to E11"
 status = "done"
 
 [[feature]]

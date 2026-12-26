@@ -19,10 +19,24 @@ status = "done"
 
 [[feature]]
 id = "reorder"
-title = "Picks the order of the ops itself"
+title = "Tries a second order of the ops, and keeps the shorter result"
+status = "done"
+
+[[feature]]
+id = "overlap"
+title = "Overlaps the iterations of a loop"
 status = "todo"
 milestone = "m3"
-note = "Today the source order decides how much a wider member can overlap"
+note = "Until then only loops written by hand overlap. Every flow op waits until all results have landed"
+needs = ["#reorder", "/loops/pipelined#by-hand"]
+
+[[feature]]
+id = "belt-aware"
+title = "Looks at the belt when it picks the order"
+status = "todo"
+milestone = "m3"
+note = "The second order takes what the longest chain waits for. On a wide member that often pushes values off the belt, and the written order wins"
+needs = ["#reorder"]
 
 [[needs]]
 on = "/tools/mas"
@@ -34,6 +48,5 @@ positions, so its compilers do not write code for one of them. They write
 genAsm, which says only what to compute. The specializer then schedules it for
 the CPU it will run on.
 
-`mspec` is a small version of that. Its biggest gap is the order of the ops.
-On the Mandelbrot loop, another order in the source needs 39 bundles where the
-checked-in one needs 65, on 4 ALUs, 2 memory slots and a belt of 16.
+`mspec` is a small version of that. Its biggest gaps are the order of the ops
+on wide members, and loops: it never lets two iterations overlap.

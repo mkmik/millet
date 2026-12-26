@@ -27,14 +27,14 @@ In comments, commit messages and docs, refer to a component as
 | Belt, calls with a fresh belt, scratchpad | the same, at fixed sizes | `isa/belt`, `isa/calls`, `isa/scratchpad` |
 | NaR and None | the same | `data/metadata` |
 | Loads with a declared delay | the same, but a load misses stores made during its delay. Decided: take the Mill's rule, where it sees them | `isa/latency`, `mem/load-as-landing` |
-| Retire stations: other work goes on during a cache miss | no DRAM on `main`; in PR 14 a miss stops the core | `mem/retire-stations` |
+| Retire stations: other work goes on during a cache miss | the same for one miss at a time | `mem/retire-stations` |
 | Phasing: operations of one bundle use each other's results | no operation sees its own bundle's results | `isa/phasing` |
-| Loops whose iterations overlap, without extra code | nothing may be in flight at a branch | `loops/pipelined` |
+| Loops whose iterations overlap, without extra code | the same, in loops written by hand | `loops/pipelined` |
 | Branches that reorder the belt | `conform` or `rescue` in the bundle before | `loops/carrying-branch` |
 | Width and vectors in the value's tag | every value is 64 bits | `data/width`, `data/vectors` |
 | Four overflow behaviours, floating point | wrap only, integers only | `data/overflow`, `data/float` |
 | Ganged slots, several branches or calls per bundle | one of each | `data/gangs`, `isa/multiway`, `isa/cascaded-calls` |
-| A family of members, and a specializer | one member; `mspec` schedules, but does not reorder | `isa/members`, `tools/mspec`, `core/wide` |
+| A family of members, and a specializer | one member; `mspec` schedules, but does not overlap loops | `isa/members`, `tools/mspec`, `core/wide` |
 | Split-stream encoding, two instruction caches | fixed 16-byte bundles in block RAM | `isa/wide-encoding`, `core/split-stream`, `core/icache` |
 | Exit prediction that runs ahead | ordinary branch prediction | `core/exit-prediction` |
 | A spiller with all of memory behind it | the same idea, with a limit of 63 calls | `core/spiller`, `core/deep-calls` |

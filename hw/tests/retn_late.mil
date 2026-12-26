@@ -1,0 +1,45 @@
+; retn_late.mil — a `retn` with more results than its bundle has free slots,
+; in a bundle where two old loads land. The core copies some results first and
+; the rest later, and must not overwrite registers the bundle still reads.
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.data 0x1000
+.u64 1000, 2000, 0, 0
+
+.func main(0) -> 0
+    a0  con 11 -> x
+    a1  con 22 -> y
+
+    f   call f, %x, %y -> p, q, r
+
+    a0  add %p, %q -> pq
+    a1  con 0x1000 -> m
+
+    m   load %m, 16, 8, zero, 3 -> s
+    a0  add %pq, %r -> pqr
+
+    a0  nop
+
+    a0  nop
+
+    a0  add %pqr, %s -> t
+
+    f   sys 0                   ; 22 + 11 + 11, and 11 from memory
+
+.func f(y, x) -> 3
+    a0  con 0x1000 -> m
+
+    m   load %m, 0, 8, zero, 6 -> l0
+
+    m   load %m, 8, 8, zero, 5 -> l1
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  con 0 -> c0
+    a1  con 0 -> c1
+    m   store %m, 16, 8, %x
+    f   retn %y, %x, %x

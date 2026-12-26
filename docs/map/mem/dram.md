@@ -6,24 +6,22 @@ kind = "hw"
 intent = "goal"
 research = "done"
 milestone = "m1"
-refs = ["https://github.com/mkmik/millet/pull/14", "https://github.com/AngeloJacobo/UberDDR3"]
+refs = ["hw/README.md", "https://github.com/AngeloJacobo/UberDDR3"]
 
 [[feature]]
 id = "cache"
 title = "Loads and stores at 0x10000000, through a write-back cache"
-status = "wip"
-note = "PR 14, in review. The core's clock stops during a miss, about 30 clocks"
+status = "done"
+note = "A miss takes about 25 clocks"
 
 [[feature]]
 id = "controller"
 title = "The open-source UberDDR3 drives the chip, so no Vivado"
-status = "wip"
-note = "PR 14"
+status = "done"
 
 [[needs]]
 on = "/core/pipeline"
 why = "The cache answers in the same stage as the core's block RAM"
 +++
 
-The first version stops the whole core during a miss. That is simple and
-correct, but it is what the Mill avoids: see t8y:/mem/retire-stations.
+What the core does while a line is on its way is in t8y:/mem/retire-stations.
