@@ -1,115 +1,72 @@
-// Alchitry Au top level: the core with its monitor (mon.mil) in block RAM,
-// and sys I/O on the USB UART (fd 1 and fd 2 both go out of it).
+// Alchitry Au top level: pins, clocks, and the DRAM controller. The rest is
+// in board.v.
 //
-// The bitstream holds the monitor and no program. The monitor speaks the GDB
-// remote protocol over the UART: the host writes a program into memory with
-// it and tells it to run (mdb does both). The program's output and input
-// then share the UART until it stops, the monitor reports how, and it waits
-// for the next one. So that a program cannot write something that looks like
-// the monitor's report, its '$' and '}' go out as GDB escapes them: '}', then
-// the byte with bit 5 flipped.
-//
-// LEDs: the middle two blinking while the monitor waits, a running light
-// while a program runs. Were the monitor itself to stop, the board sends a
-// status line, "\n[fail 03 @0001]\n" (fault number, then the bundle, in
-// hex), and blinks the fault number.
+// The DRAM (AS4C128M16D3LB, 256 MB, 16 bits wide) runs at 312.5 MHz, near the
+// slowest a DDR3 chip may go (303 MHz), and its controller, UberDDR3, at a
+// quarter of that. (github.com/AngeloJacobo/UberDDR3; the Makefile downloads
+// it.) It sets itself up and tests the memory after power-on. The reset
+// button leaves it alone, so that a loaded program stays.
 `default_nettype none
 module au_top #(
-    parameter CLK_HZ = 100_000_000,
-    parameter BAUD   = 115_200,
-    parameter CLK_DIV_LOG2 = 1      // the core runs at CLK_HZ / 2^CLK_DIV_LOG2
+    parameter CLKDIV = 1              // the core runs at 100 MHz / 2^CLKDIV, 1 to 3
 ) (
-    input  wire       clk,
-    input  wire       rst_n,
-    input  wire       usb_rx,
-    output wire       usb_tx,
-    output wire [7:0] led
+    input  wire        clk,           // 100 MHz
+    input  wire        rst_n,
+    input  wire        usb_rx,
+    output wire        usb_tx,
+    output wire [7:0]  led,
+    output wire        ddr3_clk_p, ddr3_clk_n, ddr3_reset_n, ddr3_cke, ddr3_cs_n,
+    output wire        ddr3_ras_n, ddr3_cas_n, ddr3_we_n, ddr3_odt,
+    output wire [13:0] ddr3_addr,
+    output wire [2:0]  ddr3_ba,
+    output wire [1:0]  ddr3_dm,
+    inout  wire [15:0] ddr3_dq,
+    inout  wire [1:0]  ddr3_dqs_p, ddr3_dqs_n
 );
-    // The core routes at a little over 50 MHz, short of the 100 MHz
-    // oscillator, so everything runs on a divided clock: 50 MHz.
-    // CLK_DIV_LOG2 = 2 gives 25 MHz, for a 2x margin.
-    // ponytail: a counter into a BUFG rather than a PLL — it simulates at gate
-    // level with the stock cell models; use a PLLE2 for other ratios.
-    localparam DIV = CLK_HZ / (1 << CLK_DIV_LOG2) / BAUD;
-    reg  [CLK_DIV_LOG2-1:0] cdiv = 0;
-    wire cclk;
-    always @(posedge clk) cdiv <= cdiv + 1'b1;
-`ifdef SYNTHESIS
-    BUFG bufg (.I(cdiv[CLK_DIV_LOG2-1]), .O(cclk));
-`else
-    assign cclk = cdiv[CLK_DIV_LOG2-1];
-`endif
+    wire fb, locked, core_p, dclk_p, ck_p, ck90_p, ref_p, dclk, ck, ck90, refclk;
+    PLLE2_ADV #(
+        .CLKIN1_PERIOD(10.0), .DIVCLK_DIVIDE(2), .CLKFBOUT_MULT(25),   // 1250 MHz
+        .CLKOUT0_DIVIDE(16),                         // 78.1 MHz: the controller
+        .CLKOUT1_DIVIDE(4),                          // 312.5 MHz: the DRAM
+        .CLKOUT2_DIVIDE(6),                          // 208 MHz: what IDELAYCTRL measures by
+        .CLKOUT3_DIVIDE(4), .CLKOUT3_PHASE(90.0),    // 312.5 MHz, a quarter later, for DQS
+        .CLKOUT4_DIVIDE((25 << CLKDIV) / 2),         // the core
+        .COMPENSATION("INTERNAL")
+    ) pll (
+        .CLKIN1(clk), .CLKFBIN(fb), .CLKFBOUT(fb), .RST(1'b0), .LOCKED(locked),
+        .CLKOUT0(dclk_p), .CLKOUT1(ck_p), .CLKOUT2(ref_p), .CLKOUT3(ck90_p), .CLKOUT4(core_p)
+    );
+    BUFG b0 (.I(dclk_p), .O(dclk));
+    BUFG b1 (.I(ck_p),   .O(ck));
+    BUFG b2 (.I(ref_p),  .O(refclk));
+    BUFG b3 (.I(ck90_p), .O(ck90));
 
-    reg [3:0] rs = 4'hf;
-    always @(posedge cclk) rs <= {rs[2:0], ~rst_n};
-    wire rst = rs[3];
-
-    wire       out_valid, out_err, out_ready, rx_valid, in_ready, done, user;
-    wire [7:0] out_byte, rx_byte, code;
-    wire [1:0] why;
-    wire [15:0] stop_pc;
-
-    millet_core #(.MEM_AW(15), .HAS_MON(1), .MON("build/mon")) core (
-        .clk(cclk), .rst(rst),
-        .out_valid(out_valid), .out_byte(out_byte), .out_err(out_err), .out_ready(out_ready),
-        .in_valid(rx_valid), .in_byte(rx_byte), .in_eof(1'b0), .in_ready(in_ready),
-        .done(done), .why(why), .code(code), .stop_pc(stop_pc), .user(user)
+    wire         wb_stb, wb_we, wb_stall, wb_ack, dready;
+    wire [23:0]  wb_addr;
+    wire [127:0] wb_wdata, wb_rdata;
+    board #(.CLK_HZ(100_000_000 >> CLKDIV)) board (
+        .clk(core_p), .rst_n(rst_n && locked), .usb_rx(usb_rx), .usb_tx(usb_tx), .led(led),
+        .dclk(dclk), .dready(dready), .wb_stb(wb_stb), .wb_we(wb_we), .wb_addr(wb_addr), .wb_wdata(wb_wdata),
+        .wb_stall(wb_stall), .wb_ack(wb_ack), .wb_rdata(wb_rdata)
     );
 
-    // the status line, one byte per tx slot once the core is done
-    reg  [4:0] ti = 0;
-    wire       tail = done && ti != 5'd17;
-    wire       special = user && (out_byte == "$" || out_byte == "}");
-    reg        esc = 0;             // the '}' is out, the byte itself is next
-    wire [7:0] tx_byte = done ? status_char(ti) : !special ? out_byte : esc ? out_byte ^ 8'h20 : "}";
-    wire       tx_ready;
-    assign out_ready = tx_ready && !done && (!special || esc);
-    always @(posedge cclk)
-        if (rst) esc <= 0;
-        else if (out_valid && tx_ready && special) esc <= !esc;
-    always @(posedge cclk)
-        if (rst) ti <= 0;
-        else if (tail && tx_ready) ti <= ti + 1'b1;
-
-    function [7:0] hex(input [3:0] n);
-        hex = n < 10 ? "0" + n : "a" + n - 10;
-    endfunction
-    function [7:0] status_char(input [4:0] i);
-        reg [31:0] word;
-        begin
-            word = why == 2'd0 ? "exit" : why == 2'd1 ? "halt" : "fail";
-            case (i)
-                0, 16:  status_char = "\n";
-                1:      status_char = "[";
-                2:      status_char = word[31:24];
-                3:      status_char = word[23:16];
-                4:      status_char = word[15:8];
-                5:      status_char = word[7:0];
-                6, 9:   status_char = " ";
-                7:      status_char = hex(code[7:4]);
-                8:      status_char = hex(code[3:0]);
-                10:     status_char = "@";
-                11:     status_char = hex(stop_pc[15:12]);
-                12:     status_char = hex(stop_pc[11:8]);
-                13:     status_char = hex(stop_pc[7:4]);
-                14:     status_char = hex(stop_pc[3:0]);
-                default: status_char = "]";
-            endcase
-        end
-    endfunction
-
-    uart_tx #(.DIV(DIV)) utx (
-        .clk(cclk), .rst(rst), .valid(done ? tail : out_valid), .data(tx_byte), .ready(tx_ready), .tx(usb_tx)
+    ddr3_top #(
+        .CONTROLLER_CLK_PERIOD(12_800), .DDR3_CLK_PERIOD(3_200),       // ps
+        .ROW_BITS(14), .COL_BITS(10), .BA_BITS(3), .BYTE_LANES(2),
+        .SPEED_BIN(1),                               // the timing of the slowest DDR3, DDR3-1066
+        .SDRAM_CAPACITY(3),                          // 2 Gbit
+        .BIST_MODE(1), .BIST_TEST_DATAMASK(0)        // test most addresses once; dcache writes whole bursts only
+    ) dram (
+        .i_controller_clk(dclk), .i_ddr3_clk(ck), .i_ref_clk(refclk), .i_ddr3_clk_90(ck90), .i_rst_n(locked),
+        .i_wb_cyc(1'b1), .i_wb_stb(wb_stb), .i_wb_we(wb_we), .i_wb_addr(wb_addr), .i_wb_data(wb_wdata),
+        .i_wb_sel(16'hffff), .i_aux(4'd0),
+        .o_wb_stall(wb_stall), .o_wb_ack(wb_ack), .o_wb_data(wb_rdata), .o_wb_err(), .o_aux(),
+        .i_wb2_cyc(1'b0), .i_wb2_stb(1'b0), .i_wb2_we(1'b0), .i_wb2_addr(7'd0), .i_wb2_data(32'd0), .i_wb2_sel(4'd0),
+        .o_wb2_stall(), .o_wb2_ack(), .o_wb2_data(),
+        .o_ddr3_clk_p(ddr3_clk_p), .o_ddr3_clk_n(ddr3_clk_n), .o_ddr3_reset_n(ddr3_reset_n), .o_ddr3_cke(ddr3_cke),
+        .o_ddr3_cs_n(ddr3_cs_n), .o_ddr3_ras_n(ddr3_ras_n), .o_ddr3_cas_n(ddr3_cas_n), .o_ddr3_we_n(ddr3_we_n),
+        .o_ddr3_addr(ddr3_addr), .o_ddr3_ba_addr(ddr3_ba), .io_ddr3_dq(ddr3_dq),
+        .io_ddr3_dqs(ddr3_dqs_p), .io_ddr3_dqs_n(ddr3_dqs_n), .o_ddr3_dm(ddr3_dm), .o_ddr3_odt(ddr3_odt),
+        .o_calib_complete(dready), .o_debug1(), .i_user_self_refresh(1'b0), .uart_tx()
     );
-    uart_rx #(.DIV(DIV)) urx (
-        .clk(cclk), .rst(rst), .rx(usb_rx), .valid(rx_valid), .data(rx_byte),
-        .take(in_ready && rx_valid)
-    );
-
-    reg [26:0] cnt = 0;
-    always @(posedge cclk) cnt <= cnt + 1'b1;
-    wire blink = cnt[24];
-    assign led = done  ? (blink ? code : 8'd0)
-               : user  ? 8'd1 << cnt[25:23]
-               : blink ? 8'h18 : 8'h00;
 endmodule

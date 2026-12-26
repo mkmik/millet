@@ -19,6 +19,9 @@ CASES = [
     ("outside memory", p("M8000,1:00") + p("M7fff,2:0102") + p("M5ffff,2:0102")
      + p("Mffffffffffffffff,2:0102") + p("m7fff,1"), E01 * 5),
     ("end of RAM", p("M7ffe,2:0102") + p("m7ffe,2"), OK + data("0102")),
+    ("DRAM, both ends", p("M10000000,2:abcd") + p("M1fffffff,1:ef") + p("m10000000,2") + p("m1fffffff,1"),
+     OK * 2 + data("abcd") + data("ef")),
+    ("over the ends of the DRAM", p("Mfffffff,2:0102") + p("M1fffffff,2:0102") + p("m1fffffff,1"), E01 * 3),
     ("program memory", p("M10000,1:02") + p("m10000,1"), OK + data("02")),
     ("fewer bytes than promised", p("M1000,2:ab") + p("m1000,1"), E01 * 2),
     ("more bytes than promised", p("M1000,1:abcd") + p("m1000,1"), E01 * 2),

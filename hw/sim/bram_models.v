@@ -620,3 +620,16 @@ module RAMB18E1 (
         end
     end
 endmodule
+
+// A clock buffer that can be stopped (rtl/dcache.v, clkgate): with IGNORE0 low,
+// CE0 counts when I0 rises, and never cuts a pulse. Only that use of it.
+module BUFGCTRL(output O, input I0, I1, S0, S1, CE0, CE1, IGNORE0, IGNORE1);
+    parameter [0:0] INIT_OUT = 1'b0;
+    parameter PRESELECT_I0 = "FALSE", PRESELECT_I1 = "FALSE";
+    parameter [0:0] IS_CE0_INVERTED = 1'b0, IS_CE1_INVERTED = 1'b0, IS_S0_INVERTED = 1'b0, IS_S1_INVERTED = 1'b0,
+                    IS_IGNORE0_INVERTED = 1'b0, IS_IGNORE1_INVERTED = 1'b0;
+    initial #1 if (IGNORE0 == IS_IGNORE0_INVERTED ^ 1'b1) $fatal(1, "BUFGCTRL: IGNORE0 must be low");
+    reg q = 1'b1;
+    always @(negedge I0) q <= CE0 ^ IS_CE0_INVERTED;
+    assign O = I0 & q;
+endmodule

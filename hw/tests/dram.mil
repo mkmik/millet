@@ -1,0 +1,191 @@
+; dram.mil — the DRAM, 256 MB from 0x10000000: .data in it, 700 unaligned
+; stores spread over all of it (they push each other out of the cache, and
+; some lie across two lines or two pages), the same places read back, copies
+; from one end to the other, and a page nothing was stored to. Everything it
+; reads goes into a sum, which it writes to stdout as 8 raw bytes.
+
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.data 0x1002fff0
+.ascii "dram: this line is on two pages\n"
+
+.def COUNT 700
+.def STEP 0x5d0fb                   ; about 1.5 pages short of 96 pages: other lines, all offsets
+
+.func main(0) -> 0
+    a0  con 1 -> one
+    a1  con 28 -> k28
+
+    a0  shl %one, %k28 -> base
+    a1  con 0x2fff0 -> off
+
+    a0  add %base, %off -> msg
+    a1  con 32 -> len
+
+    f   conform %one, %msg, %len, %base
+
+    f   sys 1 -> n                  ; write(1, msg, 32)
+
+    f   conform %base, %n
+
+    f   call fill, %base
+
+    f   call sum, %base -> s
+
+    f   call copy, %base -> s2
+
+    a0  add %s, %s2 -> s3
+
+    m   load %base, 0, 8, zero, 3 -> first
+    a0  con 0x7ff -> far1
+    a1  con 12 -> k12
+
+    a0  shl %far1, %k12 -> far
+
+    a0  add %base, %far -> never    ; page 0x7ff: no store reaches it
+
+    m   load %never, 8, 8, zero, 3 -> nar
+
+    a0  nop
+
+    a0  nop
+
+    a0  isnar %nar -> isn
+    a1  add %s3, %first -> s4
+
+    a0  add %s4, %isn -> s5
+
+    m   store %base, 0, 8, %s5
+    a0  con 1 -> fd
+    a1  con 8 -> k8
+
+    f   conform %fd, %base, %k8
+
+    f   sys 1
+
+    f   retn
+
+; mem[base + i * STEP] = i * 0x10001 + STEP, 8 bytes, for i = COUNT-1 .. 0
+.func fill(p) -> 0
+    a0  con COUNT -> i
+    a1  con STEP -> step
+
+    f   conform %p, %i, %step
+
+.ebb fl(p, i, step)
+    a0  mul %i, %step -> v
+    a1  con 1 -> one
+
+    a0  sub %i, %one -> i2
+    a1  add %p, %step -> p2
+
+    a0  ne %i2, %one -> more
+
+    m   store %p, 0, 8, %v
+
+    f   conform %p2, %i2, %step, %more
+
+    f   brt %more, fl
+
+    f   retn
+
+; read them back, and the 8 bytes from 3 before
+.func sum(p) -> 1
+    a0  con COUNT -> i
+    a1  con STEP -> step
+
+    a0  con 0 -> s
+
+    f   conform %p, %i, %step, %s
+
+.ebb sl(p, i, step, s)
+    m   load %p, 0, 8, zero, 3 -> v
+    a0  con 1 -> one
+
+    a0  sub %i, %one -> i2
+    a1  add %p, %step -> p2
+
+    a0  ne %i2, %one -> more
+
+    m   load %p, 2, 4, sign, 3 -> w
+    a0  add %s, %v -> s2
+
+    a0  nop
+
+    a0  nop
+
+    a0  add %s2, %w -> s3
+
+    f   conform %p2, %i2, %step, %s3, %more
+
+    f   brt %more, sl
+
+    f   retn %s3
+
+; copy 600 bytes from base+0x2fe00 to base+0xffffd00, a load and a store of the
+; DRAM in turn, then add the copy up backwards
+.func copy(base) -> 1
+    a0  con 0x2fe00 -> soff
+    a1  con 0xffff -> doffh
+
+    a0  add %base, %soff -> src
+    a1  con 12 -> k12
+
+    a0  shl %doffh, %k12 -> doff
+    a1  con 0xd00 -> dlow
+
+    a0  add %doff, %dlow -> d1
+    a1  con 600 -> left
+
+    a0  add %base, %d1 -> dst
+
+    m   store %src, 0, 8, %left     ; so that the page is there
+    f   conform %src, %dst, %left
+
+.ebb cl(src, dst, left)
+    m   load %src, 0, 1, zero, 3 -> b
+    a0  con 1 -> one
+
+    a0  add %src, %one -> src2
+    a1  add %dst, %one -> dst2
+
+    a0  sub %left, %one -> left2
+
+    m   store %dst, 0, 1, %b
+    a0  ne %left2, %one -> more
+
+    m   load %dst, 0, 1, zero, 3 -> again       ; right behind the store
+
+    a0  nop
+
+    a0  nop
+
+    a0  add %dst2, %again -> d3
+
+    a0  sub %d3, %b -> d4                       ; dst2, if both were the same
+
+    f   conform %src2, %d4, %left2, %more
+
+    f   brt %more, cl
+
+    a0  con 599 -> n
+    a1  con 0 -> s
+
+    f   conform %d4, %n, %s
+
+.ebb cs(dst, n, s)
+    m   load %dst, -1, 1, zero, 3 -> b
+    a0  con 1 -> one
+
+    a0  sub %n, %one -> n2
+    a1  sub %dst, %one -> dst2
+
+    a0  ne %n2, %one -> more
+
+    a0  add %s, %b -> s2
+
+    f   conform %dst2, %n2, %s2, %more
+
+    f   brt %more, cs
+
+    f   retn %s2

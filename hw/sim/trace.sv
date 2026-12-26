@@ -9,7 +9,7 @@
 // +stats prints where the clocks went: for every clock in which no bundle
 // went from D to execution, why not.
 `define C tb_core.dut
-module trace(input logic clk);
+module trace(input logic clk, fclk, go);        // the core's clock; the one it is made from, and whether it runs
     typedef struct packed {
         logic        own, call, back;    // write this bundle; remember it; write the caller's
         logic        ret;                // it returns, or tries to
@@ -144,6 +144,10 @@ module trace(input logic clk);
     always @(posedge clk) if (!`C.rst) begin
         clocks++;
         n[why]++;
+    end
+    always @(posedge fclk) if (!`C.rst && !go) begin
+        clocks++;
+        n["waiting for the DRAM"]++;
     end
     final if ($test$plusargs("stats")) begin
         $display("%0d clocks, %0d bundles: %.3f", clocks, cyc, real'(clocks) / real'(cyc));

@@ -20,8 +20,8 @@ the next one.
 Both boards carry the same FPGA, so the core fits either one equally well.
 The Au won on tooling: `openFPGALoader` knows it by name (`-b alchitry_au`),
 its pinout is published, and the USB cable that programs it is also a serial
-port, which is where `sys write` and `sys read` go. Only `au.xdc` and
-`rtl/au_top.v` know about the board.
+port, which is where `sys write` and `sys read` go. It also has 256 MB of
+DDR3 DRAM. Only `au.xdc` and `rtl/au_top.v` know about the board.
 
 ## How it works
 
@@ -90,17 +90,69 @@ one bundle, are one division.
 NaR carries the same payload `msim` gives it — what failed, and in which
 bundle — so a trace shows identical bits.
 
+## Memory
+
+A program has two memories:
+
+| address | what | a load or store takes |
+|---|---|---|
+| `0` – `7fff` | 32 KB of block RAM, inside the FPGA | no extra clocks |
+| `10000000` – `1fffffff` | 256 MB of DRAM, the DDR3 chip on the board | no extra clocks if the cache has it, else about 30 clocks |
+
+An access that crosses from one 64-byte line of the DRAM to the next takes 4
+extra clocks if the cache has both.
+
+The DRAM needs no setup and no new instructions: loads, stores, `.data`,
+`sys read` and `sys write` all work there.
+
+```
+.data 0x10000000
+.ascii "this is in the DRAM\n"
+```
+
+**The controller.** A DDR3 chip needs a controller that sends its commands at
+the right times, refreshes it, and measures the delay of each wire after
+power-on. Vivado comes with one, but only Vivado can build it. This design
+uses [UberDDR3](https://github.com/AngeloJacobo/UberDDR3), which is open
+source and which openXC7 can build. The DRAM runs at 312.5 MHz, and
+the controller at 78.1 MHz. `make` downloads a fixed version of it into
+`build/`, and changes one number in it: it would refresh the DRAM every
+8.2 µs, and the chip wants 7.8. It is not kept in this repository because its license is GPL-3.0;
+a bitstream you give to others contains it, so that license applies to it.
+
+**The cache** (`rtl/dcache.v`) sits between the core and the controller. It
+holds 16 KB: 256 lines of 64 bytes. An address can be in one line only, the
+one bits 13–6 of it name. A store changes the line in the cache, and the DRAM
+gets it when another address needs that line.
+
+**Waiting.** The core has no logic for waiting. When the cache does not have
+an address, it stops the core's clock until it does, so nothing in the core
+moves. The serial port and the LEDs are on a clock that never stops.
+
+**Fresh pages.** As in `msim`, a page nobody stored to gives a NaR, and the
+rest of a page reads as zero after the first store to it. The cache keeps one
+bit per 4 KB page for this. The first store to a page writes zeros to that
+page in the DRAM. That takes about 4 µs, but the core only waits for it when it
+needs the DRAM again before it is done. Loading a program clears the bits, not
+the 256 MB.
+
+After power-on the controller sets the DRAM up and tests it. The outer
+two LEDs are lit until that is done. The monitor and programs that do not use
+the DRAM run meanwhile; an access to the DRAM waits. If these LEDs never go
+off, the DRAM did not come up. The reset button works even then.
+
 ## Fit and speed
 
 | resource | used | XC7A35T |
 |---|---|---|
-| LUTs | 20.8k | 20,800 |
-| flip-flops | 6.1k | 41,600 |
-| block RAM (36 Kb) | 35 | 50 |
+| LUTs | 25.0k | 20,800 |
+| flip-flops | 8.4k | 41,600 |
+| block RAM (36 Kb) | 41.5 | 50 |
 | DSP | 14 | 90 |
 
-The core needs as many LUTs as the XC7A35T is sold with, and no placer packs
-a chip that full. It still goes on the board: the XC7A35T is the same silicon
+The DRAM's controller and cache are about 4k of the LUTs, and the core is the
+rest. That is more LUTs than the XC7A35T is sold with. It still goes on the
+board: the XC7A35T is the same silicon
 as the XC7A50T (32,600 LUTs), and nextpnr uses all of it. AMD does not
 promise that the extra part works in a chip sold as an XC7A35T.
 
@@ -113,12 +165,13 @@ as deep as a program can use: the lower half holds the monitor, the upper
 half the program it loads. That costs block RAM, not LUTs.
 
 The board has a 100 MHz oscillator, and the core runs at half of it, 50 MHz.
-nextpnr's result depends on the random positions it starts from: the same
-netlist comes out anywhere between 41 and 52 MHz, and with some starts
-routing never ends. `make bit` starts four at once and takes the first that
-reaches 50 MHz, so the margin is small. That is nextpnr's estimate, and the
+nextpnr's result depends on the random positions it starts from: with some
+starts the same netlist is too slow, and with some routing never ends. `make
+bit` starts six at once and takes the first in which the core reaches 50 MHz
+and the DRAM controller its 78.1 MHz. The last build reached 51.9 and
+79.5 MHz, so the margin is small. That is nextpnr's estimate, and the
 design has not run on a board yet. If it misbehaves there,
-`make bit CLKDIV=2` builds for 25 MHz.
+`make bit CLKDIV=2` builds the core for 25 MHz.
 
 | program | bundles | operations | clocks | time at 50 MHz |
 |---|---|---|---|---|
@@ -137,7 +190,7 @@ them behaves exactly as it does in `msim`.
 
 | | msim | hardware |
 |---|---|---|
-| memory | 2⁶⁴ bytes, sparse | 32 KB at address 0; a store or `sys read` above that faults (`F_MEM`) |
+| memory | 2⁶⁴ bytes, sparse | 32 KB at address 0 and 256 MB at `0x10000000`; a store or `sys read` anywhere else faults (`F_MEM`) |
 | call depth | 200,000 | 63, and 2048 values in the frames that were spilled (`F_DEPTH`) |
 | code / EBBs / functions | unbounded | 1024 each (`mhex` refuses more) |
 | `sys read` | one `read()` call | waits for the first byte, then takes only bytes that are already waiting |
@@ -147,24 +200,27 @@ them behaves exactly as it does in `msim`.
 
 A memory page (4 KB) counts as backed when a `.data` section covers it or
 something has been stored to it, just as in `msim`. Loads from other pages
-produce a NaR. Loading a program zeroes all of the memory first (4096 clocks),
-so a page reads as zero apart from what was stored, whatever ran before.
+produce a NaR. Loading a program zeroes all of the block RAM first (4096
+clocks) and marks all of the DRAM as unused, so a page reads as zero apart from
+what was stored, whatever ran before.
 
 ## Building and testing
 
 You need Rust, Verilator ≥ 5, yosys, and Docker. Docker runs the
-`regymm/openxc7` image, which provides nextpnr-xilinx and prjxray.
+`regymm/openxc7` image, which provides nextpnr-xilinx and prjxray. `make ddr`
+also needs Icarus Verilog.
 
 From `hw/`:
 
 ```
-make test                             # 1. core RTL vs msim, all 41 programs; the monitor's protocol
+make test                             # 1. core RTL vs msim, all 43 programs; the cache; the monitor's protocol
 make fuzz                             #    the same on 300 random programs (SEED=, N=)
+make ddr                              #    the cache and the DRAM controller on a model of the DDR3 chip
 make top  PROG=../examples/fib.mil    # 2. the whole board design: load through the monitor, run, in RTL
 make reload                           #    two programs in a row
 make pty                              #    the board RTL on a pseudo-terminal, for mdb
 make gls  PROG=tests/alu.mil          # 3. the same on the synthesized netlist
-make gls-quick                        #    the same for the six programs CI runs
+make gls-quick                        #    the same for the seven programs CI runs
 make gls-all                          #    every program but io.mil, byteio.mil and fib.mil
 make bit                              # 4. place, route, bitstream (CLKDIV=2: 25 MHz)
 make flash                            #    write it to the board's flash (`make load`: until power-off)
@@ -180,12 +236,21 @@ The levels:
    For a fault it also compares which one it was and in which bundle.
    `sim/test_mon.py` then sends the monitor good and bad packets on `msim` and
    checks its exact replies.
+   All of this runs twice. The second time (`make test-low`) every address is
+   in the DRAM, behind a cache of only two lines, so that every program waits
+   for it often. `sim/dram_model.sv` stands in for the controller and the chip.
+   `make test-cache` (`sim/tb_ddr.sv`) makes 300,000 random accesses to the
+   cache alone, with resets and freed memory in between, and compares every
+   load with what was stored.
    `make fuzz` (`sim/fuzz.py`) makes the same comparison on random programs.
    They do what the assembler would refuse, or what nobody would write:
    results that land after a branch, a call or a return, operands that are not
    there, faults on paths that were guessed wrong.
    `hw/tests/` holds the inline programs from `millet-sim/tests/semantics.rs`
    plus ALU, memory, I/O and call-frame programs written for this.
+   `make ddr` checks what that model leaves out: the same accesses, far fewer,
+   go through the cache and the real controller to Micron's model of a DDR3
+   chip.
 2. **Board RTL** (`sim/tb_top.sv`) drives only the board's pins and plays
    the host: it sends the monitor the packets that load the program, waits
    for each reply, and runs the program. It compares what the program wrote
@@ -195,7 +260,8 @@ The levels:
 3. **Gate level** runs the same testbench on yosys' Xilinx netlist, with
    yosys' cell models. yosys' block RAM models are empty placeholders, so
    `sim/bram_models.v` supplies working ones for the configurations
-   synthesis uses. This checks synthesis, including how the memories were
+   synthesis uses. The netlist is made of `board.v`, so the DRAM controller and
+   the clocks are not in it. This checks synthesis, including how the memories were
    mapped to block RAM. Like level 2 it sees only the serial output and the
    stop reply, not the belt, so `hw/tests/alu.mil` and `hw/tests/mem.mil`
    write every result they compute to stdout.
@@ -203,11 +269,13 @@ The levels:
    same time, and takes the first result that reaches the clock.
    `build/net/pnr.log` has its timing; the build fails if none gets there.
    nextpnr-xilinx writes no back-annotated netlist, so there is no timing
-   simulation after routing.
+   simulation after routing. It also does not check hold times, the path to the
+   buffer that stops the core's clock, or the DRAM's pins. `pnr.sh` leaves 4 ns
+   for the second; the controller measures the third on the board.
 
-Synthesis (about 45 s) and place and route (about 4 minutes, longer if Docker
-has to emulate x86) happen once, not per program. `make chipdb` builds the
-nextpnr device database once (about 5 minutes) the first time it is needed.
+Synthesis (about 45 s) and place and route (12 minutes in a Docker that
+emulates x86, less without) happen once, not per program. `make chipdb` builds
+the nextpnr device database once (about 5 minutes) the first time it is needed.
 `millet-asm`'s `mhex` binary converts an image into `prog.rsp`, the packets
 that load it through the monitor, and into `$readmemh` files. The core
 testbench preloads a program from those files; synthesis puts the monitor's
@@ -279,19 +347,20 @@ Everything is in one address space, all of it written with `M`:
 | address | what |
 |---|---|
 | `0` – `7fff` | RAM |
+| `10000000` – `1fffffff` | DRAM |
 | `10000` + 16 × *i* | bundle *i*: the A0, A1, M, F words, little-endian |
 | `20000` + 4 × *i* | bundle *i*'s link word: where its branch or call goes, and the arity if an EBB starts there (`link` in `millet-asm/src/board.rs`) |
 | `30000` + 4 × *i* | EBB table entry *i* |
 | `40000` + 4 × *i* | function table entry *i* |
 | `50000` | the counts of bundles, EBBs and functions, and the entry bundle, 2 bytes each |
-| `50008` | which RAM pages are in use, a bit each; 0 frees all of RAM |
+| `50008` | which RAM pages are in use, a bit each; 0 frees all of RAM and DRAM |
 | `60000` | the packet buffer, the monitor's own; `M` cannot write it |
 
-A program the monitor runs sees only RAM, and only the monitor can write the
-rest. Loading a program means: free RAM, write its `.data`, its code and its
+A program the monitor runs sees only RAM and DRAM, and only the monitor can write the
+rest. Loading a program means: free RAM and DRAM, write its `.data`, its code and its
 tables, then `c` (`prog.rsp` is exactly that list of packets). The program
 starts with a fresh belt. Memory is fresh as well: freeing RAM zeroes all of
-it and marks every page as unused. After the program stops, its memory stays
+it and marks every page of both as unused. After the program stops, its memory stays
 as it was, so `m` can read it.
 
 While the program runs, the serial port is the program's: what it writes
@@ -309,6 +378,7 @@ but `gdb` itself cannot drive it: there is no Millet target for it, and the
 stop reply adds the bundle number.
 
 The LEDs blink the middle two while the monitor waits, and show a running
-light while a program runs. The reset button stops a running program and
+light while a program runs. The outer two are lit while the DRAM is not up
+yet. The reset button stops a running program and
 restarts the monitor; the program stays in memory until the next one is
 loaded.

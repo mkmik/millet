@@ -33,11 +33,14 @@
 ;   0x40000 + 4*i      function table entry i: nres << 20 | arity << 16 | bundle
 ;   0x50000            n_bundles, n_ebbs, n_funcs, entry bundle (u16 each)
 ;   0x50008            the used-page mask, one bit per page; writing 0 frees
-;                      all of RAM
+;                      all of RAM and DRAM
 ;   0x60000            the packet buffer, 256 bytes. The bytes of an M packet
 ;                      wait here until its checksum is known to be good.
 ;
-; Only the monitor can write there; a program it runs sees RAM only.
+;   0x10000000 + a     DRAM, 256 MB; its pages behave as RAM's do
+;
+; Only the monitor can write the code and the tables; a program it runs sees
+; RAM and DRAM.
 ;
 ; The sys codes it uses beyond write/read/exit: 3 reads one byte into the
 ; belt, 4 writes b0's low byte, 5 drops how the last program stopped
@@ -45,7 +48,7 @@
 ; has), 6 runs the loaded program. When that program stops, the monitor
 ; starts again from `main`.
 ;
-; It never touches RAM unless the host asks: its state lives on the belt, and
+; It never touches RAM or DRAM unless the host asks: its state lives on the belt, and
 ; the packet buffer is a memory of its own.
 
 .member alu=2 mem=1 flow=1 belt=16 scratch=64
@@ -390,7 +393,7 @@
 
 ; write(addr, n, got) -> ok: n bytes from the packet buffer to addr. Writes
 ; nothing and returns 0 unless n bytes came, and there is something to write
-; to: RAM, or the program's code and tables.
+; to: RAM, DRAM, or the program's code and tables.
 .func write(addr, n, got) -> 1
     a0  con 256 -> most
     a1  add %addr, %n -> end
@@ -413,15 +416,32 @@
     a1  ltu %addr, %prog -> under
 
     a0  and %over, %under -> bad4           ; neither all RAM nor all program
-    a1  or %bad12, %bad3 -> bad123
+    a1  con 28 -> k28
 
-    a0  or %bad123, %bad4 -> bad1234
+    a0  or %bad3, %bad4 -> bad34
     a1  con 1 -> one
 
     a0  xor %below, %one -> bad5
+    a1  sub %end, %one -> last
+
+    a0  or %bad34, %bad5 -> bad345
+    a1  shr %addr, %k28 -> top1
+    f   conform %addr, %n, %bad12, %bad345, %top1, %last
+
+    a0  con 1 -> k1
+    a1  con 28 -> j28
+
+    a0  shr %last, %j28 -> top2
+
+    a0  ne %top1, %k1 -> no1                ; and not all DRAM
+    a1  ne %top2, %k1 -> no2
+
+    a0  or %no1, %no2 -> nodram
+
+    a0  and %bad345, %nodram -> badr
     a1  con PBUF -> src
 
-    a0  or %bad1234, %bad5 -> bad
+    a0  or %bad12, %badr -> bad
 
     f   conform %src, %addr, %n, %bad
 

@@ -40,6 +40,11 @@
 // monitor writes a program into the upper half through the address windows
 // below, `sys 6` runs it, and when it stops the monitor starts again. Without
 // HAS_MON the testbench preloads the upper half and the core runs only that.
+//
+// Data memory is block RAM at address 0, always there in time, and DRAM at
+// DRAM << 28 (256 MB), which is not. The core knows nothing about waiting: it
+// says in Y what it wants from the DRAM (dr_*), and dcache.v stops this
+// module's clock until the answer is there.
 `default_nettype none
 module millet_core #(
     parameter CODE_AW  = 10,
@@ -48,6 +53,7 @@ module millet_core #(
     parameter MEM_AW   = 15,   // data memory window [0, 2^MEM_AW)
     parameter DEPTH_AW = 6,    // 2^DEPTH_AW - 1 nested calls
     parameter BK_AW    = 11,   // values the spilled frames can hold
+    parameter [35:0] DRAM = 36'd1, // address bits 63:28 of the DRAM; 0: it takes the place of the block RAM (a test)
     parameter HAS_MON  = 0,
     parameter MON      = ""    // directory of the monitor's hex files (mhex)
 ) (
@@ -68,7 +74,21 @@ module millet_core #(
     output reg  [1:0]  why,      // 0 exit, 1 halt, 2 fault
     output reg  [7:0]  code,     // exit code, or fault number (F_* below)
     output reg  [15:0] stop_pc,  // bundle that stopped
-    output wire        user      // a program the monitor loaded is running
+    output wire        user,     // a program the monitor loaded is running
+    // DRAM. An access in Y, or (dr_ask) the question whether a page is backed;
+    // what comes back must be there at the next edge of clk.
+    output wire        dr_req, dr_st, dr_ask,
+    output wire [27:0] dr_ea,
+    output wire        dr_cross,   // it goes on in the next 8-byte word
+    output wire [63:0] dr_sd,      // store data, by byte lane, and which lanes
+    output wire [7:0]  dr_swe,
+    output wire [24:0] dr_w1,      // the next word
+    output wire [MEM_AW-4:0] dr_xw0, dr_xw1,   // the words the access now in X will want, and
+    output wire [2:0]  dr_xo,      // its byte offset: lanes below it are in xw1
+    input  wire [63:0] dr_q,       // the bytes, by lane
+    input  wire        dr_bak,     // the pages are backed
+    input  wire        dr_slow,    // it had to wait: dr_q has the last store in it already
+    output wire        dr_free     // forget everything
 );
     // ---- encodings ----------------------------------------------------------
     localparam [1:0] T_VAL = 2'd0, T_NONE = 2'd1, T_NAR = 2'd2;
@@ -878,15 +898,18 @@ module millet_core #(
     reg         stopped;                             // a program the monitor ran has stopped since reset
     wire [7:0]  scode = wf[23:16];
     wire        sp0 = sop0[65:64] != T_VAL, sp1 = sop1[65:64] != T_VAL, sp2 = sop2[65:64] != T_VAL;
-    wire        s_in  = sptr[63:MEM_AW] == 0;
-    wire        s_bak = s_in && pages[sptr[MEM_AW-1:12]];
-    wire [12:0] s_page = 13'd4096 - {1'b0, sptr[11:0]};     // bytes to the end of the page
-    reg         s_bak_q, s_last, scnt_0;             // the same a clock later; and is that all of them
+    wire        s_dr  = sptr[63:28] == DRAM;
+    wire        s_ram = DRAM != 0 && sptr[63:MEM_AW] == 0;
+    wire        s_in  = s_ram || s_dr;
+    wire        s_bak = s_ram && pages[sptr[MEM_AW-1:12]] || s_dr && dr_bak;   // dr_bak: in D_PAGE only
+    reg  [64:0] s_end;                               // where the bytes end, from the start of the page; a clock later
+    wire        s_last = s_end <= 65'd4096;          // in this page
+    reg         s_bak_q, scnt_0;
     reg         s_gap;                               // ... which is not known yet in this clock of D_READ
     always @(posedge clk) begin
         s_gap   <= s_accept || ds != D_READ;
         s_bak_q <= s_bak;
-        s_last  <= scnt <= {51'd0, s_page};
+        s_end   <= {1'b0, scnt} + {53'd0, sptr[11:0]};
         scnt_0  <= scnt == 0;
     end
 
@@ -935,6 +958,8 @@ module millet_core #(
     assign out_valid = wn != 0;
     assign out_byte  = wbuf[7:0];
     wire   wfetch = ds == D_WRITE && !wfly && wnn == 0 && !scnt_0;
+    // no byte past the last: it may be in a page that is not there
+    wire [1:0] wfw = scnt[63:3] != 0 ? 2'd3 : scnt[2] ? 2'd2 : {1'b0, scnt[1]};
 
     reg       halt_req;                              // stop now, from a step
     reg [1:0] halt_why;
@@ -1046,17 +1071,17 @@ module millet_core #(
                     else ds <= D_WRITE;
                 end else if (!s_bak_q) s_stop(2'd2, F_UNBACK);
                 else begin
-                    sptr <= sptr + {51'd0, s_page};
-                    scnt <= scnt - {51'd0, s_page};
+                    sptr <= {sptr[63:12] + 1'b1, 12'd0};
+                    scnt <= {s_end[63:12] - 1'b1, s_end[11:0]};
                     ds <= D_PAGE;
                 end
             D_WRITE: begin
-                if (wfetch) begin                    // eight bytes, or what is left
+                if (wfetch) begin                    // eight bytes, then four, two and one of what is left
                     wfly <= 1'b1;
                     wnn  <= 0;
-                    sptr <= sptr + 64'd8;
-                    scnt <= scnt > 64'd8 ? scnt - 64'd8 : 64'd0;
-                    wtake <= scnt > 64'd8 ? 4'd8 : scnt[3:0];
+                    sptr <= sptr + (64'd1 << wfw);
+                    scnt <= scnt - (64'd1 << wfw);
+                    wtake <= 4'd1 << wfw;
                 end
                 if (z_v && z_seq) wnn <= wtake;
                 if (scnt_0 && !wfly && wnn == 0 && wn == 0) begin
@@ -1167,7 +1192,7 @@ module millet_core #(
         r_sp   <= fin && msp;
         r_fi   <= fin && mfi;
         r_seq  <= i_seq;
-        r_w    <= i_seq ? {2{wfetch}} : wm[15:14];
+        r_w    <= i_seq ? (wfetch ? wfw : 2'd0) : wm[15:14];
         r_ext  <= wm[13];
         r_off  <= i_seq ? 13'd0 : mst ? wm[13:1] : wm[12:0];
         r_slot <= wm[23:18];
@@ -1388,7 +1413,17 @@ module millet_core #(
     // Loads read at the end of X, stores write at the end of Y; a load right
     // behind a store takes the bytes from it.
     wire        y_ok   = y_v && !stop_q;
-    wire        y_in   = y_ea[63:MEM_AW] == 0 && !(y_cross && y_w1[12]);
+    wire        y_in   = DRAM != 0 && y_ea[63:MEM_AW] == 0 && !(y_cross && y_w1[12]);
+    wire        y_dr   = y_ea[63:28] == DRAM && !(y_cross && &y_ea[27:3]);
+    wire        y_sel  = DRAM == 0 || y_ea[28];     // which of the two, if it is one of them
+    assign dr_ask   = ds == D_PAGE && s_dr;
+    assign dr_req   = y_ok && y_dr && (y_st || y_ld && !y_mp) || dr_ask;
+    assign dr_st    = y_st && !dr_ask;
+    assign dr_ea    = dr_ask ? sptr[27:0] : y_ea[27:0];
+    assign dr_cross = y_cross && !dr_ask;
+    assign dr_w1    = y_ea[27:3] + 25'd1;
+    assign {dr_sd, dr_swe} = {y_sd, y_swe};
+    assign {dr_xw0, dr_xw1, dr_xo} = {xw0[MEM_AW-4:0], xw1[MEM_AW-4:0], xo};
     wire        y_bak  = y_in && pages[y_w0[11:9]] && (!y_cross || pages[y_w1[11:9]]);
     // The monitor writes the loaded program's half, a byte per store, at
     //   0x10000 + 16*bundle   0x20000 + 4*bundle (its link word)
@@ -1400,6 +1435,8 @@ module millet_core #(
     wire        bwin   = mon && y_ea[63:19] == 0 && region == 3'd6;
     wire        pw_we  = y_ok && y_st && pwin;
     wire [7:0]  pb     = y_sd[8*y_o +: 8];
+    wire        pg_we  = pw_we && region == 3'd5 && y_ea[15:0] == 16'h0008;
+    assign dr_free = pg_we && pb == 0;
     wire [3:0]  lane   = region == 3'd1 ? y_ea[3:0] : {2'b0, y_ea[1:0]};
     always @(posedge clk) if (pw_we) begin
         for (int l = 0; l < 16; l = l + 1)
@@ -1427,7 +1464,7 @@ module millet_core #(
         end
         zp <= zp + 1'b1;
         if (&zp) zeroing <= 1'b0;
-        if (pw_we && region == 3'd5 && y_ea[3:0] == 4'd8) begin
+        if (pg_we) begin
             pages <= pb;
             zeroing <= 1'b1;
             zp <= 0;
@@ -1436,10 +1473,11 @@ module millet_core #(
 
     reg  [63:0] z_sd;                                // the store before, for a load right behind it
     reg  [7:0]  z_swe;
-    reg  [12:0] z_w0, z_w1;
+    reg  [11:0] z_w0, z_w1;                          // without the carry: DRAM goes on at the next 32 KB
     reg  [2:0]  z_o;
+    reg         z_dr;
     wire [63:0] lanes;
-    wire        same00 = y_w0 == z_w0, same01 = y_w0 == z_w1, same10 = y_w1 == z_w0;
+    wire        same00 = y_w0[11:0] == z_w0, same01 = y_w0[11:0] == z_w1, same10 = y_w1[11:0] == z_w0;
     generate for (g = 0; g < 8; g = g + 1) begin : mem
         reg [7:0] m [0:(1<<(MEM_AW-3))-1];
         reg [7:0] q;
@@ -1451,8 +1489,8 @@ module millet_core #(
             q <= m[ra];
             if (we) m[wa] <= wd;
         end
-        wire hit = z_swe[g] && ((g < y_o) == (g < z_o) ? same00 : g < y_o ? same10 : same01);
-        assign lanes[8*g +: 8] = hit ? z_sd[8*g +: 8] : q;
+        wire hit = z_swe[g] && z_dr == y_sel && !(y_sel && dr_slow) && ((g < y_o) == (g < z_o) ? same00 : g < y_o ? same10 : same01);
+        assign lanes[8*g +: 8] = hit ? z_sd[8*g +: 8] : y_sel ? dr_q[8*g +: 8] : q;
 `ifndef SYNTHESIS
         initial begin : preload
             string d;
@@ -1474,7 +1512,7 @@ module millet_core #(
     end
 
     // ---- what stops the program ----
-    wire y_mem  = y_st && !y_in && !pwin && !bwin;   // a store to nowhere
+    wire y_mem  = y_st && !y_in && !y_dr && !pwin && !bwin;   // a store to nowhere
     wire y_brib = !y_frng && (ml & mask(ebb_q[20:16])) != mask(ebb_q[20:16]);
     wire y_evs  = y_mf || y_mem || y_ev || y_bri && (y_fp || y_frng || y_brib);
     wire y_after = !y_mf && !y_mem && (y_bri ? !y_fp : y_eva);   // for sim/trace.sv: the bundle itself has finished
@@ -1514,10 +1552,11 @@ module millet_core #(
         if (bwin) z_raw[7:0] <= pbuf_q;
         z_w   <= y_w;
         z_s   <= y_ext && !bwin && (y_w == 2'd0 ? y_raw[7] : y_w == 2'd1 ? y_raw[15] : y_raw[31]);
-        z_mem <= !y_fi && !y_mp && (y_bak || bwin);
+        z_mem <= !y_fi && !y_mp && (y_bak || y_dr && dr_bak || bwin);
         z_alt <= y_fi ? (y_fv ? scr_q : NONEV) : y_mp ? y_mx : nar(2'd1, {{(16-PCW){1'b0}}, y_pc});
-        z_sd <= y_sd; z_w0 <= y_w0; z_w1 <= y_w1; z_o <= y_o;
-        z_swe <= y_swe & {8{y_ok && y_st && y_in}};
+        z_sd <= y_sd; z_w0 <= y_w0[11:0]; z_w1 <= y_w1[11:0]; z_o <= y_o;
+        z_swe <= y_swe & {8{y_ok && y_st && (y_in || y_dr)}};
+        z_dr <= y_sel;
     end
     assign zrm = !z_mem ? z_alt
                : {T_VAL, z_w == 2'd3 ? z_raw[63:32] : {32{z_s}},
