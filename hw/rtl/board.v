@@ -38,7 +38,7 @@ module board #(
     // Two clocks from one source: gclk is cclk without the pulses in which the
     // core waits for the DRAM. What is outside the core must not take an
     // output of its twice, or give it an input it cannot see: hence `go` below.
-    wire cclk, gclk, go;
+    wire cclk, gclk, go, held;
     clkgate gate (.clk(clk), .go(go), .gclk(gclk));
 `ifdef SYNTHESIS
     BUFG bufg (.I(clk), .O(cclk));
@@ -55,29 +55,34 @@ module board #(
     wire [1:0] why;
     wire [15:0] stop_pc;
 
-    wire         dr_req, dr_st, dr_ask, dr_cross, dr_bak, dr_slow, dr_free;
+    wire         dr_req, dr_st, dr_ask, dr_bg, dr_cross, dr_bak, dr_slow, dr_put, dr_free;
+    wire         dr_rv, dr_rnar, dr_rack, dr_busy;
+    wire [5:0]   dr_rt;
+    wire [8:0]   dr_dst;
     wire [27:0]  dr_ea;
-    wire [63:0]  dr_sd, dr_q;
+    wire [63:0]  dr_sd, dr_q, dr_rq;
     wire [7:0]   dr_swe;
     wire [24:0]  dr_w1;
     wire [11:0]  dr_xw0, dr_xw1;
     wire [2:0]   dr_xo;
     dcache #(.LW(8)) cache (
-        .clk(cclk), .go(go), .rst(rst), .req(dr_req), .st(dr_st), .ask(dr_ask), .ea(dr_ea), .span(dr_cross), .sd(dr_sd),
-        .swe(dr_swe), .w1(dr_w1), .xw0(dr_xw0[10:0]), .xw1(dr_xw1[10:0]), .xo(dr_xo), .q(dr_q), .bak(dr_bak),
-        .slow(dr_slow), .free(dr_free),
+        .clk(cclk), .go(go), .held(held), .rst(rst), .req(dr_req), .st(dr_st), .ask(dr_ask), .bg(dr_bg), .ea(dr_ea),
+        .span(dr_cross), .sd(dr_sd), .swe(dr_swe), .w1(dr_w1), .dst(dr_dst), .xw0(dr_xw0[10:0]), .xw1(dr_xw1[10:0]), .xo(dr_xo), .q(dr_q), .bak(dr_bak),
+        .slow(dr_slow), .put(dr_put), .free(dr_free),
+        .r_v(dr_rv), .r_nar(dr_rnar), .r_t(dr_rt), .r_q(dr_rq), .r_ack(dr_rack), .busy_ld(dr_busy),
         .dclk(dclk), .dready(dready), .wb_stb(wb_stb), .wb_we(wb_we), .wb_addr(wb_addr), .wb_wdata(wb_wdata),
         .wb_stall(wb_stall), .wb_ack(wb_ack), .wb_rdata(wb_rdata)
     );
 
     millet_core #(.MEM_AW(15), .HAS_MON(1), .MON("build/mon")) core (
-        .clk(gclk), .rst(rst),
+        .clk(gclk), .aclk(cclk), .held(held), .rst(rst),
         .out_valid(out_valid), .out_byte(out_byte), .out_err(out_err), .out_ready(out_ready),
         .in_valid(rx_valid), .in_byte(rx_byte), .in_eof(1'b0), .in_ready(in_ready),
         .done(done), .why(why), .code(code), .stop_pc(stop_pc), .user(user),
-        .dr_req(dr_req), .dr_st(dr_st), .dr_ask(dr_ask), .dr_ea(dr_ea), .dr_cross(dr_cross), .dr_sd(dr_sd),
-        .dr_swe(dr_swe), .dr_w1(dr_w1), .dr_xw0(dr_xw0), .dr_xw1(dr_xw1), .dr_xo(dr_xo),
-        .dr_q(dr_q), .dr_bak(dr_bak), .dr_slow(dr_slow), .dr_free(dr_free)
+        .dr_req(dr_req), .dr_st(dr_st), .dr_ask(dr_ask), .dr_bg(dr_bg), .dr_ea(dr_ea), .dr_cross(dr_cross),
+        .dr_sd(dr_sd), .dr_swe(dr_swe), .dr_w1(dr_w1), .dr_dst(dr_dst), .dr_xw0(dr_xw0), .dr_xw1(dr_xw1), .dr_xo(dr_xo),
+        .dr_q(dr_q), .dr_bak(dr_bak), .dr_slow(dr_slow), .dr_put(dr_put), .dr_free(dr_free),
+        .dr_rv(dr_rv), .dr_rnar(dr_rnar), .dr_rt(dr_rt), .dr_rq(dr_rq), .dr_rack(dr_rack), .dr_busy(dr_busy)
     );
 
     // the status line, one byte per tx slot once the core is done

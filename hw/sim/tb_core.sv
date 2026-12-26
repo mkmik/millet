@@ -10,8 +10,8 @@ module tb_core #(parameter LOW = 0);
     always #5 fclk = ~fclk;
     always #3 dclk = ~dclk;                      // about 78 to the core's 50 MHz
 
-    // the core's clock, stopped while it waits for the DRAM
-    wire  clk, go;
+    // the core's clock, stopped while a load that cannot be put off waits for the DRAM
+    wire  clk, go, held;
     clkgate gate (.clk(fclk), .go, .gclk(clk));
 
     logic       out_valid, out_err, in_ready, done;
@@ -20,9 +20,12 @@ module tb_core #(parameter LOW = 0);
     logic [15:0] stop_pc;
     int         c = -1;
 
-    wire         dr_req, dr_st, dr_ask, dr_cross, dr_bak, dr_slow, dr_free;
+    wire         dr_req, dr_st, dr_ask, dr_bg, dr_cross, dr_bak, dr_slow, dr_put, dr_free;
+    wire         dr_rv, dr_rnar, dr_rack, dr_busy;
+    wire [5:0]   dr_rt;
+    wire [8:0]   dr_dst;
     wire [27:0]  dr_ea;
-    wire [63:0]  dr_sd, dr_q;
+    wire [63:0]  dr_sd, dr_q, dr_rq;
     wire [7:0]   dr_swe;
     wire [24:0]  dr_w1;
     wire [11:0]  dr_xw0, dr_xw1;
@@ -32,22 +35,24 @@ module tb_core #(parameter LOW = 0);
     wire [127:0] wb_wdata, wb_rdata;
     localparam LW = LOW ? 1 : 8;
     dcache #(.LW(LW), .LOW(LOW)) cache (
-        .clk(fclk), .go, .rst, .req(dr_req), .st(dr_st), .ask(dr_ask), .ea(dr_ea), .span(dr_cross), .sd(dr_sd), .swe(dr_swe),
-        .w1(dr_w1), .xw0(dr_xw0[LW+2:0]), .xw1(dr_xw1[LW+2:0]), .xo(dr_xo), .q(dr_q), .bak(dr_bak), .slow(dr_slow), .free(dr_free),
+        .clk(fclk), .go, .held, .rst, .req(dr_req), .st(dr_st), .ask(dr_ask), .bg(dr_bg), .ea(dr_ea), .span(dr_cross),
+        .sd(dr_sd), .swe(dr_swe), .w1(dr_w1), .dst(dr_dst), .xw0(dr_xw0[LW+2:0]), .xw1(dr_xw1[LW+2:0]), .xo(dr_xo), .q(dr_q), .bak(dr_bak), .slow(dr_slow),
+        .put(dr_put), .free(dr_free), .r_v(dr_rv), .r_nar(dr_rnar), .r_t(dr_rt), .r_q(dr_rq), .r_ack(dr_rack), .busy_ld(dr_busy),
         .dclk, .dready, .wb_stb, .wb_we, .wb_addr, .wb_wdata, .wb_stall, .wb_ack, .wb_rdata
     );
-    dram_model #(.LOW(LOW)) dram (
+    // LOW starts while the DRAM is not up yet; otherwise it is, as on the board once a program is loaded
+    dram_model #(.LOW(LOW), .UP(LOW ? 500 : 1)) dram (
         .clk(dclk), .ready(dready), .stb(wb_stb), .we(wb_we), .addr(wb_addr), .wdata(wb_wdata),
         .stall(wb_stall), .ack(wb_ack), .rdata(wb_rdata)
     );
 
     millet_core #(.DRAM(LOW ? 36'd0 : 36'd1)) dut (
-        .clk, .rst,
+        .clk, .aclk(fclk), .held, .rst,
         .out_valid, .out_byte, .out_err, .out_ready(1'b1),
         .in_valid(c >= 0), .in_byte(c[7:0]), .in_eof(c < 0), .in_ready,
         .done, .why, .code, .stop_pc, .user(),
-        .dr_req, .dr_st, .dr_ask, .dr_ea, .dr_cross, .dr_sd, .dr_swe, .dr_w1, .dr_xw0, .dr_xw1, .dr_xo,
-        .dr_q, .dr_bak, .dr_slow, .dr_free
+        .dr_req, .dr_st, .dr_ask, .dr_bg, .dr_ea, .dr_cross, .dr_sd, .dr_swe, .dr_w1, .dr_dst, .dr_xw0, .dr_xw1, .dr_xo,
+        .dr_q, .dr_bak, .dr_slow, .dr_put, .dr_free, .dr_rv, .dr_rnar, .dr_rt, .dr_rq, .dr_rack, .dr_busy
     );
 
     trace tr (.clk, .fclk, .go);

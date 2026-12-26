@@ -2,7 +2,7 @@
 // as slow as UberDDR3, with stalls. What was never written reads as garbage,
 // as in a real DRAM, so a page that is not cleared shows.
 `timescale 1ns / 1ps
-module dram_model #(parameter LOW = 0) (
+module dram_model #(parameter LOW = 0, UP = 500) (
     input  logic         clk,
     output logic         ready = 0,
     input  logic         stb, we,
@@ -20,9 +20,9 @@ module dram_model #(parameter LOW = 0) (
 
     always @(posedge clk) begin
         n++;
-        if (n == 500) ready <= 1;                    // calibration takes a while
+        if (n == UP) ready <= 1;                     // calibration takes a while
         // refresh every 650 clocks, and now and then a busy bank
-        stall <= n < 500 || n % 650 < 20 || $urandom_range(15) == 0;
+        stall <= n < UP || n % 650 < 20 || $urandom_range(15) == 0;
         v <= {v[LAT-1:0], stb && !stall};
         for (int i = LAT; i > 0; i--) d[i] <= d[i-1];
         if (stb && !stall) begin

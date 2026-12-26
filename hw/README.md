@@ -47,6 +47,14 @@ bundles later each result lands. The core only has to have each result ready
 by then. An ALU result is ready for the next bundle: it goes from one ALU
 straight to the input of either ALU, without waiting to be written first.
 
+**Slow operations run in the background.** A load, a `fill` and a `mul` take 3
+clocks, a division takes 17 to 41, and a load of something only the DRAM has
+takes about 25 or more. None of them stops the pipeline: a new bundle starts in the
+next clock. The core keeps the register name each result will go to and the
+number of bundles until it lands. The programmer (or `mspec`) fills those
+bundles with other work. `../examples/latency.mil` does, and loses no clock to
+its division; `../examples/miss.mil` loses none to its loads from the DRAM.
+
 **The belt holds names, not values.** Values stay in three groups of 64
 registers, one group for each slot that makes results (A0, A1, M). The belt
 is 16 short register numbers. When a result drops, the numbers move by one
@@ -75,7 +83,10 @@ return cost none.
 | a call or return has more to copy than its bundle has empty A slots | 1 or 2 |
 | a return right behind a call | 1 or 2 |
 | two or more old results (loads of delay 4 and up, divisions) land in one bundle | 2 for each one more |
-| a division is not done when its bundle comes, or another one starts | up to about 40 |
+| a division was given too few bundles, or another one starts before it is done | what is missing, up to 37 for one division |
+| a load from the DRAM was given too few bundles (see *Memory*) | what is missing, about 25 for a delay under 8 |
+| a division or a load from the DRAM is done, but every bundle writes a result of its slot | 1 |
+| no free register is found in time: some values of a slot live long, and every bundle makes a new one | 1, now and then |
 | `bri`, `calli` | 3 |
 | `sys`, and returning to a frame that was spilled | until the pipeline is empty, then a few steps |
 
@@ -84,7 +95,23 @@ return cost none.
 
 **Division** does two bits per clock beside the pipeline, one at a time, and
 skips leading zeros. The quotient and remainder of the same two numbers, in
-one bundle, are one division.
+one bundle, are one division. Give them delays one apart, so that they do not
+land in the same bundle.
+
+The program says in how many bundles the result lands. With at least this many
+there is no wait:
+
+| dividend | delay |
+|---|---|
+| up to 8 bits | 18 |
+| up to 24 bits | 25 |
+| any | 41 |
+
+The result is written when a bundle leaves the division's ALU slot empty. If
+none does, the core leaves one clock free for it, and the numbers above are up
+to 4 higher. With too short a delay the result is still right, but the bundle it
+lands in waits until the divider is done. That is the best a program can do if
+it needs the quotient at once: a short delay takes fewer `nop`s than a long one.
 
 **Values** are 66 bits: 64 data bits plus a 2-bit tag (plain, None, NaR). A
 NaR carries the same payload `msim` gives it — what failed, and in which
@@ -97,10 +124,33 @@ A program has two memories:
 | address | what | a load or store takes |
 |---|---|---|
 | `0` – `7fff` | 32 KB of block RAM, inside the FPGA | no extra clocks |
-| `10000000` – `1fffffff` | 256 MB of DRAM, the DDR3 chip on the board | no extra clocks if the cache has it, else about 20 clocks |
+| `10000000` – `1fffffff` | 256 MB of DRAM, the DDR3 chip on the board | no extra clocks if the cache has it, else about 25 clocks or more, in the background |
 
-An access that crosses from one 64-byte line of the DRAM to the next takes 3
-extra clocks if the cache has both.
+**How long a delay to give a load from the DRAM.** With at least this many
+bundles, a load on its own does not make anything wait:
+
+| the load | delay |
+|---|---|
+| the cache has it | 3 |
+| it crosses from one 64-byte line to the next, and the cache has both | 13 |
+| the cache does not have it | 30, and up to 50 if the DRAM is just being refreshed |
+
+The last row is measured with the real controller and Micron's model of the
+chip. The simpler model that most tests use is a little slower and needs 34.
+If every bundle writes a result of the M slot, a load that was put off may need
+up to 4 more, because it waits for a free clock to write its own.
+
+Loads are done in order, so one that waits for the DRAM holds up those behind
+it that are put off too. A second line takes about 25 clocks more. Eight loads
+with a delay over 3 fit in a frame at a time.
+
+The bundles of a function the program calls meanwhile do not count, so a load
+can have a delay of 8 and still have hundreds of clocks: `../examples/miss.mil`
+does that. If a load is late, the bundle it lands in waits for it, and nothing
+before that bundle does. A delay under 8 is too short to wait that way. Such a load
+stops the whole core until it is done, if the cache does not have it at once.
+
+Stores never make the core wait, unless 15 accesses are waiting already.
 
 The DRAM needs no setup and no new instructions: loads, stores, `.data`,
 `sys read` and `sys write` all work there.
@@ -127,9 +177,19 @@ holds 16 KB: 256 lines of 64 bytes. An address can be in one line only, the
 one bits 13–6 of it name. A store changes the line in the cache, and the DRAM
 gets it when another address needs that line.
 
-**Waiting.** The core has no logic for waiting. When the cache does not have
-an address, it stops the core's clock until it does, so nothing in the core
-moves. The serial port and the LEDs are on a clock that never stops.
+**Waiting.** What the cache does not have goes into a queue of 16 accesses,
+and the core goes on. The cache works through the queue in order, so a load
+still reads what memory held when it was issued. When a load is done, its
+result goes into its register in a clock in which the core writes none of that
+group. The core keeps one bit per register that says its value is still to
+come, and looks at it only in the bundle the load lands in. While a line is on
+its way, loads of other lines the cache has are still done at once, if no store
+is waiting.
+
+Some accesses cannot be put off: a load with a delay under 8, one of `sys`,
+and any access when the queue is full. For these the cache stops the core's
+clock until they are done, so the core needs no logic for them. The serial
+port and the LEDs are on a clock that never stops.
 
 **Fresh pages.** As in `msim`, a page nobody stored to gives a NaR, and the
 rest of a page reads as zero after the first store to it. The cache keeps one
@@ -147,8 +207,8 @@ off, the DRAM did not come up. The reset button works even then.
 
 | resource | used | XC7A35T |
 |---|---|---|
-| LUTs | 25.0k | 20,800 |
-| flip-flops | 8.4k | 41,600 |
+| LUTs | 25.2k | 20,800 |
+| flip-flops | 8.5k | 41,600 |
 | block RAM (36 Kb) | 41.5 | 50 |
 | DSP | 14 | 90 |
 
@@ -170,16 +230,16 @@ The board has a 100 MHz oscillator, and the core runs at half of it, 50 MHz.
 nextpnr's result depends on the random positions it starts from: with some
 starts the same netlist is too slow, and with some routing never ends. `make
 bit` starts six at once and takes the first in which the core reaches 50 MHz
-and the DRAM controller its 78.1 MHz. The last build reached 51.0 and
-82.5 MHz, so the margin is small. That is nextpnr's estimate, and the
+and the DRAM controller its 78.1 MHz. The last build reached 51.5 and
+87.5 MHz, so the margin is small. That is nextpnr's estimate, and the
 design has not run on a board yet. If it misbehaves there,
 `make bit CLKDIV=2` builds the core for 25 MHz.
 
 | program | bundles | operations | clocks | time at 50 MHz |
 |---|---|---|---|---|
-| `examples/fib.mil` (recursive calls) | 175,188 | 186,127 | 196,730 | 3.9 ms |
-| `examples/ilp/life.mil` | 57,866 | 104,668 | 61,012 | 1.2 ms |
-| `examples/ilp/mandel.mil` | 914,115 | 1,408,892 | 918,313 | 18.4 ms |
+| `examples/fib.mil` (recursive calls) | 175,188 | 186,127 | 196,731 | 3.9 ms |
+| `examples/ilp/life.mil` | 57,866 | 104,668 | 61,013 | 1.2 ms |
+| `examples/ilp/mandel.mil` | 914,115 | 1,408,892 | 918,314 | 18.4 ms |
 
 `life` and `mandel` are written for two ALUs, and finish 1.7 and 1.5
 operations per clock. The times leave out the serial port, which sends a
@@ -215,7 +275,7 @@ also needs Icarus Verilog, and `make load` and `make flash` need openFPGALoader.
 From `hw/`:
 
 ```
-make test                             # 1. core RTL vs msim, all 44 programs; the cache; the monitor's protocol
+make test                             # 1. core RTL vs msim, all 47 programs; the cache; the monitor's protocol
 make fuzz                             #    the same on 300 random programs (SEED=, N=)
 make ddr                              #    the cache and the DRAM controller on a model of the DDR3 chip
 make top  PROG=../examples/fib.mil    # 2. the whole board design: load through the monitor, run, in RTL
@@ -244,11 +304,15 @@ The levels:
    `make test-cache` (`sim/tb_ddr.sv`) makes 300,000 random accesses to the
    cache alone, with resets and freed memory in between, and compares every
    load with what was stored. It does so with a cache of four lines and with one
-   of 256, as on the board.
+   of 256, as on the board. Half of the loads may be put off.
+   Two examples are also there to show that slow operations cost nothing, so
+   the test fails if `latency.mil` loses a clock to its division or `miss.mil`
+   one to the DRAM.
    `make fuzz` (`sim/fuzz.py`) makes the same comparison on random programs.
    They do what the assembler would refuse, or what nobody would write:
    results that land after a branch, a call or a return, operands that are not
-   there, faults on paths that were guessed wrong.
+   there, faults on paths that were guessed wrong. Four in ten also follow
+   addresses through the DRAM.
    `hw/tests/` holds the inline programs from `millet-sim/tests/semantics.rs`
    plus ALU, memory, I/O and call-frame programs written for this.
    `make ddr` checks what that model leaves out: the same accesses, far fewer,

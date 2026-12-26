@@ -1,0 +1,191 @@
+; dram_late.mil — loads from the DRAM that are put off (a delay of 8 or more):
+; each width with and without its sign, across a line and across a page, a
+; page nobody stored to, stores in front of them and behind them, ten in a row
+; to lines that push each other out of the cache, and results that wait in
+; every frame of a recursion, deep enough for the frames to be spilled.
+; Everything goes into a sum, which it writes to stdout as 8 raw bytes.
+
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.data 0x10000038
+.u64 0x8182838485868788, 0x91a2b3c4d5e6f708
+.data 0x10000ff8
+.u64 0x1122334455667788, 0x99aabbccddeeff00
+
+.func main(0) -> 0
+    a0  con   1 -> one
+    a1  con   28 -> k28
+
+    a0  shl   %one, %k28 -> base
+
+    f   call  widths, %base -> s
+
+    f   conform %base, %s
+
+    f   call  order, %base -> t
+
+    a0  add   %s, %t -> s
+    f   conform %base, %s
+
+    a0  con   25 -> n
+
+    f   call  deep, %base, %n -> t
+
+    a0  add   %s, %t -> s
+    f   conform %base, %s
+
+    m   store %base, 0, 8, %s
+    a0  con   1 -> fd
+    a1  con   8 -> k8
+
+    f   conform %fd, %base, %k8
+
+    f   sys   1
+
+    f   retn
+
+.func widths(p) -> 1
+    a0  con   0x1ffc -> off
+
+    a0  add   %p, %off -> q                 ; four bytes before the page at 2000
+
+    m   load  %p, 59, 1, sign, 12 -> a
+
+    m   load  %p, 59, 1, zero, 12 -> b
+
+    m   load  %p, 62, 2, sign, 12 -> c
+
+    m   load  %p, 63, 2, zero, 12 -> d      ; on two lines
+
+    m   load  %p, 61, 4, sign, 12 -> e      ; on two lines
+
+    m   load  %p, 64, 4, zero, 12 -> g
+
+    m   load  %p, 57, 8, zero, 12 -> h      ; on two lines
+
+    m   load  %q, 0, 8, zero, 12 -> i       ; on two pages, and the second is not there
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  add   %a, %b -> s
+
+    a0  xor   %s, %c -> s
+
+    a0  add   %s, %d -> s
+
+    a0  xor   %s, %e -> s
+
+    a0  add   %s, %g -> s
+
+    a0  xor   %s, %h -> s
+
+    a1  isnar %i -> n
+
+    a0  add   %s, %n -> s
+
+    f   retn  %s
+
+; a load reads what memory held when it was issued: 5, 6, and not 7
+.func order(p) -> 1
+    a0  con   0x4000 -> k
+
+    a0  add   %p, %k -> q
+    a1  con   5 -> five
+
+    m   store %q, 0, 8, %five
+    a0  con   6 -> six
+    a1  con   7 -> seven
+
+    m   load  %q, 0, 8, zero, 8 -> a
+
+    m   store %q, 0, 8, %six
+
+    m   load  %q, 0, 8, zero, 8 -> b
+
+    m   store %q, 0, 8, %seven
+
+    m   load  %q, 0, 8, zero, 3 -> c        ; is due before they are
+
+    a0  nop
+
+    a0  nop
+
+    a0  shl   %five, %five -> s             ; 160
+
+    a0  add   %s, %c -> s
+
+    a0  mul   %s, %a -> s
+
+    a0  nop
+
+    a0  nop
+
+    a0  mul   %s, %b -> s
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    f   retn  %s
+
+; n frames: each starts two loads from lines of its own, stores to one of them,
+; and gets their results when the frames below it have returned
+.func deep(n, p) -> 1
+    a0  con   0x4040 -> step
+    a1  con   0x1234 -> v
+
+    a0  add   %p, %step -> q
+    a1  mul   %n, %v -> v
+    m   load  %p, 0, 8, zero, 9 -> a
+
+    m   load  %p, 56, 8, zero, 9 -> b
+    a0  con   1 -> one
+
+    a0  sub   %n, %one -> m
+
+    m   store %p, 56, 8, %v
+    f   call  below, %q, %m -> r            ; if there are any
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  isnar %a -> na
+    a1  isnar %b -> nb
+
+    a0  shl   %nb, %one -> nb
+    a1  add   %r, %na -> r
+
+    a0  add   %r, %nb -> r
+
+    f   retn  %r
+
+.func below(m, q) -> 1
+    f   brt   %m, go
+
+    a0  con   0 -> z
+
+    f   retn  %z
+
+.ebb go(m, q)
+    f   call  deep, %q, %m -> r
+
+    f   retn  %r

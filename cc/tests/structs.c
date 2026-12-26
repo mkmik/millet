@@ -4,6 +4,8 @@
 struct point { int x, y; };
 struct line { struct point from, to; char name[7]; };
 struct flags { unsigned a : 3, b : 7; int c : 5; unsigned long d : 40; };
+/* a load's offset ends at 1023, a store's at 4095 */
+struct big { long a[127], b, c, d[382], e, f; };
 union bits { long l; unsigned char c[8]; unsigned short s[4]; };
 
 static struct point add(struct point a, struct point b)
@@ -29,8 +31,23 @@ static int area(int n, struct line l, struct line *p, struct point q, int m)
 	return n * (l.to.x - l.from.x) * (p->to.y - p->from.y) + q.x * q.y + m;
 }
 
+static long ends(struct big *p)
+{
+	return p->a[126] + p->b * 1000 + p->c * 100 + p->e * 10 + p->f;
+}
+
+static long set(struct big *p)
+{
+	p->b = 1;
+	p->c = 2;
+	p->e = 4;
+	p->f = 8;
+	return ends(p);
+}
+
 int main(void)
 {
+	static struct big far;
 	struct line l = {{1, 2}, {10, 20}, "first"}, k;
 	struct point grid[3][4], *p;
 	struct flags f = {5, 100, -3, 0x9876543210};
@@ -56,5 +73,6 @@ int main(void)
 	u.c[1] = 0xff;
 	u.s[3] ^= 0xf0f0;
 	printf("%lx\n", u.l);
+	printf("%ld\n", set(&far));
 	return 0;
 }

@@ -283,6 +283,74 @@ fn load_delay_below_three_is_rejected() {
     );
 }
 
+/// A division without a delay is an old program, or one that forgot it.
+#[test]
+fn a_division_needs_a_delay_from_4_to_63() {
+    for delay in ["", ", 3", ", 64"] {
+        assert_error(
+            &format!(
+                ".func main(0) -> 0\n    a0  con 1\n\n    a0  div b0, b0{delay}\n    f   retn\n"
+            ),
+            "E0",
+        );
+    }
+}
+
+fn two_divisions(second: &str) -> String {
+    format!(
+        "
+.func main(0) -> 0
+    a0  con 1
+
+    a0  div b0, b0, 5
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+{second}
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    f   halt
+"
+    )
+}
+
+#[test]
+fn e10_one_division_per_slot() {
+    // the first lands at the end of the bundle the second is issued in
+    assert_clean(&two_divisions("    a0  div b0, b0, 4"));
+    let early =
+        two_divisions("    a0  div b0, b0, 4").replace("    a0  nop\n\n    a0  div", "    a0  div");
+    assert_error(&early, "E10");
+    assert_clean(&early.replace("div b0, b0, 4", "nop\n    a1  div b0, b0, 4"));
+}
+
+#[test]
+fn e10_eight_slow_loads() {
+    let loads = |n: usize, delay: u32, last: u32| {
+        let mut s = String::from(".func main(0) -> 0\n    a0  con 0x1000\n\n");
+        s += &format!("    m   load b0, 0, 8, zero, {delay}\n\n").repeat(n);
+        s += &format!("    m   load b0, 0, 8, zero, {last}\n\n");
+        s + &"    a0  nop\n\n".repeat(63) + "    f   halt\n"
+    };
+    assert_clean(&loads(7, 9, 63));
+    assert_error(&loads(8, 10, 4), "E10");
+    // the first lands at the end of the bundle the ninth is issued in
+    assert_clean(&loads(8, 9, 63));
+    // a delay of 3 takes no place
+    assert_clean(&loads(8, 10, 3));
+}
+
 #[test]
 fn function_arity_above_three_is_rejected() {
     assert_error(

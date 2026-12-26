@@ -9,6 +9,10 @@ use std::fmt;
 
 pub const MAX_ARGS: usize = 3;
 pub const MAX_CONFORM: usize = 6;
+/// How many bundles a division may be given (PRD §5.4).
+pub const DIV_DELAY: std::ops::RangeInclusive<u8> = 4..=63;
+/// How many bundles a load may be given (PRD §8.2).
+pub const LOAD_DELAY: std::ops::RangeInclusive<u8> = 3..=63;
 
 /// The four slots of a bundle, in the order they appear in the bundle and in
 /// the drop-ordering rule of PRD §3.1.
@@ -172,14 +176,17 @@ impl AluOp {
         })
     }
 
-    /// PRD §5.4.
+    /// PRD §5.4. A division has none of its own: `Op::Div` says when it lands.
     pub fn latency(self) -> u32 {
-        use AluOp::*;
         match self {
-            Mul => 3,
-            Div | Divu | Rem | Remu => 8,
+            AluOp::Mul => 3,
             _ => 1,
         }
+    }
+
+    pub fn is_div(self) -> bool {
+        use AluOp::*;
+        matches!(self, Div | Divu | Rem | Remu)
     }
 }
 
@@ -208,6 +215,14 @@ pub enum Op {
         op: AluOp,
         a: u8,
         b: u8,
+    },
+    /// div, divu, rem, remu. Like a load, it says itself when its result
+    /// lands. See `room`.
+    Div {
+        op: AluOp,
+        a: u8,
+        b: u8,
+        delay: u8,
     },
     Pick {
         c: u8,
@@ -283,6 +298,7 @@ impl Op {
         match self {
             Op::Nop => true,
             Op::Alu { .. }
+            | Op::Div { .. }
             | Op::Pick { .. }
             | Op::Con { .. }
             | Op::NoneVal
@@ -309,7 +325,7 @@ impl Op {
             | Op::NoneVal
             | Op::IsNar { .. }
             | Op::IsNone { .. } => Some(1),
-            Op::Load { delay, .. } => Some(*delay as u32),
+            Op::Load { delay, .. } | Op::Div { delay, .. } => Some(*delay as u32),
             Op::Fill { .. } => Some(3),
             // A call's results retire at the end of the calling bundle.
             Op::Call { .. } | Op::CallI { .. } => Some(1),
@@ -318,10 +334,23 @@ impl Op {
         }
     }
 
+    /// The ops that may take long, a division and a load of a delay over 3,
+    /// stay in their slot's room until they land, and this is how many fit.
+    /// One issued when the room is full takes the place of the oldest, whose
+    /// result then never drops (the assembler refuses that, E10).
+    pub fn room(&self) -> Option<usize> {
+        match self {
+            Op::Div { .. } => Some(1),
+            Op::Load { delay, .. } if delay > LOAD_DELAY.start() => Some(8),
+            _ => None,
+        }
+    }
+
     /// How many results this op drops.
     pub fn n_results(&self, callee_nres: Option<usize>) -> usize {
         match self {
             Op::Alu { .. }
+            | Op::Div { .. }
             | Op::Pick { .. }
             | Op::Con { .. }
             | Op::NoneVal
@@ -340,7 +369,7 @@ impl Op {
     /// Belt positions read by this op at bundle entry.
     pub fn belt_reads(&self) -> Vec<u8> {
         match self {
-            Op::Alu { a, b, .. } => vec![*a, *b],
+            Op::Alu { a, b, .. } | Op::Div { a, b, .. } => vec![*a, *b],
             Op::Pick { c, t, f } => vec![*c, *t, *f],
             Op::IsNar { a } | Op::IsNone { a } => vec![*a],
             Op::Load { addr, .. } => vec![*addr],
@@ -463,6 +492,15 @@ pub fn encode(op: &Op) -> Result<u32, DecodeError> {
             put(&mut w, 23, 4, *a as u32);
             put(&mut w, 19, 4, *b as u32);
         }
+        Op::Div { op, a, b, delay } => {
+            if !DIV_DELAY.contains(delay) {
+                return Err(DecodeError(format!("division delay {delay} outside 4..63")));
+            }
+            put(&mut w, 31, 8, op.opcode() as u32);
+            put(&mut w, 23, 4, *a as u32);
+            put(&mut w, 19, 4, *b as u32);
+            put(&mut w, 15, 6, *delay as u32);
+        }
         Op::Pick { c, t, f: fa } => {
             put(&mut w, 31, 8, OP_PICK as u32);
             put(&mut w, 23, 4, *c as u32);
@@ -497,16 +535,16 @@ pub fn encode(op: &Op) -> Result<u32, DecodeError> {
         } => {
             let wc =
                 width_code(*width).ok_or_else(|| DecodeError(format!("bad load width {width}")))?;
-            if *delay < 3 || *delay > 15 {
-                return Err(DecodeError(format!("load delay {delay} outside 3..15")));
+            if !LOAD_DELAY.contains(delay) {
+                return Err(DecodeError(format!("load delay {delay} outside 3..63")));
             }
-            check_off13(*offset)?;
+            check_offset(*offset, 11)?;
             put(&mut w, 31, 8, OP_LOAD as u32);
             put(&mut w, 23, 4, *addr as u32);
-            put(&mut w, 19, 4, *delay as u32);
-            put(&mut w, 15, 2, wc);
-            put(&mut w, 13, 1, *sext as u32);
-            put(&mut w, 12, 13, *offset as u32);
+            put(&mut w, 19, 6, *delay as u32);
+            put(&mut w, 13, 2, wc);
+            put(&mut w, 11, 1, *sext as u32);
+            put(&mut w, 10, 11, *offset as u32);
         }
         Op::Store {
             addr,
@@ -516,7 +554,7 @@ pub fn encode(op: &Op) -> Result<u32, DecodeError> {
         } => {
             let wc = width_code(*width)
                 .ok_or_else(|| DecodeError(format!("bad store width {width}")))?;
-            check_off13(*offset)?;
+            check_offset(*offset, 13)?;
             put(&mut w, 31, 8, OP_STORE as u32);
             put(&mut w, 23, 4, *addr as u32);
             put(&mut w, 19, 4, *val as u32);
@@ -612,10 +650,10 @@ pub fn encode(op: &Op) -> Result<u32, DecodeError> {
     Ok(w)
 }
 
-fn check_off13(offset: i16) -> Result<(), DecodeError> {
-    if offset < -(1 << 12) || offset >= (1 << 12) {
+fn check_offset(offset: i16, bits: u32) -> Result<(), DecodeError> {
+    if offset < -(1 << (bits - 1)) || offset >= 1 << (bits - 1) {
         return Err(DecodeError(format!(
-            "offset {offset} does not fit in signed 13 bits"
+            "offset {offset} does not fit in signed {bits} bits"
         )));
     }
     Ok(())
@@ -637,6 +675,21 @@ pub fn decode(word: u32) -> Result<Op, DecodeError> {
     if opc == OP_NOP {
         unused(0x00ff_ffff)?;
         return Ok(Op::Nop);
+    }
+    if let Some(op) = AluOp::from_opcode(opc).filter(|op| op.is_div()) {
+        unused(0x0000_03ff)?;
+        let delay = f(word, 15, 6) as u8;
+        if !DIV_DELAY.contains(&delay) {
+            return Err(DecodeError(format!(
+                "illegal division delay {delay} (must be 4..63)"
+            )));
+        }
+        return Ok(Op::Div {
+            op,
+            a: f(word, 23, 4) as u8,
+            b: f(word, 19, 4) as u8,
+            delay,
+        });
     }
     if let Some(op) = AluOp::from_opcode(opc) {
         unused(0x0000_ffff)?;
@@ -672,18 +725,18 @@ pub fn decode(word: u32) -> Result<Op, DecodeError> {
             }
         }
         OP_LOAD => {
-            let delay = f(word, 19, 4) as u8;
-            if delay < 3 {
+            let delay = f(word, 19, 6) as u8;
+            if !LOAD_DELAY.contains(&delay) {
                 return Err(DecodeError(format!(
-                    "illegal load delay {delay} (must be 3..15)"
+                    "illegal load delay {delay} (must be 3..63)"
                 )));
             }
             Op::Load {
                 addr: f(word, 23, 4) as u8,
                 delay,
-                width: code_width(f(word, 15, 2)),
-                sext: f(word, 13, 1) == 1,
-                offset: sign_extend(f(word, 12, 13), 13) as i16,
+                width: code_width(f(word, 13, 2)),
+                sext: f(word, 11, 1) == 1,
+                offset: sign_extend(f(word, 10, 11), 11) as i16,
             }
         }
         OP_STORE => {
@@ -815,6 +868,7 @@ pub fn format_op(op: &Op, ebb: &dyn Fn(u32) -> String, func: &dyn Fn(u16) -> Str
     match op {
         Op::Nop => "nop".into(),
         Op::Alu { op, a, b: bo } => format!("{} b{}, b{}", op.mnemonic(), a, bo),
+        Op::Div { op, a, b, delay } => format!("{} b{a}, b{b}, {delay}", op.mnemonic()),
         Op::Pick { c, t, f } => format!("pick b{c}, b{t}, b{f}"),
         Op::Con { imm } => format!("con {imm}"),
         Op::NoneVal => "none".into(),
@@ -893,6 +947,14 @@ mod tests {
             a: 3,
             b: 15,
         });
+        for delay in [4, 63] {
+            rt(Op::Div {
+                op: AluOp::Remu,
+                a: 15,
+                b: 1,
+                delay,
+            });
+        }
         rt(Op::Pick { c: 1, t: 2, f: 3 });
         rt(Op::NoneVal);
         rt(Op::IsNar { a: 15 });
@@ -902,21 +964,21 @@ mod tests {
         rt(Op::Con { imm: -0x800000 });
         rt(Op::Load {
             addr: 2,
-            offset: -4000,
+            offset: -1024,
             width: 8,
             sext: false,
-            delay: 15,
+            delay: 63,
         });
         rt(Op::Load {
             addr: 0,
-            offset: 4095,
+            offset: 1023,
             width: 1,
             sext: true,
             delay: 3,
         });
         rt(Op::Store {
             addr: 5,
-            offset: -1,
+            offset: -4096,
             width: 4,
             val: 6,
         });
@@ -972,8 +1034,29 @@ mod tests {
             .is_err()
         );
         // hand-built word with delay 2
-        let w = (OP_LOAD as u32) << 24 | 2 << 16 | 3 << 14;
+        let w = (OP_LOAD as u32) << 24 | 2 << 14 | 3 << 12;
         assert!(decode(w).is_err());
+    }
+
+    #[test]
+    fn offset_out_of_reach_rejected() {
+        let load = |offset| Op::Load {
+            addr: 0,
+            offset,
+            width: 8,
+            sext: false,
+            delay: 3,
+        };
+        assert!(encode(&load(1024)).is_err());
+        assert!(encode(&load(-1025)).is_err());
+    }
+
+    #[test]
+    fn illegal_division_delay_rejected() {
+        let w = (AluOp::Div.opcode() as u32) << 24;
+        assert!(decode(w).is_err()); // no delay at all, as before delays existed
+        assert!(decode(w | 3 << 10).is_err());
+        assert!(decode(w | 4 << 10).is_ok());
     }
 
     #[test]

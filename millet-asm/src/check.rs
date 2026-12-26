@@ -18,6 +18,8 @@
 //! | E7 | scratchpad slot out of range |
 //! | E8 | (warning) store overlaps an in-flight load's delay window |
 //! | E9 | operation still in flight at a control transfer out of an EBB |
+//! | E10 | more under way in a slot than fit: one division in an ALU slot, \
+//!         eight loads of a delay over 3 in M |
 
 use std::collections::HashMap;
 
@@ -87,6 +89,8 @@ struct Pend {
     names: Vec<Option<u32>>,
     /// For loads: (address cell id, low byte offset, high byte offset).
     load_range: Option<(u32, i64, i64)>,
+    /// It takes one of the places in its slot (`Op::room`).
+    far: bool,
 }
 
 struct Ctx<'a> {
@@ -386,6 +390,33 @@ fn check_ebb(
                 _ => {}
             }
 
+            // E10: a slot has room for so many slow ops at a time.
+            if let Some(room) = op.room() {
+                let busy = || {
+                    pending
+                        .iter()
+                        .filter(|p| p.far && p.slot == slot && p.retire_at > t)
+                };
+                if busy().count() >= room
+                    && let Some(p) = busy().min_by_key(|p| p.retire_at)
+                {
+                    let (left, what, at) = (p.retire_at - t, &p.what, p.line);
+                    let msg = if room == 1 {
+                        format!(
+                            "slot {} is still busy with the `{what}` of line {at}, which lands {left} \
+                             bundle(s) later; use the other ALU slot, or issue this one once that has landed",
+                            slot.tag()
+                        )
+                    } else {
+                        format!(
+                            "{room} loads with a delay over 3 are under way already, and no more fit; \
+                             the next to land is that of line {at}, {left} bundle(s) later"
+                        )
+                    };
+                    ctx.err("E10", line, msg);
+                }
+            }
+
             // Schedule the results.
             let n = op.n_results(callee_nres);
             let names: Vec<Option<u32>> = match so.results.len() {
@@ -426,6 +457,7 @@ fn check_ebb(
                     what: mnemonic(op).to_string(),
                     names,
                     load_range,
+                    far: op.room().is_some(),
                 };
                 if p.retire_at == t {
                     retiring.push(p);
@@ -657,7 +689,7 @@ fn resolve_names(
 /// are just taken after this bundle's drops.
 fn each_read(op: &mut Op, visit: &mut dyn FnMut(&mut u8)) {
     match op {
-        Op::Alu { a, b, .. } => {
+        Op::Alu { a, b, .. } | Op::Div { a, b, .. } => {
             visit(a);
             visit(b);
         }

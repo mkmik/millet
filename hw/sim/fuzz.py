@@ -39,7 +39,7 @@ class Gen:
         self.bundles, self.ebbs, self.funcs = [], [], []
         # the flavour of this program: how often each thing happens
         self.p_call = r.choice([0.05, 0.2, 0.5])
-        self.p_long = r.choice([0.0, 0.2, 0.7])     # loads that take 4 to 15
+        self.p_long = r.choice([0.0, 0.2, 0.7])     # loads that take 4 to 63
         self.p_div = r.choice([0.0, 0.03, 0.2])
         self.p_a = r.choice([0.3, 0.7, 0.95])
         self.p_m = r.choice([0.1, 0.5, 0.9])
@@ -49,6 +49,8 @@ class Gen:
         self.safe = r.random() < 0.6                # avoids faults, so it gets further
         if self.deep:
             self.p_call = r.choice([0.5, 0.9])
+        # its data has addresses in the DRAM, and so has its DRAM
+        self.far = r.random() < 0.4 and not LOW
         nf = r.randint(20, 45) if self.deep else r.randint(1, 8)
         self.sig = [(0, 0)] + [(r.randint(0, 3), r.randint(0, 3)) for _ in range(nf - 1)]
         for f in range(nf):
@@ -85,16 +87,21 @@ class Gen:
             return op << 24
         if op in (ISNAR, ISNONE):
             return op << 24 | x << 20
-        return op << 24 | x << 20 | y << 16
+        d = 0
+        if DIV <= op <= REMU:       # when it lands: often with a load, or after the next one took its place
+            d = r.choice([4, 5, 8, r.randint(4, 15), r.randint(4, 63)]) << 10
+            if self.risk(0.02):
+                d = r.randrange(4) << 10    # too soon to be legal
+        return op << 24 | x << 20 | y << 16 | d
 
     def m_op(self):
         r = self.r
         k = r.random()
         off = r.choice([0, 1, 5, 8, r.randrange(-4096, 4096)]) & 0x1FFF
         w = r.randrange(4) << 14
-        if k < 0.5:
-            d = r.randint(4, 15) if r.random() < self.p_long else 3
-            return LOAD << 24 | self.pos() << 20 | d << 16 | w | r.getrandbits(1) << 13 | off
+        if k < 0.5:                 # some land after eight others were issued, and so never do
+            d = r.choice([r.randint(4, 15), r.randint(8, 12), r.randint(4, 63)]) if r.random() < self.p_long else 3
+            return LOAD << 24 | self.pos() << 20 | d << 14 | w >> 2 | r.getrandbits(1) << 11 | off & 0x7FF
         if k < 0.65 and self.risk(0.1):
             return STORE << 24 | self.pos() << 20 | self.pos() << 16 | w | off << 1
         slot = r.choice([0, 1, 2, 63]) << 18
@@ -196,7 +203,7 @@ class Gen:
                         else 0x3B << 24 | r.getrandbits(16) << 8
                 elif not LOW and i > 1 and k < self.p_call + 0.36 and r.random() < 0.7:
                     page = self.dram(False)
-                    off = r.choice([-9, -8, -4, -2, -1, 0, 1, 2, 60, 64, r.randrange(-4096, 4080)])
+                    off = r.choice([-9, -8, -4, -2, -1, 0, 1, 2, 60, 64, r.randrange(-1020, 1020)])
                     w = r.randrange(4)
                     # no store outside the DRAM
                     there = off >= 0 if page == 0x10000 else page != 0x20000 or off + (1 << w) <= 0
@@ -204,7 +211,7 @@ class Gen:
                     if there and r.random() < 0.7:
                         b[2] = STORE << 24 | 1 << 20 | w << 14 | (off & 0x1FFF) << 1    # b0 at b1
                     else:
-                        b[2] = LOAD << 24 | 1 << 20 | 3 << 16 | w << 14 | off & 0x1FFF
+                        b[2] = LOAD << 24 | 1 << 20 | r.choice([3, 8, r.randint(3, 63)]) << 14 | w << 12 | off & 0x7FF
                     again = off + r.choice([0, 0, 1, -1, 2])
                 elif not LOW and i > 2 and k < self.p_call + 0.40:
                     sys = r.choice([1, 2, 2])               # read, write, write; sys 2 and 1
@@ -212,7 +219,17 @@ class Gen:
                     b[3] = 0x3C << 24 | (3 - sys) << 16
                 elif i > 0 and k < self.p_call + 0.33 and not self.risk(0.3):
                     self.before(self.con(r.getrandbits(7)), self.con(r.choice([0x1000, 0x1FFB, 0x7FF8])))
-                    if r.random() < 0.7:        # a store that has its operands, or putc, getc
+                    if self.far and i > 1:      # an address in the DRAM, which con cannot make
+                        self.bundles[-2][:3] = [self.con(1), self.con(28), 0]
+                        if not 0x30 <= self.bundles[-2][3] >> 24 <= 0x32:
+                            self.bundles[-2][3] = 0
+                        self.bundles[-1][0] = SHL << 24 | 1 << 20
+                        self.bundles[-1][2] = 0
+                        off = r.choice([0, 8, 0x3D, 0x40, r.randrange(4096)])
+                        d = r.choice([3, 8, r.randint(3, 63), 60])
+                        b[2] = r.choice([STORE << 24 | 1 << 20 | r.randrange(4) << 14 | off << 1,
+                                         LOAD << 24 | 1 << 20 | d << 14 | 3 << 12 | off & 0x3F8])
+                    elif r.random() < 0.7:      # a store that has its operands, or putc, getc
                         self.bundles[-1][2] = 0
                         b[2] = STORE << 24 | 1 << 20 | r.randrange(4) << 14
                     else:
@@ -225,7 +242,7 @@ class Gen:
                 elif self.risk(0.005):
                     b[3] = r.choice([0x3D << 24, 0x3C << 24, 0x3C << 24 | 9 << 16])
                 if again is not None and b[0] | b[1]:       # the bundle after: the same place
-                    b[2] = LOAD << 24 | 1 << 20 | 3 << 16 | r.randrange(4) << 14 | r.getrandbits(1) << 13 | again & 0x1FFF
+                    b[2] = LOAD << 24 | 1 << 20 | r.choice([3, 3, r.randint(3, 63)]) << 14 | r.randrange(4) << 12 | r.getrandbits(1) << 11 | again & 0x7FF
                     again = None
                 for s in range(4):
                     if r.random() < self.p_bad:
@@ -235,7 +252,11 @@ class Gen:
     def image(self):
         r = self.r
         data = [(0x1000, bytes(r.getrandbits(8) for _ in range(4096))), (0x3000, bytes(range(1, 17)))]
-        out = b"MILT" + struct.pack("<6I", 1, len(self.bundles), len(self.ebbs), len(self.funcs), len(data), 0)
+        if self.far:                # 17 lines that share a place in the cache, and two pages in a row
+            near = lambda: 0x10000000 + r.choice([r.randrange(0x2100), r.randrange(17) * 0x4000 + r.randrange(64)])
+            data = [(a, b"".join(struct.pack("<Q", near()) for _ in range(n)))
+                    for a, n in [(0x1000, 512), (0x10000000, 512)] + [(0x10000000 + 0x4000 * i, 8) for i in range(1, 17)]]
+        out = b"MILT" + struct.pack("<6I", 2, len(self.bundles), len(self.ebbs), len(self.funcs), len(data), 0)
         for b in self.bundles:
             out += struct.pack("<4I", *b)
         for bundle, arity in self.ebbs:

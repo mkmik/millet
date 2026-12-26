@@ -64,6 +64,8 @@ struct Pending {
     vals: Vec<Value>,
     /// The `ilp` record of the op that produced it, 0 when not recording.
     id: u32,
+    /// It takes one of the places in its slot (`Op::room`).
+    far: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -367,7 +369,10 @@ impl<'a> Machine<'a> {
                 let _ = writeln!(self.log, "{line}");
             }
             let val = match &op {
-                Op::Alu { op: a, a: x, b: y } => Some(match Value::poison(&[b(*x), b(*y)]) {
+                Op::Alu { op: a, a: x, b: y }
+                | Op::Div {
+                    op: a, a: x, b: y, ..
+                } => Some(match Value::poison(&[b(*x), b(*y)]) {
                     Some(p) => p,
                     None => alu(*a, b(*x).bits, b(*y).bits, pc),
                 }),
@@ -477,19 +482,24 @@ impl<'a> Machine<'a> {
                     spill,
                     alias,
                     spilled_by,
-                    mul: matches!(
-                        op,
-                        Op::Alu {
-                            op: AluOp::Mul | AluOp::Div | AluOp::Divu | AluOp::Rem | AluOp::Remu,
-                            ..
-                        }
-                    ),
+                    mul: matches!(op, Op::Alu { op: AluOp::Mul, .. } | Op::Div { .. }),
                 });
                 id = self.ilp_ops.len() as u32;
             }
             if let Some(v) = val {
                 let lat = op.latency().unwrap_or(1) as usize;
+                if let Some(room) = op.room() {
+                    // no place left: it takes the oldest one's
+                    let pending = &mut self.frames[depth].pending;
+                    let busy = |p: &Pending| p.far && p.slot == slot && p.retire_at > t;
+                    if pending.iter().filter(|p| busy(p)).count() >= room
+                        && let Some(i) = pending.iter().position(busy)
+                    {
+                        pending.remove(i);
+                    }
+                }
                 self.frames[depth].pending.push(Pending {
+                    far: op.room().is_some(),
                     retire_at: t + lat - 1,
                     issue: t,
                     slot,
@@ -669,6 +679,7 @@ impl<'a> Machine<'a> {
                             slot: Slot::F,
                             vals: res,
                             id: fid,
+                            far: false,
                         });
                     }
                 }
@@ -694,6 +705,7 @@ impl<'a> Machine<'a> {
                             slot: Slot::F,
                             vals: vec![Value::val(v)],
                             id: fid,
+                            far: false,
                         });
                     }
                 }

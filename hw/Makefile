@@ -64,7 +64,7 @@ $(B)/obj_core/Vtb_core: $(SIMCORE)
 	verilator $(VFLAGS) --top-module tb_core $^ --Mdir $(B)/obj_core -o Vtb_core
 
 # The same with DRAM in the place of the block RAM, behind a cache of two lines.
-# (tests/dram*.mil and reload*.mil are left out: their addresses do not exist here.)
+# (dram*.mil, reload*.mil and miss.mil are left out: their addresses do not exist here.)
 $(B)/obj_low/Vtb_core: $(SIMCORE)
 	mkdir -p $(B)
 	verilator $(VFLAGS) -GLOW=1 --top-module tb_core $^ --Mdir $(B)/obj_low -o Vtb_core
@@ -81,7 +81,7 @@ test-core: tools $(B)/obj_core/Vtb_core
 	  if grep -qx 'fault 10 at 4' $(B)/end/status; then echo "ok   dram_end"; else echo "FAIL dram_end: $$(cat $(B)/end/status)"; exit 1; fi
 test-low: tools $(B)/obj_low/Vtb_core
 	WORK=$(CURDIR)/$(B)/tests_low sim/run_tests.sh $(B)/obj_low/Vtb_core \
-	  $(filter-out tests/dram%.mil tests/reload%.mil,$(wildcard ../examples/*.mil tests/*.mil))
+	  $(filter-out tests/dram%.mil tests/reload%.mil %/miss.mil,$(wildcard ../examples/*.mil tests/*.mil))
 test-mon: tools
 	python3 sim/test_mon.py $(BIN)/msim mon.mil
 
@@ -104,7 +104,7 @@ reload: tools $(MONHEX) $(B)/obj_top/Vtb_top
 	@mkdir -p $(R)
 	@$(BIN)/mhex tests/reload_dirty.mil $(R)/a && $(BIN)/mhex tests/reload_clean.mil $(R)/b
 	@$(B)/obj_top/Vtb_top +verilator+quiet +img=$(R)/a/prog.rsp +img2=$(R)/b/prog.rsp +out=$(R)/out > /dev/null
-	@if grep -Eqx '.W00;pc:0008#...W00;pc:000c#..' $(R)/out; then echo "ok   reload"; \
+	@if grep -Eqx '.W00;pc:000c#...W00;pc:000c#..' $(R)/out; then echo "ok   reload"; \
 	  else echo "FAIL reload:"; cat $(R)/out; exit 1; fi
 
 # The board RTL with its serial port on a pseudo-terminal, until Ctrl-C:

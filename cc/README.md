@@ -89,6 +89,12 @@ right, with two shifts, only where the upper half matters: in a comparison, a
 division, a shift to the right, or when the number becomes a `long` or an array
 index.
 
+**Divisions.** On the FPGA a division takes 17 to 41 clocks. The compiler gives
+each one a delay of 4 bundles, the shortest there is, and the core waits for the
+rest. A longer delay lets the core do other work meanwhile, but these programs
+have too little of it: with 8 or 17 bundles they take the same number of clocks,
+to within 1%, and more room.
+
 **Loops.** The test at the top of a loop is copied to the bottom, so that each
 time around takes one branch instead of two.
 

@@ -4,7 +4,8 @@
 use std::fmt;
 
 pub const MAGIC: &[u8; 4] = b"MILT";
-pub const VERSION: u32 = 1;
+/// 2: a load's delay has 6 bits and its offset 11.
+pub const VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EbbEntry {
