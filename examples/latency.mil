@@ -1,0 +1,104 @@
+; latency.mil — slow operations run in the background.
+;
+; This division takes the hardware 24 clocks, and a load takes 3. Neither stops
+; the machine. Each says when its result lands, and the bundles before that do
+; other work: here they add up 21 words of memory. Every clock starts a load
+; and an add, up to three loads are on their way at once, and the division is
+; on its way behind all of them. When the sum is done, so is the division.
+;
+; How long a division takes depends on the machine and on the numbers; the
+; FPGA core needs 41 bundles for the longest ones (hw/README.md). A delay that
+; is too short still gives the right result there, but the bundle it lands in
+; waits for the divider.
+;
+; Exits with (1 + 2 + ... + 21 + 1000007 / 7) mod 256 = 241.
+
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.def WORDS 0x1000
+.data WORDS
+.u64 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21
+
+.func main(0) -> 0
+    a0  con   1000007 -> n
+    a1  con   7 -> k
+
+    a0  con   WORDS -> p
+    a1  con   0 -> sum
+
+    a0  div   %n, %k, 24 -> q               ; lands at the end of bundle 25
+    m   load  %p, 0, 8, zero, 3 -> x
+
+                                ; the division and the first load are on their way
+    m   load  %p, 8, 8, zero, 3 -> x
+
+    m   load  %p, 16, 8, zero, 3 -> x
+
+                                ; the first word has landed
+    a1  add   %sum, %x -> sum
+    m   load  %p, 24, 8, zero, 3 -> x
+
+    a0  con   WORDS -> p                    ; the old one is about to fall off
+    a1  add   %sum, %x -> sum
+    m   load  %p, 32, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 40, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 48, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 56, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 64, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 72, 8, zero, 3 -> x
+
+    a0  con   WORDS -> p                    ; the old one is about to fall off
+    a1  add   %sum, %x -> sum
+    m   load  %p, 80, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 88, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 96, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 104, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 112, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 120, 8, zero, 3 -> x
+
+    a0  con   WORDS -> p                    ; the old one is about to fall off
+    a1  add   %sum, %x -> sum
+    m   load  %p, 128, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 136, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 144, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 152, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+    m   load  %p, 160, 8, zero, 3 -> x
+
+    a1  add   %sum, %x -> sum
+
+    a1  add   %sum, %x -> sum
+
+    a1  add   %sum, %x -> sum
+
+                                ; the sum is complete, and the quotient has just landed
+    a1  add   %sum, %q -> sum
+
+    f   sys   0

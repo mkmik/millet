@@ -64,6 +64,7 @@ struct Pending {
     vals: Vec<Value>,
     /// The `ilp` record of the op that produced it, 0 when not recording.
     id: u32,
+    div: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -367,7 +368,10 @@ impl<'a> Machine<'a> {
                 let _ = writeln!(self.log, "{line}");
             }
             let val = match &op {
-                Op::Alu { op: a, a: x, b: y } => Some(match Value::poison(&[b(*x), b(*y)]) {
+                Op::Alu { op: a, a: x, b: y }
+                | Op::Div {
+                    op: a, a: x, b: y, ..
+                } => Some(match Value::poison(&[b(*x), b(*y)]) {
                     Some(p) => p,
                     None => alu(*a, b(*x).bits, b(*y).bits, pc),
                 }),
@@ -477,19 +481,21 @@ impl<'a> Machine<'a> {
                     spill,
                     alias,
                     spilled_by,
-                    mul: matches!(
-                        op,
-                        Op::Alu {
-                            op: AluOp::Mul | AluOp::Div | AluOp::Divu | AluOp::Rem | AluOp::Remu,
-                            ..
-                        }
-                    ),
+                    mul: matches!(op, Op::Alu { op: AluOp::Mul, .. } | Op::Div { .. }),
                 });
                 id = self.ilp_ops.len() as u32;
             }
             if let Some(v) = val {
                 let lat = op.latency().unwrap_or(1) as usize;
+                let div = matches!(op, Op::Div { .. });
+                if div {
+                    // one per slot: it takes the place of one still under way
+                    self.frames[depth]
+                        .pending
+                        .retain(|p| !(p.div && p.slot == slot && p.retire_at > t));
+                }
                 self.frames[depth].pending.push(Pending {
+                    div,
                     retire_at: t + lat - 1,
                     issue: t,
                     slot,
@@ -669,6 +675,7 @@ impl<'a> Machine<'a> {
                             slot: Slot::F,
                             vals: res,
                             id: fid,
+                            div: false,
                         });
                     }
                 }
@@ -694,6 +701,7 @@ impl<'a> Machine<'a> {
                             slot: Slot::F,
                             vals: vec![Value::val(v)],
                             id: fid,
+                            div: false,
                         });
                     }
                 }

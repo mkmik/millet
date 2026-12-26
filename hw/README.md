@@ -47,6 +47,13 @@ bundles later each result lands. The core only has to have each result ready
 by then. An ALU result is ready for the next bundle: it goes from one ALU
 straight to the input of either ALU, without waiting to be written first.
 
+**Slow operations run in the background.** A load, a `fill` and a `mul` take 3
+clocks and a division takes 17 to 41, and none of them stops the pipeline: a
+new bundle starts in the next clock. The core keeps the register name each
+result will go to and the number of bundles until it lands. The programmer (or
+`mspec`) fills those bundles with other work. `../examples/latency.mil` does,
+and loses no clock to its division.
+
 **The belt holds names, not values.** Values stay in three groups of 64
 registers, one group for each slot that makes results (A0, A1, M). The belt
 is 16 short register numbers. When a result drops, the numbers move by one
@@ -75,7 +82,8 @@ return cost none.
 | a call or return has more to copy than its bundle has empty A slots | 1 or 2 |
 | a return right behind a call | 1 or 2 |
 | two or more old results (loads of delay 4 and up, divisions) land in one bundle | 2 for each one more |
-| a division is not done when its bundle comes, or another one starts | up to about 40 |
+| a division was given too few bundles, or another one starts before it is done | what is missing, up to 37 for one division |
+| a division is done, but every bundle writes a result of its ALU slot | 1 |
 | `bri`, `calli` | 3 |
 | `sys`, and returning to a frame that was spilled | until the pipeline is empty, then a few steps |
 
@@ -84,7 +92,23 @@ return cost none.
 
 **Division** does two bits per clock beside the pipeline, one at a time, and
 skips leading zeros. The quotient and remainder of the same two numbers, in
-one bundle, are one division.
+one bundle, are one division. Give them delays one apart, so that they do not
+land in the same bundle.
+
+The program says in how many bundles the result lands. With at least this many
+there is no wait:
+
+| dividend | delay |
+|---|---|
+| up to 8 bits | 18 |
+| up to 24 bits | 25 |
+| any | 41 |
+
+The result is written when a bundle leaves the division's ALU slot empty. If
+none does, the core leaves one clock free for it, and the numbers above are up
+to 4 higher. With too short a delay the result is still right, but the bundle it
+lands in waits until the divider is done. That is the best a program can do if
+it needs the quotient at once: a short delay takes fewer `nop`s than a long one.
 
 **Values** are 66 bits: 64 data bits plus a 2-bit tag (plain, None, NaR). A
 NaR carries the same payload `msim` gives it — what failed, and in which
@@ -174,6 +198,10 @@ and the DRAM controller its 78.1 MHz. The last build reached 51.0 and
 82.5 MHz, so the margin is small. That is nextpnr's estimate, and the
 design has not run on a board yet. If it misbehaves there,
 `make bit CLKDIV=2` builds the core for 25 MHz.
+
+The table and the 50 MHz are from before a division carried its own delay. That
+change adds about 1% to the LUTs after synthesis, and has not been placed and
+routed yet.
 
 | program | bundles | operations | clocks | time at 50 MHz |
 |---|---|---|---|---|

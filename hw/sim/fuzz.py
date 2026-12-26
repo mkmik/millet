@@ -85,7 +85,12 @@ class Gen:
             return op << 24
         if op in (ISNAR, ISNONE):
             return op << 24 | x << 20
-        return op << 24 | x << 20 | y << 16
+        d = 0
+        if DIV <= op <= REMU:       # when it lands: often with a load, or after the next one took its place
+            d = r.choice([4, 5, 8, r.randint(4, 15), r.randint(4, 63)]) << 10
+            if self.risk(0.02):
+                d = r.randrange(4) << 10    # too soon to be legal
+        return op << 24 | x << 20 | y << 16 | d
 
     def m_op(self):
         r = self.r

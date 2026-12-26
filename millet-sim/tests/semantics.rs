@@ -1,7 +1,7 @@
 //! Focused tests for the rules the PRD calls out as subtle or high-risk.
 
 use millet_asm::asm;
-use millet_core::isa::{BrKind, Op, encode};
+use millet_core::isa::{AluOp, BrKind, Op, encode};
 use millet_core::{Config, EbbEntry, FuncEntry, Image};
 use millet_sim::{Options, Stop, run_capture};
 
@@ -250,6 +250,44 @@ fn a_load_does_not_see_a_store_issued_during_its_delay() {
     assert_eq!(exit_code(src), 7);
 }
 
+/// PRD §5.4 — a division lands when it says, behind any work issued since. A
+/// second one in its slot takes its place, which only an image can ask for.
+#[test]
+fn a_division_lands_when_it_says_unless_another_takes_its_place() {
+    let src = "
+.func main(0) -> 0
+    a0  con 84
+    a1  con 2
+
+    a0  div b1, b0, 6
+    a1  add b1, b0
+
+    a0  nop
+
+    a0  add b0, b0
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    f   sys 0
+";
+    assert_eq!(exit_code(src), 42);
+    let mut img = build(src).image;
+    img.bundles[3][0] = encode(&Op::Div {
+        op: AluOp::Rem,
+        a: 1,
+        b: 0,
+        delay: 40,
+    })
+    .unwrap();
+    // the 42 never drops, so the first add's 86 is still b0
+    let stop = run_capture(&img, Options::default()).stop;
+    assert_eq!(stop, Stop::Exit(86));
+}
+
 /// PRD §6.2 / §8.2 — latencies count bundles of the issuing frame only; a
 /// callee's execution consumes none of them.
 #[test]
@@ -346,7 +384,7 @@ fn division_by_zero_faults() {
     a0  con 1
     a1  con 0
 
-    a0  div b1, b0
+    a0  div b1, b0, 8
 
     a0  nop
 

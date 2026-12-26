@@ -136,7 +136,7 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
         else if (`C.d_slow) why = "slow return";
         else if (`C.fk_call && `C.tight) why = "spill";
         else if (`C.d_held) why = "several old results at once, or a division";
-        else if ((`C.ir_dv || `C.lr_dv) && `C.div_act) why = "a division";
+        else if ((`C.ir_dv || `C.lr_dv) && `C.div_act || `C.dv_jam) why = "a division";
         else if (`C.no_reg) why = "no free register";
         else if (`C.ret_new && `C.since != 2) why = "return right after a call";
         else if (`C.d_dead) why = "start and stop";

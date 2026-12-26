@@ -33,10 +33,10 @@ marked unused must be zero — the disassembler rejects a word that sets them.
 | `0x07` | `shr`    | A    | 1       | logical right |
 | `0x08` | `sar`    | A    | 1       | arithmetic right |
 | `0x09` | `mul`    | A    | 3       | low 64 bits |
-| `0x0a` | `div`    | A    | 8       | signed |
-| `0x0b` | `divu`   | A    | 8       | unsigned |
-| `0x0c` | `rem`    | A    | 8       | signed |
-| `0x0d` | `remu`   | A    | 8       | unsigned |
+| `0x0a` | `div`    | A    | `delay` | `b_a, b_b, delay`; signed |
+| `0x0b` | `divu`   | A    | `delay` | unsigned |
+| `0x0c` | `rem`    | A    | `delay` | signed |
+| `0x0d` | `remu`   | A    | `delay` | unsigned |
 | `0x0e` | `eq`     | A    | 1       | drops 0 or 1 |
 | `0x0f` | `ne`     | A    | 1       | |
 | `0x10` | `lt`     | A    | 1       | signed |
@@ -88,10 +88,17 @@ bundle `t` with latency `L` retires at the end of bundle `t + L - 1`. A load's
 `delay` is a latency on that same scale, so `delay 4` means the result is
 readable in bundle `t + 4`. Latencies count bundles of the issuing frame only.
 
+A division's `delay` works the same way. How long a division takes depends on
+the machine, so the program says how many bundles it has other work for. An ALU
+slot has one division under way at a time. The assembler refuses a second one
+in the same slot before the first has landed (E10); in an image, the second
+takes the first one's place, and the first result never drops.
+
 ## Slot encodings
 
 ```
 ALU 2-operand:   [op:8][b_a:4][b_b:4][unused:16]
+div/divu/rem/remu: [op:8][b_a:4][b_b:4][delay:6][unused:10]
 pick:            [op:8][b_c:4][b_t:4][b_f:4][unused:12]
 con:             [op:8][imm:24]                          ; signed
 none:            [op:8][unused:24]
@@ -113,7 +120,7 @@ calli:           [op:8][nargs:2][nres:2][b_a:4][b_b:4][b_c:4][b_target:4][unused
 `w` encodes the access width: `0`→1 byte, `1`→2, `2`→4, `3`→8. `ext` is 1 for
 sign extension. Both offsets are signed 13-bit; the store word's low bit is
 reserved zero. Load `delay` values 0–2 are illegal and rejected by both the
-assembler and the disassembler.
+assembler and the disassembler. So are division `delay` values 0–3.
 
 ## Operand metadata
 

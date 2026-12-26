@@ -145,17 +145,25 @@
     a1  con 2 -> two
 
     a0  mul %m7, %two -> p1             ; -14
-    a1  div %m7, %two -> q1             ; -3 (truncates)
+    a1  div %m7, %two, 8 -> q1          ; -3 (truncates)
 
-    a0  rem %m7, %two -> r1             ; -1 (sign of the dividend)
-    a1  divu %m7, %two -> q2
+    a0  rem %m7, %two, 8 -> r1          ; -1 (sign of the dividend)
 
-    a0  remu %m7, %two -> r2
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+
+    a0  nop
+                                        ; the bundle q1 lands in: A1 can start another
+    a1  divu %m7, %two, 10 -> q2
+
+    a0  remu %m7, %two, 8 -> r2         ; lands before q2, which is older
     a1  con 0 -> zero
 
-    a0  div %m7, %zero -> dz            ; NaR
-    a1  remu %m7, %zero -> dz2          ; NaR
-
     a0  nop
 
     a0  nop
@@ -167,9 +175,16 @@
     a0  nop
 
     a0  nop
+                                        ; r2 has landed
+    a0  div %m7, %zero, 4 -> dz         ; NaR
+
+    a0  nop
+                                        ; q2 has landed
+    a1  remu %m7, %zero, 5 -> dz2       ; NaR
 
     a0  mul %p1, %p1 -> sq              ; 196
-    a1  rem %q1, %m7 -> r3
+
+    a0  rem %q1, %m7, 8 -> r3
 
     a0  nop
 
@@ -215,7 +230,7 @@
     a0  shl %one, %s63 -> min
     a1  none -> nn
 
-    a0  div %min, %m1 -> ovf            ; signed overflow: NaR
+    a0  div %min, %m1, 8 -> ovf            ; signed overflow: NaR
     a1  add %nn, %one -> nn2            ; None propagates
 
     a0  nop

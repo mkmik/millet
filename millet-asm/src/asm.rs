@@ -632,7 +632,30 @@ impl<'a> Parser<'a> {
         };
 
         let mut target = Target::None;
-        let op = if let Some(a) = AluOp::from_mnemonic(mnem) {
+        let op = if let Some(a) = AluOp::from_mnemonic(mnem).filter(|a| a.is_div()) {
+            if n == 2 {
+                self.err(
+                    "E0",
+                    line,
+                    format!(
+                        "`{mnem}` needs a delay: how many bundles until its result lands, 4..63"
+                    ),
+                );
+                return Err(());
+            }
+            want(self, 3)?;
+            let delay = self.imm(args[2], line)?;
+            if !(4..=63).contains(&delay) {
+                self.err("E0", line, format!("division delay {delay} outside 4..63"));
+                return Err(());
+            }
+            Op::Div {
+                op: a,
+                a: self.belt(args[0], line)?,
+                b: self.belt(args[1], line)?,
+                delay: delay as u8,
+            }
+        } else if let Some(a) = AluOp::from_mnemonic(mnem) {
             want(self, 2)?;
             Op::Alu {
                 op: a,

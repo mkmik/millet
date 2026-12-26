@@ -46,7 +46,7 @@ Belt · EBBs · explicit static scheduling · multiple slots per instruction · 
 | Instruction bundle | **16 bytes**, 4 × 32-bit slots | Fixed width, no variable-length encoding |
 | Register file | none | There are no registers. That is the point. |
 
-Issue is strictly **in-order, one bundle per cycle, never stalls.** If an operand isn't ready, the program is wrong — the assembler is responsible for catching it, not the machine.
+Issue is strictly **in-order, one bundle per cycle, never stalls.** If an operand isn't ready, the program is wrong — the assembler is responsible for catching it, not the machine. (Hardware may take longer than the delay a program gave a division. Then the bundle the result lands in waits; the result is the same.)
 
 ---
 
@@ -135,13 +135,15 @@ Every operation has a **fixed, architecturally specified latency** measured in b
 | --- | --- |
 | add, sub, logical, shift, compare, `pick`, `con`, `none`, `isnar`, `isnone` | 1 |
 | mul | 3 |
-| div, rem | 8 |
+| div, rem | **programmer-specified**, 4–63 |
 | load | **programmer-specified**, 3–15 (§8.2) |
 | store, branches, `conform`, `rescue` | n/a (no result) |
 | `sys` (codes with a result) | 1 |
 | call | see §6.2 |
 
 Latencies count bundles of the issuing frame only; a callee's execution consumes none of them (§6.2).
+
+A division takes far longer than any other computation, and how long depends on the machine and on the numbers. So it says itself when its result lands, as a load does, and the bundles until then do other work. An ALU slot has one division under way at a time (§9.3 check 10).
 
 The machine does not check readiness. The assembler does, and refuses to emit code that reads a belt position that a not-yet-retired op will occupy.
 
@@ -356,6 +358,7 @@ Permitted conveniences (these do not cross the line): symbolic labels for EBBs a
 7. Scratchpad slot in range
 8. Warn on provable store/deferred-load overlap
 9. No operation still in flight at any control transfer out of an EBB (§4); warn on in-flight ops at `retn` (§6.3)
+10. No division issued in an ALU slot whose last division is still in flight (§5.4)
 
 Each check carries a stable error code (`E1`–`E9`) and a dedicated test. Checks 1 and 4 together are the assembler's whole reason to exist.
 

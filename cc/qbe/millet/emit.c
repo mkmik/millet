@@ -835,6 +835,11 @@ instructions(Blk *b)
 			outref(i->arg[0]);
 			out(", ");
 			outref(i->arg[1]);
+			/* ponytail: the shortest delay a division can have. The
+			 * core waits for what is missing. mspec could make it
+			 * longer where there is other work to do meanwhile */
+			if (INRANGE(i->op, Odiv, Ourem))
+				out(", 4");
 			break;
 		}
 		out(" -> t%d\n", t);

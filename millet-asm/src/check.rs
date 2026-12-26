@@ -18,6 +18,7 @@
 //! | E7 | scratchpad slot out of range |
 //! | E8 | (warning) store overlaps an in-flight load's delay window |
 //! | E9 | operation still in flight at a control transfer out of an EBB |
+//! | E10 | division issued while its slot's last one is still in flight |
 
 use std::collections::HashMap;
 
@@ -87,6 +88,7 @@ struct Pend {
     names: Vec<Option<u32>>,
     /// For loads: (address cell id, low byte offset, high byte offset).
     load_range: Option<(u32, i64, i64)>,
+    div: bool,
 }
 
 struct Ctx<'a> {
@@ -386,6 +388,21 @@ fn check_ebb(
                 _ => {}
             }
 
+            // E10: a slot has one division under way at a time.
+            if matches!(op, Op::Div { .. })
+                && let Some(p) = pending
+                    .iter()
+                    .find(|p| p.div && p.slot == slot && p.retire_at > t)
+            {
+                let (left, what, at) = (p.retire_at - t, &p.what, p.line);
+                let msg = format!(
+                    "slot {} is still busy with the `{what}` of line {at}, which lands {left} bundle(s) \
+                     later; use the other ALU slot, or issue this one once that has landed",
+                    slot.tag()
+                );
+                ctx.err("E10", line, msg);
+            }
+
             // Schedule the results.
             let n = op.n_results(callee_nres);
             let names: Vec<Option<u32>> = match so.results.len() {
@@ -426,6 +443,7 @@ fn check_ebb(
                     what: mnemonic(op).to_string(),
                     names,
                     load_range,
+                    div: matches!(op, Op::Div { .. }),
                 };
                 if p.retire_at == t {
                     retiring.push(p);
@@ -657,7 +675,7 @@ fn resolve_names(
 /// are just taken after this bundle's drops.
 fn each_read(op: &mut Op, visit: &mut dyn FnMut(&mut u8)) {
     match op {
-        Op::Alu { a, b, .. } => {
+        Op::Alu { a, b, .. } | Op::Div { a, b, .. } => {
             visit(a);
             visit(b);
         }

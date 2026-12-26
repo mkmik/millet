@@ -83,6 +83,11 @@ fn unrolled_sum_with_four_loads_in_flight() {
 }
 
 #[test]
+fn a_division_behind_a_sum() {
+    expect_exit("latency", 241);
+}
+
+#[test]
 fn scratchpad_round_trip_and_mul_latency() {
     expect_exit("scratch", 91);
 }

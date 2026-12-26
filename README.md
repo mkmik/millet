@@ -194,8 +194,26 @@ position on purpose.
    observe the belt at bundle entry. The exception is `conform`/`rescue`,
    which read the belt *after* this bundle's drops.
 3. **Nothing may still be in flight when control leaves an EBB.** A `mul` is
-   3 bundles, a `div` is 8, a load is however many you asked for — all of it
+   3 bundles, a load or a `div` is however many you asked for — all of it
    has to land before the branch.
+
+### Slow operations run in the background
+
+A division or a load does not stop the machine. It says how many bundles later
+its result lands, and the bundles until then do other work:
+
+```
+    a0  div   %n, %k, 24 -> q       ; the quotient lands 24 bundles on
+    m   load  %p, 0, 8, zero, 3 -> x
+
+    m   load  %p, 8, 8, zero, 3 -> x        ; goes in the very next clock
+```
+
+The number is part of the program, so the assembler knows where every result
+will be on the belt. `examples/latency.mil` adds up 21 words of memory while a
+division runs, and on the FPGA core not one clock is lost to the division
+(`hw/README.md` says how many bundles one needs there). An ALU slot has one
+division under way at a time.
 
 ## Values carry metadata
 
@@ -240,6 +258,7 @@ Full rules in PRD §8.6; the Mill sources they follow are in `MILL-NOTES.md` §3
 | `pick.mil` | `pick` as a conditional move |
 | `scratch.mil` | `spill`/`fill`, `mul` latency |
 | `sum_unrolled.mil` | four deferred loads in flight at once, no branches |
+| `latency.mil` | a division in the background, and loads and adds in front of it |
 | `strlen.mil` | a loop, `conform` on the back edge |
 | `arraysum.mil` | the same shape reshaped with `rescue` instead |
 | `memcpy.mil` | load deferred 4 bundles inside a 6-bundle body, no spills |
@@ -264,6 +283,7 @@ Each check has a stable code and a test in `millet-asm/tests/checks.rs`.
 | E7 | scratchpad slot out of range |
 | E8 | *(warning)* a store lands inside an in-flight load's delay window |
 | E9 | an operation is still in flight at a control transfer out of an EBB |
+| E10 | a division is issued while its slot's last one is still in flight |
 | E0 | syntax, encoding range, and structural errors |
 
 E9 is a warning rather than an error at `retn`, where discarding in-flight
