@@ -31,7 +31,7 @@ module dram_model #(parameter LOW = 0) (
         end
         ack   <= v[LAT];
         rdata <= d[LAT];
-        if (down) begin n <= 0; ready <= 0; v <= 0; ack <= 0; end
+        if (down) begin n = 0; ready <= 0; v <= 0; ack <= 0; end
     end
 
     initial begin : preload
