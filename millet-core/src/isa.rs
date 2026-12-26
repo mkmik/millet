@@ -241,6 +241,12 @@ pub enum Op {
     IsNone {
         a: u8,
     },
+    /// `n` results from earlier bundles land at the end of this one. If fewer
+    /// do, Nones drop in their place, before them: in the first passes of a
+    /// loop with overlapped iterations, the oldest results do not exist yet.
+    Retire {
+        n: u8,
+    },
     Load {
         addr: u8,
         offset: i16,
@@ -303,7 +309,8 @@ impl Op {
             | Op::Con { .. }
             | Op::NoneVal
             | Op::IsNar { .. }
-            | Op::IsNone { .. } => {
+            | Op::IsNone { .. }
+            | Op::Retire { .. } => {
                 matches!(slot, Slot::A0 | Slot::A1)
             }
             Op::Load { .. } | Op::Store { .. } | Op::Spill { .. } | Op::Fill { .. } => {
@@ -430,6 +437,7 @@ pub const OP_CON: u8 = 0x15;
 pub const OP_NONE: u8 = 0x16;
 pub const OP_ISNAR: u8 = 0x17;
 pub const OP_ISNONE: u8 = 0x18;
+pub const OP_RETIRE: u8 = 0x19;
 pub const OP_LOAD: u8 = 0x20;
 pub const OP_STORE: u8 = 0x21;
 pub const OP_SPILL: u8 = 0x22;
@@ -525,6 +533,13 @@ pub fn encode(op: &Op) -> Result<u32, DecodeError> {
             };
             put(&mut w, 31, 8, opc as u32);
             put(&mut w, 23, 4, *a as u32);
+        }
+        Op::Retire { n } => {
+            if !(1..=15).contains(n) {
+                return Err(DecodeError(format!("retire count {n} outside 1..15")));
+            }
+            put(&mut w, 31, 8, OP_RETIRE as u32);
+            put(&mut w, 23, 4, *n as u32);
         }
         Op::Load {
             addr,
@@ -724,6 +739,14 @@ pub fn decode(word: u32) -> Result<Op, DecodeError> {
                 Op::IsNone { a }
             }
         }
+        OP_RETIRE => {
+            unused(0x000f_ffff)?;
+            let n = f(word, 23, 4) as u8;
+            if n == 0 {
+                return Err(DecodeError("illegal retire count 0 (must be 1..15)".into()));
+            }
+            Op::Retire { n }
+        }
         OP_LOAD => {
             let delay = f(word, 19, 6) as u8;
             if !LOAD_DELAY.contains(&delay) {
@@ -874,6 +897,7 @@ pub fn format_op(op: &Op, ebb: &dyn Fn(u32) -> String, func: &dyn Fn(u16) -> Str
         Op::NoneVal => "none".into(),
         Op::IsNar { a } => format!("isnar b{a}"),
         Op::IsNone { a } => format!("isnone b{a}"),
+        Op::Retire { n } => format!("retire {n}"),
         Op::Load {
             addr,
             offset,
@@ -959,6 +983,8 @@ mod tests {
         rt(Op::NoneVal);
         rt(Op::IsNar { a: 15 });
         rt(Op::IsNone { a: 0 });
+        rt(Op::Retire { n: 1 });
+        rt(Op::Retire { n: 15 });
         rt(Op::Con { imm: -1234 });
         rt(Op::Con { imm: 0x7fffff });
         rt(Op::Con { imm: -0x800000 });
@@ -1057,6 +1083,12 @@ mod tests {
         assert!(decode(w).is_err()); // no delay at all, as before delays existed
         assert!(decode(w | 3 << 10).is_err());
         assert!(decode(w | 4 << 10).is_ok());
+    }
+
+    #[test]
+    fn a_retire_of_nothing_is_rejected() {
+        assert!(encode(&Op::Retire { n: 0 }).is_err());
+        assert!(decode((OP_RETIRE as u32) << 24).is_err());
     }
 
     #[test]

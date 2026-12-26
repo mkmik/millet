@@ -27,7 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get("WORK", os.path.join(HERE, "..", "build", "fuzz"))
 
 ADD, MUL, DIV, REMU, LAST2 = 0x01, 0x09, 0x0A, 0x0D, 0x13
-PICK, CON, NONE, ISNAR, ISNONE = 0x14, 0x15, 0x16, 0x17, 0x18
+PICK, CON, NONE, ISNAR, ISNONE, RETIRE = 0x14, 0x15, 0x16, 0x17, 0x18, 0x19
 LOAD, STORE, SPILL, FILL = 0x20, 0x21, 0x22, 0x23
 SUB, OR, SHL = 0x02, 0x04, 0x06
 LOW = "LOW" in os.environ       # the DRAM is at 0, and nothing is where it is otherwise
@@ -41,6 +41,7 @@ class Gen:
         self.p_call = r.choice([0.05, 0.2, 0.5])
         self.p_long = r.choice([0.0, 0.2, 0.7])     # loads that take 4 to 63
         self.p_div = r.choice([0.0, 0.03, 0.2])
+        self.p_ret = r.choice([0.0, 0.05, 0.3])     # retire
         self.p_a = r.choice([0.3, 0.7, 0.95])
         self.p_m = r.choice([0.1, 0.5, 0.9])
         self.reach = r.choice([3, 6, 16])           # belt positions it reads
@@ -172,6 +173,10 @@ class Gen:
                 b = [self.a_op() if r.random() < self.p_a else 0,
                      self.a_op() if r.random() < self.p_a else 0,
                      self.m_op() if r.random() < self.p_m else 0, 0]
+                if r.random() < self.p_ret:
+                    b[r.randrange(2)] = RETIRE << 24 | r.choice([1, 1, 2, 3, r.randint(1, 15)]) << 20
+                    if self.risk(0.02):
+                        b[0] = b[1] = RETIRE << 24 | r.randrange(3) << 20     # two, or none at all
                 k = r.random()
                 if e == n - 1 and (last or i > 1 and k > 0.95):
                     k = nr ^ self.risk(0.01)      # sometimes the wrong count
@@ -246,7 +251,7 @@ class Gen:
                     again = None
                 for s in range(4):
                     if r.random() < self.p_bad:
-                        b[s] = r.choice([0x19, 0x1F, 0x24, 0x2F, 0x40, 0xFF]) << 24 | r.getrandbits(24)
+                        b[s] = r.choice([0x1A, 0x1F, 0x24, 0x2F, 0x40, 0xFF]) << 24 | r.getrandbits(24)
                 self.bundles.append(b)
 
     def image(self):

@@ -692,6 +692,15 @@ impl<'a> Parser<'a> {
                         a: self.belt(args[0], line)?,
                     }
                 }
+                "retire" => {
+                    want(self, 1)?;
+                    let n = self.imm(args[0], line)?;
+                    if !(1..=15).contains(&n) {
+                        self.err("E0", line, format!("retire count {n} outside 1..15"));
+                        return Err(());
+                    }
+                    Op::Retire { n: n as u8 }
+                }
                 // `con @f` / `con &l` materialize a function or EBB table index,
                 // which is the only way a program can obtain one for `calli`
                 // and `bri`. Resolved in pass 2, like a branch target.

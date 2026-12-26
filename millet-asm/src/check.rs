@@ -4,6 +4,9 @@
 //! can be checked independently starting from its declared entry arity. The
 //! model never *invents* belt offsets — it only verifies the ones written.
 //!
+//! What is not declared is what is in flight when an EBB is entered, so that
+//! is worked out first, from the EBBs before it (`flights`).
+//!
 //! Error codes:
 //!
 //! | code | check |
@@ -17,16 +20,18 @@
 //! | E6 | call/return arity disagrees with the declaration |
 //! | E7 | scratchpad slot out of range |
 //! | E8 | (warning) store overlaps an in-flight load's delay window |
-//! | E9 | operation still in flight at a control transfer out of an EBB |
+//! | E9 | a result crosses an edge, and lands where not every way there brings \
+//!        it, without a `retire`; or it is in flight at a `bri` |
 //! | E10 | more under way in a slot than fit: one division in an ALU slot, \
 //!         eight loads of a delay over 3 in M |
+//! | E11 | `retire` with another count than the results that land there |
 
 use std::collections::HashMap;
 
 use millet_core::isa::{BrKind, Op, Slot};
 use millet_core::{Config, Image};
 
-use crate::asm::{NAMED, SrcOp};
+use crate::asm::{NAMED, SrcOp, Target};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diag {
@@ -80,17 +85,81 @@ struct Cell {
 #[derive(Clone, Debug)]
 struct Pend {
     retire_at: usize,
-    issue: usize,
+    /// Before the EBB's first bundle if it was in flight at the entry.
+    issue: isize,
     slot: Slot,
     n: usize,
+    /// How many come at least; fewer than `n` if a way into the EBB brings
+    /// fewer.
+    least: usize,
     line: usize,
     what: String,
     /// Names for the values this op will drop, in drop order.
     names: Vec<Option<u32>>,
     /// For loads: (address cell id, low byte offset, high byte offset).
     load_range: Option<(u32, i64, i64)>,
-    /// It takes one of the places in its slot (`Op::room`).
-    far: bool,
+    /// How many places it takes in each slot's room (`Op::room`).
+    far: [usize; 4],
+}
+
+/// Results in flight when control enters an EBB, landing together.
+#[derive(Clone, Debug)]
+struct Flight {
+    /// The bundle they land in, counted from the EBB's first.
+    at: usize,
+    /// How many: at least and at most, over all the ways into the EBB.
+    least: usize,
+    most: usize,
+    /// Names for them, in drop order. `most` of them.
+    names: Vec<Option<u32>>,
+    /// For messages: the oldest op among them, its line, how long ago it was.
+    what: String,
+    line: usize,
+    age: isize,
+    /// As in `Pend`: the most over all the ways.
+    /// ponytail: ways that bring loads landing at different times are added up,
+    /// so E10 may refuse a ninth load that would fit; no program needed it yet
+    far: [usize; 4],
+}
+
+/// `into`, seen as what one more way into the EBB may also bring. Where two
+/// ways bring different numbers, the oldest are the missing ones, because
+/// `retire` puts its Nones there. True if that changed `into`.
+fn merge(into: &mut Option<Vec<Flight>>, from: Vec<Flight>) -> bool {
+    let Some(have) = into else {
+        *into = Some(from);
+        return true;
+    };
+    let mut changed = false;
+    for h in have.iter_mut() {
+        let other = from.iter().find(|f| f.at == h.at);
+        let least = other.map_or(0, |f| f.least).min(h.least);
+        changed |= least != h.least;
+        h.least = least;
+        let Some(f) = other else { continue };
+        for (a, b) in h.far.iter_mut().zip(f.far) {
+            changed |= b > *a;
+            *a = b.max(*a);
+        }
+        if f.most > h.most {
+            let mut names = f.names[..f.most - h.most].to_vec();
+            names.append(&mut h.names);
+            (h.names, h.most, changed) = (names, f.most, true);
+            (h.what, h.line, h.age) = (f.what.clone(), f.line, f.age);
+        }
+        for (a, b) in h.names.iter_mut().rev().zip(f.names.iter().rev()) {
+            if a.is_some() && a != b {
+                (*a, changed) = (None, true);
+            }
+        }
+    }
+    for f in from {
+        if have.iter().all(|h| h.at != f.at) {
+            have.push(Flight { least: 0, ..f });
+            changed = true;
+        }
+    }
+    changed
 }
 
 struct Ctx<'a> {
@@ -99,6 +168,9 @@ struct Ctx<'a> {
     ebb_names: &'a [String],
     func_names: &'a [String],
     diags: Vec<Diag>,
+    /// In `flights`: a name that does not resolve may stand for a result not
+    /// known to be in flight yet, so the walk goes on to the EBB's end.
+    looking: bool,
     next_id: u32,
     /// Interned value names; a `Cell` carries an index into this.
     names: Vec<String>,
@@ -159,6 +231,7 @@ pub fn check(
         ebb_names,
         func_names,
         diags: Vec::new(),
+        looking: false,
         next_id: 0,
         names: Vec::new(),
         name_ids: HashMap::new(),
@@ -177,24 +250,15 @@ pub fn check(
         func_of_ebb[e] = cur;
     }
 
-    for (ei, ebb) in image.ebbs.iter().enumerate() {
-        let start = ebb.bundle as usize;
-        let end = image
-            .ebbs
-            .iter()
-            .map(|e| e.bundle as usize)
-            .filter(|b| *b > start)
-            .min()
-            .unwrap_or(bundles.len());
-        let args = ebb_args.get(ei).map(Vec::as_slice).unwrap_or(&[]);
+    let entry = flights(&mut ctx, bundles, ebb_args, &func_of_ebb, &mut pred);
+    for (ei, entry) in entry.iter().enumerate() {
         check_ebb(
             &mut ctx,
             ei,
-            start,
-            end,
             bundles,
-            args,
+            ebb_args,
             &func_of_ebb,
+            entry,
             &mut pred,
         );
     }
@@ -202,25 +266,100 @@ pub fn check(
     (ctx.diags, pred)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What is in flight at the entry of every EBB. Each EBB is walked with what
+/// is known so far, which says what it hands on; that goes on until nothing
+/// changes. It ends: a result gets closer to landing with every edge.
+fn flights(
+    ctx: &mut Ctx,
+    bundles: &[crate::asm::SrcBundle],
+    ebb_args: &[Vec<String>],
+    func_of_ebb: &[usize],
+    pred: &mut Prediction,
+) -> Vec<Vec<Flight>> {
+    let n = ctx.image.ebbs.len();
+    let mut entry: Vec<Option<Vec<Flight>>> = vec![None; n];
+    // A call and a `bri` bring nothing.
+    let mut todo: Vec<usize> = ctx.image.funcs.iter().map(|f| f.ebb as usize).collect();
+    for so in bundles.iter().flat_map(|b| b.ops.iter().flatten()) {
+        if let (Op::Con { imm }, Target::Ebb(_)) = (&so.op, &so.target) {
+            todo.push(*imm as usize);
+        }
+    }
+    for &e in &todo {
+        entry[e] = Some(Vec::new());
+    }
+    // These walks are not the real one: they work on a copy, and what they
+    // complain about is dropped.
+    let diags = std::mem::take(&mut ctx.diags);
+    ctx.looking = true;
+    let mut copy = bundles.to_vec();
+    let mut unreached = 0..n;
+    loop {
+        while let Some(e) = todo.pop() {
+            let (start, end) = extent(ctx.image, e, bundles.len());
+            copy[start..end].clone_from_slice(&bundles[start..end]);
+            let known = entry[e].clone().unwrap_or_default();
+            for (to, f) in check_ebb(ctx, e, &mut copy, ebb_args, func_of_ebb, &known, pred) {
+                if merge(&mut entry[to], f) && !todo.contains(&to) {
+                    todo.push(to);
+                }
+            }
+        }
+        match unreached.find(|&e| entry[e].is_none()) {
+            Some(e) => {
+                entry[e] = Some(Vec::new());
+                todo.push(e);
+            }
+            None => break,
+        }
+    }
+    ctx.diags = diags;
+    ctx.looking = false;
+    entry.into_iter().map(Option::unwrap_or_default).collect()
+}
+
+/// An EBB's bundles: from its first up to the next EBB's.
+fn extent(image: &Image, ei: usize, bundles: usize) -> (usize, usize) {
+    let start = image.ebbs[ei].bundle as usize;
+    let next = image.ebbs.iter().map(|e| e.bundle as usize);
+    (start, next.filter(|b| *b > start).min().unwrap_or(bundles))
+}
+
+/// Returns the EBBs control can go to from here, and what is in flight then.
 fn check_ebb(
     ctx: &mut Ctx,
     ei: usize,
-    start: usize,
-    end: usize,
     bundles: &mut [crate::asm::SrcBundle],
-    args: &[String],
+    ebb_args: &[Vec<String>],
     func_of_ebb: &[usize],
+    entry: &[Flight],
     pred: &mut Prediction,
-) {
+) -> Vec<(usize, Vec<Flight>)> {
     let cfg = *ctx.cfg;
+    let (start, end) = extent(ctx.image, ei, bundles.len());
+    let args = ebb_args.get(ei).map(Vec::as_slice).unwrap_or(&[]);
+    let mut edges = Vec::new();
     let arity = ctx.image.ebbs[ei].arity as usize;
     let mut belt: Belt = vec![None; cfg.belt];
     for i in 0..arity.min(cfg.belt) {
         let name = args.get(i).map(|n| ctx.intern(n));
         belt[i] = Some(ctx.fresh(name));
     }
-    let mut pending: Vec<Pend> = Vec::new();
+    let mut pending: Vec<Pend> = entry
+        .iter()
+        .map(|f| Pend {
+            retire_at: start + f.at,
+            issue: start as isize - f.age,
+            slot: Slot::A0, // no other entry lands with it
+            n: f.most,
+            least: f.least,
+            line: f.line,
+            what: f.what.clone(),
+            names: f.names.clone(),
+            load_range: None,
+            far: f.far,
+        })
+        .collect();
     let ebb_name = ctx.ebb_names[ei].clone();
     // Bundle in which each name was last shifted off the belt, so a read that
     // just missed it can say by how much.
@@ -395,9 +534,9 @@ fn check_ebb(
                 let busy = || {
                     pending
                         .iter()
-                        .filter(|p| p.far && p.slot == slot && p.retire_at > t)
+                        .filter(|p| p.far[slot.index()] > 0 && p.retire_at > t)
                 };
-                if busy().count() >= room
+                if busy().map(|p| p.far[slot.index()]).sum::<usize>() >= room
                     && let Some(p) = busy().min_by_key(|p| p.retire_at)
                 {
                     let (left, what, at) = (p.retire_at - t, &p.what, p.line);
@@ -448,16 +587,19 @@ fn check_ebb(
                         .map(|c| (c.id, *offset as i64, *offset as i64 + *width as i64)),
                     _ => None,
                 };
+                let mut far = [0; 4];
+                far[slot.index()] = op.room().is_some() as usize;
                 let p = Pend {
                     retire_at: t + lat - 1,
-                    issue: t,
+                    issue: t as isize,
                     slot,
                     n,
+                    least: n,
                     line,
                     what: mnemonic(op).to_string(),
                     names,
                     load_range,
-                    far: op.room().is_some(),
+                    far,
                 };
                 if p.retire_at == t {
                     retiring.push(p);
@@ -470,11 +612,64 @@ fn check_ebb(
         // Retire: everything scheduled for the end of this bundle, in
         // (issuing bundle, slot) order (PRD §3.1).
         let mut i = 0;
+        let (mut least, mut most, mut unsure) = (0, 0, None);
         while i < pending.len() {
             if pending[i].retire_at == t {
-                retiring.push(pending.remove(i));
+                let p = pending.remove(i);
+                (least, most) = (least + p.least, most + p.n);
+                if p.least < p.n {
+                    unsure = Some(format!("`{}` from line {}", p.what, p.line));
+                }
+                retiring.push(p);
             } else {
                 i += 1;
+            }
+        }
+        let retires: Vec<(u8, usize)> = bundles[t]
+            .ops
+            .iter()
+            .flatten()
+            .filter_map(|so| match so.op {
+                Op::Retire { n } => Some((n, so.line)),
+                _ => None,
+            })
+            .collect();
+        // After a `retn` nobody looks at this belt again.
+        let last = matches!(
+            &bundles[t].ops[Slot::F.index()],
+            Some(so) if matches!(so.op, Op::Retn { .. })
+        );
+        match retires[..] {
+            [] => {
+                if let Some(what) = unsure.filter(|_| !last) {
+                    ctx.err(
+                        "E9",
+                        bundles[t].line,
+                        format!(
+                            "{what} lands at the end of this bundle, but not on every way here: \
+                             the belt would not always be the same. Add `retire {most}`, \
+                             which drops a None for each missing result"
+                        ),
+                    );
+                }
+            }
+            [(n, line)] if n as usize != most => {
+                let least = if least < most {
+                    format!("{least} to ")
+                } else {
+                    String::new()
+                };
+                ctx.err(
+                    "E11",
+                    line,
+                    format!(
+                        "`retire {n}`, but {least}{most} result(s) from earlier bundles land here"
+                    ),
+                );
+            }
+            [_] => {}
+            [_, (_, line), ..] => {
+                ctx.err("E11", line, "one `retire` per bundle".into());
             }
         }
         retiring.sort_by_key(|p| (p.issue, p.slot));
@@ -491,8 +686,9 @@ fn check_ebb(
         if let Some(so) = bundles[t].ops[Slot::F.index()].as_mut()
             && so.op.is_reshape()
             && !resolve_names(ctx, &belt, so, &gone, &[], t)
+            && !ctx.looking
         {
-            return;
+            return edges;
         }
         if let Some(so) = &bundles[t].ops[Slot::F.index()] {
             match &so.op {
@@ -552,24 +748,37 @@ fn check_ebb(
         if let Some(so) = fop {
             match &so.op {
                 Op::Br { kind, target, .. } => {
-                    edge_check(
+                    edges.extend(edge_check(
                         ctx,
                         &belt,
                         &pending,
-                        Some(*target as usize),
+                        *target as usize,
                         so.line,
-                        &ebb_name,
-                    );
+                        t,
+                    ));
                     terminated = *kind == BrKind::Always;
                 }
                 // The target set of a `bri` is not known statically, so E2
                 // cannot run on this edge — the simulator enforces the entry
-                // arity instead. E9 still applies.
+                // arity instead. And nobody there would expect a result.
                 Op::BrI { .. } => {
-                    edge_check(ctx, &belt, &pending, None, so.line, &ebb_name);
+                    if !pending.is_empty() {
+                        let what = describe_pending(&pending);
+                        ctx.err(
+                            "E9",
+                            so.line,
+                            format!(
+                                "`bri` leaves EBB `{ebb_name}` with {what} still in flight; \
+                                 its target is not known, so every operation must retire before it"
+                            ),
+                        );
+                    }
                     terminated = true;
                 }
                 Op::Retn { .. } => {
+                    // What crossed an edge was started before anyone knew
+                    // that this is where it ends: a loop's last iterations.
+                    pending.retain(|p| p.issue >= start as isize);
                     if !pending.is_empty() {
                         let what = describe_pending(&pending);
                         ctx.warn(
@@ -596,7 +805,7 @@ fn check_ebb(
                     "unreachable bundle: the previous bundle ends control flow".into(),
                 );
             }
-            return;
+            return edges;
         }
 
         if is_last {
@@ -609,17 +818,18 @@ fn check_ebb(
                         "EBB `{ebb_name}` runs off the end of the program without a terminator"
                     ),
                 );
-                return;
+                return edges;
             }
             let target = ctx
                 .image
                 .ebb_at(t as u32 + 1)
                 .expect("bundle after an EBB must start an EBB");
             let line = fop.map(|o| o.line).unwrap_or(bundles[t].line);
-            edge_check(ctx, &belt, &pending, Some(target), line, &ebb_name);
-            return;
+            edges.extend(edge_check(ctx, &belt, &pending, target, line, t));
+            return edges;
         }
     }
+    edges
 }
 
 fn live_names(belt: &Belt) -> Vec<u32> {
@@ -771,7 +981,7 @@ fn read_check(ctx: &mut Ctx, belt: &Belt, pending: &[Pend], pos: u8, line: usize
                 mnemonic(op),
                 pend.what,
                 pend.line,
-                pend.retire_at - pend.issue
+                pend.retire_at as isize - pend.issue
             ),
         );
     } else {
@@ -787,32 +997,44 @@ fn read_check(ctx: &mut Ctx, belt: &Belt, pending: &[Pend], pos: u8, line: usize
     }
 }
 
-/// `target` is `None` for an indirect branch, whose successor set is unknown:
-/// only the in-flight check (E9) applies.
+/// The edge out of bundle `t`: the target, and what is in flight on arrival.
 fn edge_check(
     ctx: &mut Ctx,
     belt: &Belt,
     pending: &[Pend],
-    target: Option<usize>,
+    target: usize,
     line: usize,
-    from: &str,
-) {
-    if !pending.is_empty() {
-        let what = describe_pending(pending);
-        ctx.err(
-            "E9",
-            line,
-            format!(
-                "control leaves EBB `{from}` with {what} still in flight; \
-                 every operation must retire before a control transfer"
-            ),
-        );
-    }
-    let Some(target) = target else { return };
+    t: usize,
+) -> Option<(usize, Vec<Flight>)> {
     let Some(te) = ctx.image.ebbs.get(target) else {
         ctx.err("E2", line, "branch target index out of range".into());
-        return;
+        return None;
     };
+    let mut flying: Vec<&Pend> = pending.iter().collect();
+    flying.sort_by_key(|p| (p.retire_at, p.issue, p.slot));
+    let mut out: Vec<Flight> = Vec::new();
+    for p in flying {
+        let at = p.retire_at - (t + 1);
+        if out.last().is_none_or(|f| f.at != at) {
+            out.push(Flight {
+                at,
+                least: 0,
+                most: 0,
+                names: Vec::new(),
+                what: p.what.clone(),
+                line: p.line,
+                age: t as isize + 1 - p.issue,
+                far: [0; 4],
+            });
+        }
+        let f = out.last_mut().expect("just pushed");
+        f.least += p.least;
+        f.most += p.n;
+        f.names.extend(&p.names);
+        for (a, b) in f.far.iter_mut().zip(p.far) {
+            *a += b;
+        }
+    }
     let k = te.arity as usize;
     let name = ctx.ebb_names[target].clone();
     for i in 0..k.min(belt.len()) {
@@ -825,7 +1047,7 @@ fn edge_check(
                     k - 1
                 ),
             );
-            return;
+            break;
         }
     }
     // Values above the arity are *not* an error: truncation is
@@ -833,5 +1055,5 @@ fn edge_check(
     // leaves the branch condition sitting just above the carried set —
     // the reshape has to happen in the bundle before the branch, so the
     // condition cannot be anywhere else.
-    let _ = name;
+    Some((target, out))
 }

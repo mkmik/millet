@@ -111,7 +111,7 @@ module millet_core #(
     localparam [1:0] T_VAL = 2'd0, T_NONE = 2'd1, T_NAR = 2'd2;
     localparam [65:0] NONEV = {T_NONE, 64'd0};
     localparam [7:0] OP_CON = 8'h15, OP_MOV = 8'h1f,   // OP_MOV: internal, not in the ISA
-                     OP_LOAD = 8'h20, OP_STORE = 8'h21, OP_SPILL = 8'h22, OP_FILL = 8'h23;
+                     OP_RETIRE = 8'h19, OP_LOAD = 8'h20, OP_STORE = 8'h21, OP_SPILL = 8'h22, OP_FILL = 8'h23;
 
     // Fault numbers, reported in `code` when why == 2.
     localparam [7:0] F_RUNOFF = 1,   // pc past the end of the code
@@ -263,11 +263,14 @@ module millet_core #(
 
     // ---- decode, on the way into the bundle register ----
     wire [31:0] q0 = code_q[31:0], q1 = code_q[63:32], qm = code_q[95:64], qf = code_q[127:96];
-    wire        q0r = q0[31:24] != 0, q1r = q1[31:24] != 0;
+    wire        q0rt = q0[31:24] == OP_RETIRE, q1rt = q1[31:24] == OP_RETIRE;
+    wire        q0r = q0[31:24] != 0 && !q0rt, q1r = q1[31:24] != 0 && !q1rt;     // it has a result
     wire        qmld = qm[31:24] == OP_LOAD, qmfi = qm[31:24] == OP_FILL;
     wire        q0dv = q0[31:24] >= 8'h0a && q0[31:24] <= 8'h0d, q1dv = q1[31:24] >= 8'h0a && q1[31:24] <= 8'h0d;
-    wire        qill = q0[31:29] != 0 || &q0[28:27] && q0[26:24] != 0          // above 0x18
-                    || q1[31:29] != 0 || &q1[28:27] && q1[26:24] != 0
+    wire [3:0]  qrn  = q0rt ? q0[23:20] : q1[23:20];
+    wire        qill = q0[31:29] != 0 || &q0[28:27] && q0[26:25] != 0          // above 0x19
+                    || q1[31:29] != 0 || &q1[28:27] && q1[26:25] != 0
+                    || q0rt && q1rt || (q0rt || q1rt) && qrn == 0
                     || q0dv && q0[15:12] == 0 || q1dv && q1[15:12] == 0
                     || qm[31:24] != 0 && qm[31:26] != 6'b001000 || qmld && qm[19:14] < 6'd3
                     || qf[31:24] != 0 && qf[31:28] != 4'h3;
@@ -334,6 +337,8 @@ module millet_core #(
     reg            ir_resc;
     reg            a0nl, a1nl;               // an op that drops its result in this very bundle
     reg            ir_dv, ir_mls;            // has a division; a load or store
+    reg            ir_rt;                    // has a retire: ir_rn results of earlier bundles should land
+    reg [3:0]      ir_rn;
     reg [3:0]      pmx, pmy, pfx;            // belt positions, for this step
     wire [31:0]    w0 = ir_w[31:0], w1 = ir_w[63:32], wm = ir_w[95:64], wf = ir_w[127:96];
     wire [3:0]     arg0 = fk_ret || !ir_cis ? wf[21:18] : wf[19:16];
@@ -396,7 +401,7 @@ module millet_core #(
         D_BOOT = 0, D_RUN = 1, D_HELD = 2, D_LRX = 3, D_LRN = 4, D_CALLI = 5, D_RETP = 6, D_RETR = 7,
         D_RETW = 8, D_REST2 = 10, D_POP = 11, D_RES = 12, D_END = 13, D_SPILL = 14, D_SPILL1 = 15,
         D_SPILL2 = 16, D_SPILL3 = 17, D_SYS = 18, D_PAGE = 19, D_WRITE = 20, D_READ = 21, D_GETC = 22, D_PUTC = 23,
-        D_ROOM = 24, D_HALT = 25, D_DONE = 26, D_PAGE2 = 27;
+        D_ROOM = 24, D_HALT = 25, D_DONE = 26, D_PAGE2 = 27, D_RTC = 28, D_RTP = 29;
     (* fsm_encoding = "one-hot" *) reg [4:0] ds;
 
     // ---- drops: which results land at the end of this bundle, oldest first ----
@@ -453,7 +458,7 @@ module millet_core #(
     // several, for this one again: `due` says which
     reg [8:1]        due_m;
     reg [1:0]        due_d, d_late;                   // a division; a load due with it is older
-    wire             lr_next = ds != D_LRN;
+    wire             lr_next = ds != D_LRN && ds != D_RTC;
     wire             dq_j = due_d[dq_1st] ? dq_1st : !dq_1st;     // the older one of those due
     reg              ln_v, ln_more, ln_div, ln_d1;
     reg [7:0]        ln_t;
@@ -484,6 +489,21 @@ module millet_core #(
         end
     end
     wire [8:1]       ln_ohn = ln_oh & ~ld_up | {ln_oh[7:1], 1'b0} & ld_up;     // where it is after this bundle
+
+    // ---- retire: how many results are missing ----
+    // Most often none, and then it does nothing. Otherwise Nones drop first, one
+    // per clock: the missing results are older than all that land.
+    wire [2:0]       rt_few = {2'd0, lr_v} + {2'd0, pm_v[2]} + {2'd0, pa_m0[2]} + {2'd0, pa_m1[2]};   // if not lr_more
+    wire             rt_short = ir_rt && {1'b0, rt_few} < ir_rn;
+    reg [3:0]        rt_left;
+    reg [4:0]        rt_all;                          // the same with lr_more, in D_RTC
+    always @* begin
+        rt_all = {4'd0, due_d[0]} + {4'd0, due_d[1]} + {4'd0, pm_v[2]} + {4'd0, pa_m0[2]} + {4'd0, pa_m1[2]};
+        for (int i = 1; i <= 8; i = i + 1) rt_all = rt_all + {4'd0, due_m[i]};
+    end
+    always @(posedge clk)
+        if (ds == D_RTC) rt_left <= {1'b0, ir_rn} > rt_all ? ir_rn - rt_all[3:0] : 4'd0;
+        else if (rt_left != 0) rt_left <= rt_left - 1'b1;
 
     // ---- a caller's record ----
     localparam RW = 16+16+128 + FLW + 1+1+1+8+8+1 + 18*6+15+12 + 2 + PCW;
@@ -649,7 +669,9 @@ module millet_core #(
     wire        last     = ret0 || ret_bad || call_bad || fk_halt || fk_br && ir_tst != 0;
 
     wire        ret_new  = fk_ret && !ir_sret;
-    wire        ret_slow = !resident || div_mine || bg_mine || cs_full;
+    // The first copies may go to registers this bundle still reads, so the
+    // rest of it must follow at once. It does not if several old results land.
+    wire        ret_slow = !resident || div_mine || bg_mine || cs_full || ir_prq && (lr_more || ir_rt);
     wire        no_reg   = (pop & ~f0v) != 0 || fk_sys && !f1v[0];
     wire        stall    = no_reg || ir_dv && div_act || lr_wait || jam || ir_mls && zeroing || fk_call && tight
                          || ret_new && (ret_slow || since != 2'd2);
@@ -659,8 +681,9 @@ module millet_core #(
     wire d_rd   = d_run && ir_v && !ir_bad && ir_rd;
     wire d_slow = d_run && (ir_go || ir_prq) && ret_new && ret_slow && since == 2'd2;
     wire d_pre  = d_run && ir_prq && !stall;
-    wire d_held = d_run && ir_go && !stall && lr_more;               // several old results land: one at a time
-    wire fin    = d_run && ir_go && !stall && !lr_more || ds == D_HELD && !lr_wait;
+    wire d_apart = lr_more || rt_short;                              // several old results land, or Nones do: one at a time
+    wire d_held = d_run && ir_go && !stall && d_apart;
+    wire fin    = d_run && ir_go && !stall && !d_apart || ds == D_HELD && !lr_wait;
     wire fin_call = fin && fk_call;
     wire fin_ret  = fin && ret_new;
     wire fin_seq  = fin && (fk_sys || ir_sret);                      // the rest is a sequence of steps
@@ -706,6 +729,8 @@ module millet_core #(
             a1nl     <= q1r && !(q1[31:24] >= 8'h09 && q1[31:24] <= 8'h0d);
             ir_dv    <= q0dv || q1dv;
             ir_mls   <= qm[31:25] == 7'b0010000;
+            ir_rt    <= q0rt || q1rt;
+            ir_rn    <= qrn;
             a0r      <= q0r;
             a1r      <= q1r;
             a0md     <= q0[31:24] >= 8'h09 && q0[31:24] <= 8'h0d;
@@ -832,7 +857,7 @@ module millet_core #(
     end
 
     // ---- the state's next value ----
-    wire [EW-1:0] drop_e = ds == D_RES ? {2'd0, 1'b1, 2'd0, f0p[0]} : {2'd0, 1'b1, lr_t};
+    wire [EW-1:0] drop_e = ds == D_RES ? {2'd0, 1'b1, 2'd0, f0p[0]} : {2'd0, ds == D_LRX, lr_t};
     // what the belt becomes if it changes
     reg [15:0][EW-1:0] belt_n;
     reg [15:0]         ml_n;
@@ -840,11 +865,11 @@ module millet_core #(
         for (int i = 0; i < 16; i = i + 1)
             belt_n[i] = ds == D_BOOT ? NOENT
                       : ds == D_POP ? {2'd0, c_mv[i], c_mt[i]}
-                      : ds == D_LRX || ds == D_RES
+                      : ds == D_LRX || ds == D_RTP || ds == D_RES
                         ? (i == 0 ? drop_e : {older(ma[(i-1) & 15]), ds == D_RES ? mv[(i-1) & 15] : ev[(i-1) & 15], mt[(i-1) & 15]})
                       : fk_call ? argm[i] : ret_new ? retm[i] : post2[i];
         ml_n = ds == D_BOOT ? 16'd0 : ds == D_POP ? c_ml
-             : ds == D_LRX ? {el[14:0], 1'b1} : ds == D_RES ? {ml[14:0], 1'b1}
+             : ds == D_LRX || ds == D_RTP ? {el[14:0], 1'b1} : ds == D_RES ? {ml[14:0], 1'b1}
              : fk_call ? mask({3'd0, ir_n}) : ret_new ? retl : shap;
     end
     wire belt_we = fin || drop1 || ds == D_BOOT || ds == D_POP;
@@ -872,7 +897,8 @@ module millet_core #(
             if (lr_div) dq_v <= dq_v & {!lr_d1, lr_d1};
             due  <= due - 6'd1;                      // look for this bundle's once more
         end
-        if (ds == D_LRN) due <= due + 6'd1;
+        if (d_held && ir_rt) due <= due - 6'd1;      // D_RTC counts this bundle's
+        if (ds == D_LRN || ds == D_RTC) due <= due + 6'd1;
         if (ds == D_LRN || fin) begin
             lr_v <= ln_v; lr_dv <= ln_v && ln_div; lr_more <= ln_more; lr_div <= ln_div; lr_d1 <= ln_d1; lr_t <= ln_t;
             lr_oh <= fin ? ln_ohn : ln_oh;
@@ -1016,7 +1042,7 @@ module millet_core #(
         bk_t  <= wt;
     end
 
-    assign drop1 = ds == D_LRX && !lr_wait || ds == D_RES && f0v[0];
+    assign drop1 = ds == D_LRX && !lr_wait || ds == D_RTP && rt_left != 0 || ds == D_RES && f0v[0];
     assign step_done = ds == D_END;
     wire   s_more   = ds == D_READ && !s_gap && !scnt_0 && in_valid;
     wire   s_accept = s_more && s_in;
@@ -1049,10 +1075,13 @@ module millet_core #(
             D_RUN: if (d_dead) ds <= D_HALT;
                 else if (d_rd) begin if (fk_calli) ds <= D_CALLI; end
                 else if (d_slow) ds <= D_RETP;
-                else if (d_held) ds <= D_LRX;
+                else if (d_held) ds <= ir_rt ? D_RTC : D_LRX;
                 else if (fin) ds <= last ? D_HALT : fk_sys ? D_SYS : ir_sret ? D_RETW : D_RUN;
                 else if ((ir_go || ir_prq) && (starved || fk_call && tight)) ds <= D_SPILL;
             D_HELD: if (fin) ds <= last ? D_HALT : fk_sys ? D_SYS : ir_sret ? D_RETW : D_RUN;
+            // a retire: count what is missing, and drop Nones for it
+            D_RTC: ds <= D_RTP;
+            D_RTP: if (rt_left <= 4'd1) ds <= lr_more ? D_LRX : D_HELD;
             // several old results land in this bundle: its operands are named
             // already, so drop all but the last here
             D_LRX: if (drop1) ds <= D_LRN;
@@ -1284,7 +1313,7 @@ module millet_core #(
         r_evw  <= d_dead || fin && (call_bad || ret_bad || fk_br) ? 2'd2 : fin && fk_halt ? 2'd1 : 2'd0;
         r_evc  <= d_dead ? (ir_run ? F_RUNOFF : F_ILL) : step_done ? sop0[7:0]
                 : fk_halt || ret0 ? 8'd0 : ret_bad ? F_NRES : fk_br ? F_BRANGE : call_f != 0 ? call_f : F_DEPTH;
-        if (ds == D_HELD || ds == D_LRX || ds == D_LRN) begin
+        if (ds == D_HELD || ds == D_LRX || ds == D_LRN || ds == D_RTC || ds == D_RTP) begin
             for (int i = 0; i < 9; i = i + 1) r_n[i][EW-1 -: 2] <= older(r_n[i][EW-1 -: 2]);
         end else begin
             r_n[O0X] <= wsel_v ? {2'd0, 1'b1, wt} : name(p0x);

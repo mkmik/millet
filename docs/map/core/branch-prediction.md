@@ -1,0 +1,16 @@
++++
+title = "Branch prediction"
+summary = "Guesses each conditional branch from what it did before"
+aka = ["predictor", "mispredict"]
+kind = "hw"
+intent = "induced"
+research = "done"
+status = "done"
+refs = ["hw/README.md"]
++++
+
+1024 two-bit counters, chosen by the address and the last eight branches. A
+wrong guess costs 4 clocks. Jumps, calls and returns that are fetched right
+cost none; `bri` and `calli` cost 3.
+
+This is the ordinary method. The Mill's own is t8y:/core/exit-prediction.

@@ -238,17 +238,102 @@ fn e8_is_quiet_when_the_ranges_do_not_overlap() {
     );
 }
 
+/// A load that lands in the loop's own next pass; `RETIRE` marks where.
+const OVERLAPPED: &str = "
+.func main(0) -> 0
+    a0  con 0x1000 -> p
+    a1  con 3 -> n
+
+    f   conform %n, %p
+
+.ebb loop(n, p)
+    a0  con 1 -> one
+    a1  RETIRE
+    m   load %p, 0, 8, zero, 3 -> v
+    f   conform %one, %n, %p, %v
+
+    a0  sub %n, %one -> n1
+    m   store %p, 64, 8, %v
+
+    f   conform %n1, %p
+
+    f   brt %n1, loop
+
+.ebb done(0)
+    f   retn
+";
+
 #[test]
-fn e9_operation_in_flight_at_a_control_transfer() {
+fn e9_a_result_that_only_some_ways_bring_needs_a_retire() {
+    // Four bundles a pass, so with a delay of 5 it lands in the next pass's
+    // first bundle, which the first pass enters with nothing in flight.
+    let src = OVERLAPPED.replace("zero, 3", "zero, 5");
+    assert_error(&src.replace("RETIRE", "nop"), "E9");
+    assert_clean(&src.replace("RETIRE", "retire 1"));
+}
+
+#[test]
+fn e11_retire_says_how_many_results_land() {
+    let src = OVERLAPPED.replace("zero, 3", "zero, 5");
+    assert_error(&src.replace("RETIRE", "retire 2"), "E11");
+    // Here nothing lands at all.
+    assert_error(&OVERLAPPED.replace("RETIRE", "retire 1"), "E11");
     assert_error(
         "
 .func main(0) -> 0
-    a0  con 0x1000
+    a0  retire 1
+    a1  retire 1
+    f   retn
+",
+        "E11",
+    );
+}
+
+#[test]
+fn a_result_in_flight_over_more_than_one_edge() {
+    // One bundle a pass, so a load of 3 crosses two edges. The loop is the
+    // function's entry, which is one more way in, and brings nothing.
+    let src = "
+.func main(0) -> 0
+    a0  con 1
+    a1  con 0x1000
+
+    f   call poll, b0, b1
+
+    f   retn
+
+.func poll(2) -> 0
+    a0  or b0, b0
+    a1  retire 1
+    m   load b0, 0, 8, zero, 3
+    f   brt b1, poll
+
+.ebb out(0)
+    a0  retire 1
+
+    f   retn
+";
+    assert_clean(src);
+    assert_error(&src.replacen("retire 1", "nop", 1), "E9");
+    // The last load does land in `out`, the one before it perhaps not.
+    assert_error(
+        &src.replace("    a0  retire 1\n\n", "    a0  nop\n\n"),
+        "E9",
+    );
+}
+
+#[test]
+fn e9_nothing_may_be_in_flight_at_a_bri() {
+    assert_error(
+        "
+.func main(0) -> 0
+    a0  con &target
+    a1  con 0x1000
 
     m   load b0, 0, 8, zero, 5
-    f   br target
+    f   bri b1
 
-.ebb target(1)
+.ebb target(0)
     f   retn
 ",
         "E9",
@@ -333,6 +418,36 @@ fn e10_one_division_per_slot() {
         two_divisions("    a0  div b0, b0, 4").replace("    a0  nop\n\n    a0  div", "    a0  div");
     assert_error(&early, "E10");
     assert_clean(&early.replace("div b0, b0, 4", "nop\n    a1  div b0, b0, 4"));
+}
+
+#[test]
+fn e10_counts_what_the_last_pass_started() {
+    // Four bundles a pass, and a division in each.
+    let src = |delay: u32| {
+        format!(
+            "
+.func main(0) -> 0
+    a0  con 3 -> n
+    a1  con 1 -> one
+
+.ebb loop(one, n)
+    a0  div %n, %one, {delay}
+    a1  retire 1
+
+    a0  sub %n, %one -> n1
+
+    f   conform %one, %n1
+
+    f   brt %n1, loop
+
+.ebb done(0)
+    f   retn
+"
+        )
+    };
+    // it lands in the bundle the next one is issued in
+    assert_clean(&src(5));
+    assert_error(&src(6).replace("retire 1", "nop"), "E10");
 }
 
 #[test]

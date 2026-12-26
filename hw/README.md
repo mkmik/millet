@@ -82,7 +82,8 @@ return cost none.
 | a branch was guessed wrong | 4 |
 | a call or return has more to copy than its bundle has empty A slots | 1 or 2 |
 | a return right behind a call | 1 or 2 |
-| two or more old results (loads of delay 4 and up, divisions) land in one bundle | 2 for each one more |
+| two or more old results (loads of delay 4 and up, divisions) land in one bundle | 1, and 2 for each one more; with a `retire` 2 on top |
+| `retire` drops Nones, in the first passes of an overlapped loop | 2, and 1 for each None |
 | a division was given too few bundles, or another one starts before it is done | what is missing, up to 37 for one division |
 | a load from the DRAM was given too few bundles (see *Memory*) | what is missing, about 25 for a delay under 8 |
 | a division or a load from the DRAM is done, but every bundle writes a result of its slot | 1 |
@@ -275,7 +276,7 @@ also needs Icarus Verilog, and `make load` and `make flash` need openFPGALoader.
 From `hw/`:
 
 ```
-make test                             # 1. core RTL vs msim, all 47 programs; the cache; the monitor's protocol
+make test                             # 1. core RTL vs msim, all 50 programs; the cache; the monitor's protocol
 make fuzz                             #    the same on 300 random programs (SEED=, N=)
 make ddr                              #    the cache and the DRAM controller on a model of the DDR3 chip
 make top  PROG=../examples/fib.mil    # 2. the whole board design: load through the monitor, run, in RTL

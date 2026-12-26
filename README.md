@@ -193,9 +193,35 @@ position on purpose.
 2. **Nothing in a bundle can see anything else in that bundle.** All reads
    observe the belt at bundle entry. The exception is `conform`/`rescue`,
    which read the belt *after* this bundle's drops.
-3. **Nothing may still be in flight when control leaves an EBB.** A `mul` is
-   3 bundles, a load or a `div` is however many you asked for — all of it
-   has to land before the branch.
+3. **Results land when their time is up, also after a branch.** A `mul` is
+   3 bundles, a load or a `div` is however many you asked for. What has
+   not landed at a branch lands in the next block and moves the belt there.
+   If only some ways into that block bring it, `mas` asks for a `retire`.
+
+### Loops whose iterations overlap
+
+A loop does not have to finish one iteration before it starts the next.
+`memcpy_pipelined.mil` copies a byte every 2 bundles, where `memcpy.mil` needs
+6, because it stores one byte while the next one is loading:
+
+```
+.ebb mp_loop(dst, src, left, one)
+    a0  sub %left, %one -> left1
+    a1  retire 1                    ; the last pass's load lands here
+    m   load %src, 0, 1, zero, 3 -> byte
+    f   conform %left1, %one, %src, %dst, %byte
+
+    a0  add %src, %one -> src1
+    a1  add %dst, %one -> dst1
+    m   store %dst, -1, 1, %byte    ; the last pass's byte
+    f   brt %left1, mp_loop
+```
+
+In the first pass there is no earlier load. `retire 1` says that one result
+should land here, and drops a `None` because none does. Storing a `None` does
+nothing. So the first pass runs the same code as all others, and the loop
+needs nothing before or after it to start and stop. The full rule is in
+[`docs/ISA.md`](docs/ISA.md).
 
 ### Slow operations run in the background
 
@@ -271,6 +297,7 @@ Full rules in PRD §8.6; the Mill sources they follow are in `MILL-NOTES.md` §3
 | `strlen.mil` | a loop, `conform` on the back edge |
 | `arraysum.mil` | the same shape reshaped with `rescue` instead |
 | `memcpy.mil` | load deferred 4 bundles inside a 6-bundle body, no spills |
+| `memcpy_pipelined.mil` | the same copy at 2 bundles per byte: iterations overlap, `retire` starts the loop |
 | `divmod.mil` | a function returning two results |
 | `fib.mil` | recursive `fib(20)`, plus decimal printing written by hand |
 | `ackermann.mil` | `ack(2,3)`, three-way recursion across five EBBs |
@@ -291,12 +318,14 @@ Each check has a stable code and a test in `millet-asm/tests/checks.rs`.
 | E6 | call/return arity disagrees with the declaration |
 | E7 | scratchpad slot out of range |
 | E8 | *(warning)* a store lands inside an in-flight load's delay window |
-| E9 | an operation is still in flight at a control transfer out of an EBB |
+| E9 | a result lands where not every way into the EBB brings it, and there is no `retire`; or it is in flight at a `bri` |
 | E10 | a division is issued while its slot's last one is still in flight, or a ninth load with a delay over 3 while eight are |
+| E11 | `retire` with another count than the results that land there, or two in one bundle |
 | E0 | syntax, encoding range, and structural errors |
 
 E9 is a warning rather than an error at `retn`, where discarding in-flight
-results is legal (PRD §6.3).
+results is legal (PRD §6.3). There is no warning for results that came over a
+branch: they are a loop's last iterations, which nobody needs.
 
 E2 cannot see a `bri` edge and E6 cannot see a `calli`, because neither target
 is known until it executes. The simulator enforces both at the transfer: the

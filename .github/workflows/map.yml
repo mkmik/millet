@@ -1,0 +1,21 @@
+# Lints the todography map in docs/map: https://github.com/mkmik/todography
+name: map
+
+on:
+  push:
+    branches: [main]
+    paths: [docs/map/**, .github/workflows/map.yml]
+  pull_request:
+    paths: [docs/map/**, .github/workflows/map.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mkmik/todography@37dc4190b405fdb95f20f4d96f68679a4aeb4710 # v0.24.0
+        with:
+          args: --strict

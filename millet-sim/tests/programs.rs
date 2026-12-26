@@ -121,6 +121,14 @@ fn memcpy_defers_its_load_four_bundles() {
 }
 
 #[test]
+fn memcpy_pipelined_starts_a_byte_before_the_last_has_landed() {
+    assert_eq!(
+        expect_exit("memcpy_pipelined", 0),
+        "millet: a new byte every two bundles\n"
+    );
+}
+
+#[test]
 fn recursive_fib_20() {
     assert_eq!(expect_exit("fib", 0), "6765\n");
 }

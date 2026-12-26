@@ -1,0 +1,107 @@
+; pipeline.mil — loops with overlapped iterations whose results are in flight
+; over more than one branch, and where several of them land in one bundle.
+; Exits with the sum of what they stored: 3*(1+..+5) + (11+22+..+55) = 210.
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.data 0x1000                    ; a
+.u64 1, 2, 3, 4, 5
+.data 0x1100                    ; b
+.u64 10, 20, 30, 40, 50
+.data 0x1200                    ; c, then d
+.zero 512
+
+.func main(0) -> 0
+    a0  con 0x1000 -> a
+    a1  con 40 -> len
+
+    f   call triple, %a, %len
+
+    f   call vadd, %a, %len
+
+    a0  con 0x1200 -> c
+    a1  con 0x1300 -> d
+
+    f   call total, %c, %len -> x
+
+    f   call total, %d, %len -> y
+
+    a0  add %x, %y -> sum
+
+    f   sys 0
+
+; c[i] = a[i] * 3, two bundles per element. A load takes 5 bundles, so two are
+; in flight at every branch, and a mul with them. `retire 2`: a load from two
+; passes ago and a mul from the last one.
+.func triple(n, a) -> 0
+    a0  con 24 -> x
+    a1  con 8 -> eight
+
+    a0  add %n, %x -> more          ; three passes more than elements
+    a1  con 3 -> three
+
+    a0  none -> v
+    f   conform %a, %more, %eight, %three, %v
+
+.ebb tr_loop(p, n, eight, three, v)
+    a0  mul %v, %three -> prod
+    a1  retire 2
+    m   load %p, 0, 8, zero, 5 -> v
+    f   conform %eight, %three, %v, %n, %p, %prod
+
+    a0  sub %n, %eight -> n1
+    a1  add %p, %eight -> p1
+    m   store %p, 480, 8, %prod     ; c is 512 after a, and p four elements ahead
+    f   brt %n, tr_loop
+
+.ebb tr_done(0)
+    f   retn
+
+; d[i] = a[i] + b[i], three bundles per element. Both loads land in the same
+; bundle, two passes later, so the core drops them one at a time.
+.func vadd(n, a) -> 0
+    a0  con 24 -> x
+    a1  con 8 -> eight
+
+    a0  none -> sum
+    a1  add %n, %x -> more
+
+    f   conform %sum, %more, %a, %eight
+
+.ebb va_loop(sum, n, p, eight)
+    a0  sub %n, %eight -> n1
+    a1  add %p, %eight -> p1
+    m   load %p, 0, 8, zero, 8 -> a
+
+    a1  retire 2
+    m   load %p1, 248, 8, zero, 7 -> b
+    f   conform %n1, %p1, %eight, %sum, %a, %b
+
+    a0  add %a, %b -> sum1
+    m   store %p1, 736, 8, %sum     ; d is 768 after a, and p1 four elements ahead
+    f   brt %n1, va_loop
+
+.ebb va_done(0)
+    f   retn
+
+.func total(n, p) -> 1
+    a0  con 0 -> sum
+    a1  con 8 -> eight
+
+    f   conform %sum, %n, %p, %eight
+
+.ebb to_loop(sum, n, p, eight)
+    m   load %p, 0, 8, zero, 3 -> v
+    a0  sub %n, %eight -> n1
+    a1  add %p, %eight -> p1
+
+    a0  nop
+
+    a0  nop
+
+    a0  add %sum, %v -> s1
+    f   conform %s1, %n1, %p1, %eight
+
+    f   brt %n1, to_loop
+
+.ebb to_done(sum)
+    f   retn %sum

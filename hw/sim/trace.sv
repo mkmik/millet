@@ -127,7 +127,8 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
         else if (`C.ds == `C.D_BOOT || `C.ds == `C.D_HALT || `C.ds == `C.D_DONE) why = "start and stop";
         else if (`C.lr_bg && `C.bg_act && `C.ds inside {`C.D_RUN, `C.D_HELD, `C.D_LRX}) why = "a load from the DRAM";
         else if (`C.ds != `C.D_RUN)
-            why = `C.ds inside {`C.D_HELD, `C.D_LRX, `C.D_LRN} ? "several old results at once, or a division"
+            why = `C.ds inside {`C.D_RTC, `C.D_RTP} || `C.ds == `C.D_HELD && `C.ir_rt ? "missing results (retire)"
+                : `C.ds inside {`C.D_HELD, `C.D_LRX, `C.D_LRN} ? "several old results at once, or a division"
                 : `C.ds inside {`C.D_SPILL, `C.D_SPILL1, `C.D_SPILL2, `C.D_SPILL3, `C.D_ROOM} ? "spill"
                 : `C.ds == `C.D_CALLI ? "calli"
                 : `C.fk_ret ? "slow return" : "sys";
@@ -136,6 +137,7 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
         else if (`C.d_rd) why = "calli, sys";
         else if (`C.d_slow) why = "slow return";
         else if (`C.fk_call && `C.tight) why = "spill";
+        else if (`C.d_held && `C.ir_rt) why = "missing results (retire)";
         else if (`C.d_held) why = "several old results at once, or a division";
         else if ((`C.ir_dv || `C.lr_dv) && `C.div_act) why = "a division";
         else if (`C.jam) why = "a late result needs its slot";

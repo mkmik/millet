@@ -84,7 +84,13 @@ Each EBB declares an **entry arity** `k` — the number of live belt values it e
 
 The assembler verifies that **every** predecessor edge delivers exactly `k` values. This is the phi-node problem made explicit and checkable — and it's why `conform`/`rescue` exist.
 
-**No in-flight results may cross an edge.** Every operation issued in an EBB must retire before any control transfer out of it, taken or fall-through; the assembler rejects violations (§9.3 check 9). This mirrors the Mill, where the specializer forces all operations except loads to retire before any belt-carrying branch — and every Millet EBB entry is arity-declaring. The Mill's tag-and-pickup load form, which lets loads cross such edges, is a designated future extension (see `MILL-NOTES.md`).
+**Results in flight cross an edge.** A result that has not landed when a branch is taken keeps counting down, and lands in the EBB that runs next, or in one after it. This is what lets the iterations of a loop overlap: a pass starts a load, and a later pass uses it (`examples/memcpy_pipelined.mil`).
+
+The belt must be the same whichever way an EBB was reached (§3.2). A result that only some ways bring would break that: in a loop's first pass, the results of the passes before it do not exist. The bundle where such a result lands therefore needs a `retire n`, which drops a None for each of the `n` results that does not come. The Nones drop first, because the missing results are the oldest ones. The assembler works out what is in flight at each entry, and rejects a missing or wrong `retire` (§9.3 checks 9 and 11).
+
+Three transfers bring nothing: a call and a `retn`, because results belong to a frame (§6.2, §6.3), and `bri`, whose target the assembler does not know, so nothing may be in flight there.
+
+`retire` is the Mill's (`MILL-NOTES.md` §1c). The Mill puts its Nones at the front of the belt, because it drops results in another order.
 
 Functions are EBBs with an additional property: they start a new frame (§6).
 
@@ -111,7 +117,7 @@ Every slot is 32 bits. Unused slots hold `NOP` (opcode 0x00). Fixed width wastes
 
 | Slot | Ops |
 | --- | --- |
-| A0, A1 | arithmetic, logical, shift, compare, `pick`, `con`, `none`, `isnar`, `isnone` |
+| A0, A1 | arithmetic, logical, shift, compare, `pick`, `con`, `none`, `isnar`, `isnone`, `retire` |
 | M | `load`, `store`, `spill`, `fill` |
 | F | `br`, `brt`, `brf`, `call`, `retn`, `conform`, `rescue`, `sys`, `halt` |
 
@@ -137,7 +143,7 @@ Every operation has a **fixed, architecturally specified latency** measured in b
 | mul | 3 |
 | div, rem | **programmer-specified**, 4–63 |
 | load | **programmer-specified**, 3–63 (§8.2) |
-| store, branches, `conform`, `rescue` | n/a (no result) |
+| store, branches, `conform`, `rescue`, `retire` | n/a (no result) |
 | `sys` (codes with a result) | 1 |
 | call | see §6.2 |
 
@@ -187,7 +193,7 @@ retn b_x, b_y, ...                  ; 0..3 results
 
 Destroys the current frame; results are dropped onto the *caller's* belt in listed order, subject to §3.1 ordering relative to anything else retiring in the caller's call bundle.
 
-Returning while the frame's own operations are still in flight is legal; their results are silently discarded — the Mill's "dead on creation" rule. The assembler warns.
+Returning while the frame's own operations are still in flight is legal; their results are silently discarded — the Mill's "dead on creation" rule. That is how an overlapped loop ends. The assembler warns if the operation was issued in the `retn`'s own EBB, where nobody could ever have used the result.
 
 The number of results a function returns is declared and checked:
 
@@ -360,10 +366,11 @@ Permitted conveniences (these do not cross the line): symbolic labels for EBBs a
 6. Call/return arity against declarations
 7. Scratchpad slot in range
 8. Warn on provable store/deferred-load overlap
-9. No operation still in flight at any control transfer out of an EBB (§4); warn on in-flight ops at `retn` (§6.3)
+9. A result that not every way into an EBB brings lands at a `retire`; nothing is in flight at a `bri` (§4); warn on in-flight ops at `retn` (§6.3)
 10. No division issued in an ALU slot whose last division is still in flight (§5.4), and no more than eight loads with a `delay` over 3 in flight (§8.2)
+11. `retire` counts the results that land there, one `retire` per bundle (§4)
 
-Each check carries a stable error code (`E1`–`E10`) and a dedicated test. Checks 1 and 4 together are the assembler's whole reason to exist.
+Each check carries a stable error code (`E1`–`E11`) and a dedicated test. Checks 1 and 4 together are the assembler's whole reason to exist.
 
 ### 9.4 Simulator output
 
@@ -395,6 +402,7 @@ Enough to write tests that print. Nothing more.
 ALU 2-operand:   [op:8][b_a:4][b_b:4][unused:16]
 pick:            [op:8][b_c:4][b_t:4][b_f:4][unused:12]
 con:             [op:8][imm:24]
+retire:          [op:8][n:4][unused:20]                             ; n is 1..15
 load:            [op:8][b_addr:4][delay:6][w:2][ext:1][offset:11]   ; offset signed
 store:           [op:8][b_addr:4][b_val:4][w:2][offset:13][z:1]     ; offset signed, z reserved-zero
 spill/fill:      [op:8][slot:6][b_val:4][unused:14]
@@ -420,7 +428,7 @@ What is still out:
 
 - **Vectors and width metadata.** On the Mill an operation reads its width and element count from the operand; here widths are in the encoding, so the bits would be carried and never read (§8.6).
 - **Full phasing**, which is what makes single-bundle loops possible. Now the second designated extension is the first.
-- **Pickup-form loads** (`MILL-NOTES.md` §1a), which would let a load cross an arg-carrying edge. §12.9.
+- **Pickup-form loads** (`MILL-NOTES.md` §1a), for a load whose value is needed after a different number of bundles on each path.
 
 Separately, and on the tooling rather than the architecture side: the symbolic assembly layer described in §9.2, gated on having written enough raw-offset code to know what it should actually do.
 
@@ -436,7 +444,7 @@ Separately, and on the tooling rather than the architecture side: the symbolic a
 6. **Fixed 16-byte bundles.** Wasteful; a slot-mask header is the obvious density fix if bundle fetch ever matters.
 7. **Call as unbounded latency.** Fine for a simulator, meaningless for RTL. Revisit before any hardware work.
 8. ~~**Uninitialized-reads-as-zero.**~~ *Settled: it was a stand-in for NaR, and it disappeared when metadata arrived. Uninitialized reads are Nones (§8.4, §8.6).*
-9. **In-flight ops barred from crossing edges.** The strictest reading of the Mill's join rule (§4). The Mill's tag-and-pickup load form would relax it for loads; add it if deferred loads across back-edges turn out to matter in practice.
+9. ~~**In-flight ops barred from crossing edges.**~~ *Settled: they cross, and `retire` stands in for the ones that do not exist (§4). A copy loop went from 6 bundles per byte to 2.*
 
 ---
 
