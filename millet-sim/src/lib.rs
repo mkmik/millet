@@ -64,7 +64,8 @@ struct Pending {
     vals: Vec<Value>,
     /// The `ilp` record of the op that produced it, 0 when not recording.
     id: u32,
-    div: bool,
+    /// It takes one of the places in its slot (`Op::room`).
+    far: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -487,15 +488,18 @@ impl<'a> Machine<'a> {
             }
             if let Some(v) = val {
                 let lat = op.latency().unwrap_or(1) as usize;
-                let div = matches!(op, Op::Div { .. });
-                if div {
-                    // one per slot: it takes the place of one still under way
-                    self.frames[depth]
-                        .pending
-                        .retain(|p| !(p.div && p.slot == slot && p.retire_at > t));
+                if let Some(room) = op.room() {
+                    // no place left: it takes the oldest one's
+                    let pending = &mut self.frames[depth].pending;
+                    let busy = |p: &Pending| p.far && p.slot == slot && p.retire_at > t;
+                    if pending.iter().filter(|p| busy(p)).count() >= room
+                        && let Some(i) = pending.iter().position(busy)
+                    {
+                        pending.remove(i);
+                    }
                 }
                 self.frames[depth].pending.push(Pending {
-                    div,
+                    far: op.room().is_some(),
                     retire_at: t + lat - 1,
                     issue: t,
                     slot,
@@ -675,7 +679,7 @@ impl<'a> Machine<'a> {
                             slot: Slot::F,
                             vals: res,
                             id: fid,
-                            div: false,
+                            far: false,
                         });
                     }
                 }
@@ -701,7 +705,7 @@ impl<'a> Machine<'a> {
                             slot: Slot::F,
                             vals: vec![Value::val(v)],
                             id: fid,
-                            div: false,
+                            far: false,
                         });
                     }
                 }

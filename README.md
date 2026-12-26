@@ -210,10 +210,18 @@ its result lands, and the bundles until then do other work:
 ```
 
 The number is part of the program, so the assembler knows where every result
-will be on the belt. `examples/latency.mil` adds up 21 words of memory while a
-division runs, and on the FPGA core not one clock is lost to the division
-(`hw/README.md` says how many bundles one needs there). An ALU slot has one
-division under way at a time.
+will be on the belt. The machine only waits if a result is not there yet in the
+bundle it lands in. So a program that has enough other work never waits:
+
+- `examples/latency.mil` adds up 21 words of memory while a division runs. The
+  FPGA core loses no clock to the division.
+- `examples/miss.mil` loads from the board's DRAM, which takes 25 to 45
+  clocks, and calls a function while it waits. The bundles of the function do not count,
+  so a delay of 10 is enough. The core loses no clock to the DRAM.
+
+`hw/README.md` says how many bundles each needs there. A division can be given
+4 to 63 bundles and a load 3 to 63. An ALU slot has one division under way at a
+time, and a frame has eight loads with a delay over 3.
 
 ## Values carry metadata
 
@@ -259,6 +267,7 @@ Full rules in PRD §8.6; the Mill sources they follow are in `MILL-NOTES.md` §3
 | `scratch.mil` | `spill`/`fill`, `mul` latency |
 | `sum_unrolled.mil` | four deferred loads in flight at once, no branches |
 | `latency.mil` | a division in the background, and loads and adds in front of it |
+| `miss.mil` | loads from the DRAM in the background, and a call in front of them |
 | `strlen.mil` | a loop, `conform` on the back edge |
 | `arraysum.mil` | the same shape reshaped with `rescue` instead |
 | `memcpy.mil` | load deferred 4 bundles inside a 6-bundle body, no spills |
@@ -283,7 +292,7 @@ Each check has a stable code and a test in `millet-asm/tests/checks.rs`.
 | E7 | scratchpad slot out of range |
 | E8 | *(warning)* a store lands inside an in-flight load's delay window |
 | E9 | an operation is still in flight at a control transfer out of an EBB |
-| E10 | a division is issued while its slot's last one is still in flight |
+| E10 | a division is issued while its slot's last one is still in flight, or a ninth load with a delay over 3 while eight are |
 | E0 | syntax, encoding range, and structural errors |
 
 E9 is a warning rather than an error at `retn`, where discarding in-flight

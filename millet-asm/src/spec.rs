@@ -431,8 +431,8 @@ fn parse_op(
             "load" => (
                 Class::M,
                 match imm(4) {
-                    Some(d @ 3..=15) => d as usize,
-                    _ => return Err("`load` needs a delay from 3 to 15".into()),
+                    Some(d @ 3..=63) => d as usize,
+                    _ => return Err("`load` needs a delay from 3 to 63".into()),
                 },
                 1,
             ),
@@ -729,8 +729,8 @@ fn place(ops: &[GOp], m: Member) -> Placement {
     let (mut cur, mut end) = (0, 0);
     let mut last_store: Option<usize> = None;
     let mut last_spill: HashMap<usize, usize> = HashMap::new();
-    // by ALU slot, the bundle its last division lands in: one at a time (E10)
-    let mut div_lands: HashMap<usize, usize> = HashMap::new();
+    // by class and slot, the bundles its divisions and slow loads land in (E10)
+    let mut lands: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     for o in ops {
         let mut t = cur;
         // a conform reads the belt after its own bundle's drops; its fence
@@ -749,20 +749,31 @@ fn place(ops: &[GOp], m: Member) -> Placement {
             _ => {}
         }
         let c = o.class as usize;
-        let div = AluOp::from_mnemonic(&o.mnem).is_some_and(|a| a.is_div());
+        // as `Op::room`
+        let room = match o.mnem.as_str() {
+            "load" if o.lat > 3 => 8,
+            m if AluOp::from_mnemonic(m).is_some_and(|a| a.is_div()) => 1,
+            _ => usize::MAX,
+        };
         loop {
             if used.len() <= t {
                 used.resize(t + 1, [0; 3]);
             }
-            // ponytail: a division takes the bundle's next slot or waits, it
-            // does not look for another slot that is done with its last one
-            if used[t][c] < cap[c] && !(div && div_lands.get(&used[t][c]).is_some_and(|&l| l > t)) {
+            // ponytail: it takes the bundle's next slot or waits, it does not
+            // look for another slot that has room
+            let busy = lands
+                .get(&(c, used[t][c]))
+                .map_or(0, |l| l.iter().filter(|&&l| l > t).count());
+            if used[t][c] < cap[c] && busy < room {
                 break;
             }
             t += 1;
         }
-        if div {
-            div_lands.insert(used[t][c], t + o.lat - 1);
+        if room != usize::MAX {
+            lands
+                .entry((c, used[t][c]))
+                .or_default()
+                .push(t + o.lat - 1);
         }
         at.push((t, used[t][c]));
         used[t][c] += 1;
@@ -1128,6 +1139,10 @@ mod tests {
         // a slot has one division at a time (E10), so the third one waits
         let three = "    div %x, %x, 20 -> a\n    div %x, %x, 20 -> b\n    div %x, %x, 4 -> q\n";
         assert!(bundles(three) > none + 15);
+        // eight slow loads fit, and a ninth waits for the first of them
+        let loads = |n| "    load %x, 0, 8, zero, 30 -> q\n".repeat(n);
+        assert!(bundles(&loads(8)) <= none + 10);
+        assert!(bundles(&loads(9)) > none + 25);
     }
 
     #[test]

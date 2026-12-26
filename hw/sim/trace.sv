@@ -125,6 +125,7 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
         if (`C.flush) why = "mispredicted branch";
         else if (`C.fin) why = "a bundle";
         else if (`C.ds == `C.D_BOOT || `C.ds == `C.D_HALT || `C.ds == `C.D_DONE) why = "start and stop";
+        else if (`C.lr_bg && `C.bg_act && `C.ds inside {`C.D_RUN, `C.D_HELD, `C.D_LRX}) why = "a load from the DRAM";
         else if (`C.ds != `C.D_RUN)
             why = `C.ds inside {`C.D_HELD, `C.D_LRX, `C.D_LRN} ? "several old results at once, or a division"
                 : `C.ds inside {`C.D_SPILL, `C.D_SPILL1, `C.D_SPILL2, `C.D_SPILL3, `C.D_ROOM} ? "spill"
@@ -136,7 +137,8 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
         else if (`C.d_slow) why = "slow return";
         else if (`C.fk_call && `C.tight) why = "spill";
         else if (`C.d_held) why = "several old results at once, or a division";
-        else if ((`C.ir_dv || `C.lr_dv) && `C.div_act || `C.dv_jam) why = "a division";
+        else if ((`C.ir_dv || `C.lr_dv) && `C.div_act) why = "a division";
+        else if (`C.jam) why = "a late result needs its slot";
         else if (`C.no_reg) why = "no free register";
         else if (`C.ret_new && `C.since != 2) why = "return right after a call";
         else if (`C.d_dead) why = "start and stop";
@@ -147,7 +149,7 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
     end
     always @(posedge fclk) if (!`C.rst && !go) begin
         clocks++;
-        n["waiting for the DRAM"]++;
+        n["the DRAM: a load that is due too soon, or a full queue"]++;
     end
     final if ($test$plusargs("stats")) begin
         $display("%0d clocks, %0d bundles: %.3f", clocks, cyc, real'(clocks) / real'(cyc));

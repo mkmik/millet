@@ -94,6 +94,15 @@ slot has one division under way at a time. The assembler refuses a second one
 in the same slot before the first has landed (E10); in an image, the second
 takes the first one's place, and the first result never drops.
 
+Loads follow the same rule with more room. How long one takes depends on where
+the data is, so its `delay` goes from 3 to 63. A frame can have eight loads with
+a `delay` over 3 under way at a time. The assembler refuses a ninth (E10); in an
+image, the ninth takes the place of the oldest, whose result never drops. A load
+with a `delay` of 3, or a `fill`, needs no such place.
+
+Neither rule depends on how fast the machine is. If a result is not there in the
+bundle it lands in, the machine waits; the program cannot see that.
+
 ## Slot encodings
 
 ```
@@ -103,7 +112,7 @@ pick:            [op:8][b_c:4][b_t:4][b_f:4][unused:12]
 con:             [op:8][imm:24]                          ; signed
 none:            [op:8][unused:24]
 isnar/isnone:    [op:8][b_a:4][unused:20]
-load:            [op:8][b_addr:4][delay:4][w:2][ext:1][offset:13]
+load:            [op:8][b_addr:4][delay:6][w:2][ext:1][offset:11]
 store:           [op:8][b_addr:4][b_val:4][w:2][offset:13][z:1]
 spill/fill:      [op:8][slot:6][b_val:4][unused:14]       ; fill: b_val zero
 branch:          [op:8][b_cond:4][target:20]              ; EBB-table index
@@ -118,8 +127,9 @@ calli:           [op:8][nargs:2][nres:2][b_a:4][b_b:4][b_c:4][b_target:4][unused
 ```
 
 `w` encodes the access width: `0`→1 byte, `1`→2, `2`→4, `3`→8. `ext` is 1 for
-sign extension. Both offsets are signed 13-bit; the store word's low bit is
-reserved zero. Load `delay` values 0–2 are illegal and rejected by both the
+sign extension. The offsets are signed: 11 bits in a load (−1024 to 1023),
+because its delay needs the room, and 13 in a store (−4096 to 4095). The store
+word's low bit is reserved zero. Load `delay` values 0–2 are illegal and rejected by both the
 assembler and the disassembler. So are division `delay` values 0–3.
 
 ## Operand metadata
@@ -193,7 +203,7 @@ monitor.
 
 ```
 magic   "MILT"
-version u32 = 1
+version u32 = 2
 counts  u32 × 4   bundles, ebbs, funcs, data segments
 entry   u32       index into the function table
 code    bundles × 4 × u32
@@ -201,6 +211,10 @@ ebbs    each: u32 first bundle, u32 arity, u32 name length + name bytes
 funcs   each: u32 ebb index, u32 arity, u32 result count, name
 data    each: u64 load address, u32 length, bytes
 ```
+
+Version 2 gave the load word its longer `delay` and shorter `offset`. The tools
+refuse an image of version 1: its loads would mean something else. Assemble the
+program again.
 
 Source labels are carried in the image so traces and disassembly can say
 `as_loop` rather than `ebb3`. They are debug information only — nothing in

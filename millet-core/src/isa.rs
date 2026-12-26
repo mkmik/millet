@@ -11,6 +11,8 @@ pub const MAX_ARGS: usize = 3;
 pub const MAX_CONFORM: usize = 6;
 /// How many bundles a division may be given (PRD §5.4).
 pub const DIV_DELAY: std::ops::RangeInclusive<u8> = 4..=63;
+/// How many bundles a load may be given (PRD §8.2).
+pub const LOAD_DELAY: std::ops::RangeInclusive<u8> = 3..=63;
 
 /// The four slots of a bundle, in the order they appear in the bundle and in
 /// the drop-ordering rule of PRD §3.1.
@@ -215,9 +217,7 @@ pub enum Op {
         b: u8,
     },
     /// div, divu, rem, remu. Like a load, it says itself when its result
-    /// lands. An ALU slot has one division under way at a time: another one
-    /// issued before the first has landed takes its place, and the first
-    /// result never drops (the assembler refuses that, E10).
+    /// lands. See `room`.
     Div {
         op: AluOp,
         a: u8,
@@ -330,6 +330,18 @@ impl Op {
             // A call's results retire at the end of the calling bundle.
             Op::Call { .. } | Op::CallI { .. } => Some(1),
             Op::Sys(code) => (!matches!(code, 0 | 4 | 6)).then_some(1),
+            _ => None,
+        }
+    }
+
+    /// The ops that may take long, a division and a load of a delay over 3,
+    /// stay in their slot's room until they land, and this is how many fit.
+    /// One issued when the room is full takes the place of the oldest, whose
+    /// result then never drops (the assembler refuses that, E10).
+    pub fn room(&self) -> Option<usize> {
+        match self {
+            Op::Div { .. } => Some(1),
+            Op::Load { delay, .. } if delay > LOAD_DELAY.start() => Some(8),
             _ => None,
         }
     }
@@ -523,16 +535,16 @@ pub fn encode(op: &Op) -> Result<u32, DecodeError> {
         } => {
             let wc =
                 width_code(*width).ok_or_else(|| DecodeError(format!("bad load width {width}")))?;
-            if *delay < 3 || *delay > 15 {
-                return Err(DecodeError(format!("load delay {delay} outside 3..15")));
+            if !LOAD_DELAY.contains(delay) {
+                return Err(DecodeError(format!("load delay {delay} outside 3..63")));
             }
-            check_off13(*offset)?;
+            check_offset(*offset, 11)?;
             put(&mut w, 31, 8, OP_LOAD as u32);
             put(&mut w, 23, 4, *addr as u32);
-            put(&mut w, 19, 4, *delay as u32);
-            put(&mut w, 15, 2, wc);
-            put(&mut w, 13, 1, *sext as u32);
-            put(&mut w, 12, 13, *offset as u32);
+            put(&mut w, 19, 6, *delay as u32);
+            put(&mut w, 13, 2, wc);
+            put(&mut w, 11, 1, *sext as u32);
+            put(&mut w, 10, 11, *offset as u32);
         }
         Op::Store {
             addr,
@@ -542,7 +554,7 @@ pub fn encode(op: &Op) -> Result<u32, DecodeError> {
         } => {
             let wc = width_code(*width)
                 .ok_or_else(|| DecodeError(format!("bad store width {width}")))?;
-            check_off13(*offset)?;
+            check_offset(*offset, 13)?;
             put(&mut w, 31, 8, OP_STORE as u32);
             put(&mut w, 23, 4, *addr as u32);
             put(&mut w, 19, 4, *val as u32);
@@ -638,10 +650,10 @@ pub fn encode(op: &Op) -> Result<u32, DecodeError> {
     Ok(w)
 }
 
-fn check_off13(offset: i16) -> Result<(), DecodeError> {
-    if offset < -(1 << 12) || offset >= (1 << 12) {
+fn check_offset(offset: i16, bits: u32) -> Result<(), DecodeError> {
+    if offset < -(1 << (bits - 1)) || offset >= 1 << (bits - 1) {
         return Err(DecodeError(format!(
-            "offset {offset} does not fit in signed 13 bits"
+            "offset {offset} does not fit in signed {bits} bits"
         )));
     }
     Ok(())
@@ -713,18 +725,18 @@ pub fn decode(word: u32) -> Result<Op, DecodeError> {
             }
         }
         OP_LOAD => {
-            let delay = f(word, 19, 4) as u8;
-            if delay < 3 {
+            let delay = f(word, 19, 6) as u8;
+            if !LOAD_DELAY.contains(&delay) {
                 return Err(DecodeError(format!(
-                    "illegal load delay {delay} (must be 3..15)"
+                    "illegal load delay {delay} (must be 3..63)"
                 )));
             }
             Op::Load {
                 addr: f(word, 23, 4) as u8,
                 delay,
-                width: code_width(f(word, 15, 2)),
-                sext: f(word, 13, 1) == 1,
-                offset: sign_extend(f(word, 12, 13), 13) as i16,
+                width: code_width(f(word, 13, 2)),
+                sext: f(word, 11, 1) == 1,
+                offset: sign_extend(f(word, 10, 11), 11) as i16,
             }
         }
         OP_STORE => {
@@ -952,21 +964,21 @@ mod tests {
         rt(Op::Con { imm: -0x800000 });
         rt(Op::Load {
             addr: 2,
-            offset: -4000,
+            offset: -1024,
             width: 8,
             sext: false,
-            delay: 15,
+            delay: 63,
         });
         rt(Op::Load {
             addr: 0,
-            offset: 4095,
+            offset: 1023,
             width: 1,
             sext: true,
             delay: 3,
         });
         rt(Op::Store {
             addr: 5,
-            offset: -1,
+            offset: -4096,
             width: 4,
             val: 6,
         });
@@ -1022,8 +1034,21 @@ mod tests {
             .is_err()
         );
         // hand-built word with delay 2
-        let w = (OP_LOAD as u32) << 24 | 2 << 16 | 3 << 14;
+        let w = (OP_LOAD as u32) << 24 | 2 << 14 | 3 << 12;
         assert!(decode(w).is_err());
+    }
+
+    #[test]
+    fn offset_out_of_reach_rejected() {
+        let load = |offset| Op::Load {
+            addr: 0,
+            offset,
+            width: 8,
+            sext: false,
+            delay: 3,
+        };
+        assert!(encode(&load(1024)).is_err());
+        assert!(encode(&load(-1025)).is_err());
     }
 
     #[test]

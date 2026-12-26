@@ -720,16 +720,16 @@ impl<'a> Parser<'a> {
                 "load" => {
                     want(self, 5)?;
                     let addr = self.belt(args[0], line)?;
-                    let offset = self.off13(args[1], line)?;
+                    let offset = self.offset(args[1], 11, line)?;
                     let width = self.width(args[2], line)?;
                     let sext = self.ext(args[3], line)?;
                     let delay = self.imm(args[4], line)?;
-                    if !(3..=15).contains(&delay) {
+                    if !(3..=63).contains(&delay) {
                         self.err(
                             "E0",
                             line,
                             format!(
-                                "load delay {delay} outside 3..15 (0..2 are illegal encodings)"
+                                "load delay {delay} outside 3..63 (0..2 are illegal encodings)"
                             ),
                         );
                         return Err(());
@@ -754,7 +754,7 @@ impl<'a> Parser<'a> {
                     want(self, 4)?;
                     Op::Store {
                         addr: self.belt(args[0], line)?,
-                        offset: self.off13(args[1], line)?,
+                        offset: self.offset(args[1], 13, line)?,
                         width: self.width(args[2], line)?,
                         val: self.belt(args[3], line)?,
                     }
@@ -1056,13 +1056,13 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn off13(&mut self, s: &str, line: usize) -> Result<i16, ()> {
+    fn offset(&mut self, s: &str, bits: u32, line: usize) -> Result<i16, ()> {
         let v = self.imm(s, line)?;
-        if !(-(1 << 12)..(1 << 12)).contains(&v) {
+        if !(-(1 << (bits - 1))..1 << (bits - 1)).contains(&v) {
             self.err(
                 "E0",
                 line,
-                format!("offset {v} does not fit in signed 13 bits"),
+                format!("offset {v} does not fit in signed {bits} bits"),
             );
             return Err(());
         }

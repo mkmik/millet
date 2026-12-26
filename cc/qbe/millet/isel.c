@@ -243,9 +243,9 @@ truth(Ref r, int k, Fn *fn)
 	return r;
 }
 
-/* base + offset, for the offset field of loads and stores */
+/* base + offset, for the offset field of a load (11 bits) or a store (13) */
 static Ref
-addr(Ref r, Blk *b, Fn *fn)
+addr(Ref r, int bits, Blk *b, Fn *fn)
 {
 	Def *d;
 	Mem *m;
@@ -255,7 +255,7 @@ addr(Ref r, Blk *b, Fn *fn)
 	off = 0;
 	while (rtype(r) == RTmp && (int)r.val < ndef) {
 		d = &def[r.val];
-		if (req(d->base, R) || !fits(off + d->off, 13))
+		if (req(d->base, R) || !fits(off + d->off, bits))
 			break;
 		/* do not keep one more value alive for it */
 		if (d->bid != b->id && d->nuse > 1 && !req(d->base, millet_sp))
@@ -284,8 +284,8 @@ log2of(Ref r, Fn *fn)
 	return -1;
 }
 
-/* Signed division by 2^n takes 8 cycles with a `div`, 4 without: a negative
- * number needs 2^n - 1 added to round towards zero. */
+/* Signed division by 2^n takes 17 cycles or more with a `div`, 4 without: a
+ * negative number needs 2^n - 1 added to round towards zero. */
 static void
 seldiv(Ins i, int n, Fn *fn)
 {
@@ -506,11 +506,11 @@ sel(Ins i, Blk *b, Fn *fn)
 		if (isload(i.op)) {
 			if (i.op == Oload && k == Kw)
 				i.op = Oloadsw;
-			i.arg[0] = addr(i.arg[0], b, fn);
+			i.arg[0] = addr(i.arg[0], 11, b, fn);
 			emiti(i);
 		} else if (isstore(i.op)) {
 			i.arg[0] = arg(i.arg[0], i.op == Ostorel ? Kl : Kw, fn);
-			i.arg[1] = addr(i.arg[1], b, fn);
+			i.arg[1] = addr(i.arg[1], 13, b, fn);
 			emiti(i);
 		} else
 			err("instruction %s is not supported on millet",

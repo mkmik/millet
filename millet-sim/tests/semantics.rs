@@ -288,6 +288,45 @@ fn a_division_lands_when_it_says_unless_another_takes_its_place() {
     assert_eq!(stop, Stop::Exit(86));
 }
 
+/// PRD §8.2 — eight loads with a delay over 3 fit in a frame. A ninth takes
+/// the place of the oldest, which only an image can ask for.
+#[test]
+fn a_ninth_slow_load_takes_the_place_of_the_oldest() {
+    let mut src = String::from(
+        ".data 0x1050\n.u64 1, 2, 3, 4, 5, 6, 7, 8, 9\n.func main(0) -> 0\n    a0  con 0x1050\n\n",
+    );
+    for i in 0..8 {
+        src += &format!("    m   load b0, {}, 8, zero, 12\n\n", 8 * i);
+    }
+    src += &"    a0  nop\n\n".repeat(12);
+    // behind the eight results, if there are eight
+    src += "    f   conform b8\n\n    f   sys 0\n";
+    assert_eq!(exit_code(&src), 0x50);
+    let mut img = build(&src).image;
+    img.bundles[9][2] = encode(&Op::Load {
+        addr: 0,
+        offset: 64,
+        width: 8,
+        sext: false,
+        delay: 12,
+    })
+    .unwrap();
+    // 2 to 9 land, and the 1 does not
+    let stop = run_capture(&img, Options::default()).stop;
+    assert_eq!(stop, Stop::Exit(0x50));
+    // one with a delay of 3 needs no place: all nine land, and it is first
+    img.bundles[9][2] = encode(&Op::Load {
+        addr: 0,
+        offset: 64,
+        width: 8,
+        sext: false,
+        delay: 3,
+    })
+    .unwrap();
+    let stop = run_capture(&img, Options::default()).stop;
+    assert_eq!(stop, Stop::Exit(9));
+}
+
 /// PRD §6.2 / §8.2 — latencies count bundles of the issuing frame only; a
 /// callee's execution consumes none of them.
 #[test]

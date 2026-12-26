@@ -1,7 +1,8 @@
 // The way to the DRAM as it is on the board: dcache.v, UberDDR3 with Xilinx's
 // I/O cells, and Micron's model of a DDR3 chip, which checks the timing of every
 // command. The testbench plays the core: random loads and stores, of all
-// widths and at all offsets, against a copy of its own. Now and then it asks
+// widths and at all offsets, against a copy of its own. Half of the loads may
+// be put off; it checks those when their results come. Now and then it asks
 // for a page only, frees all of the memory, or resets the core for a few
 // clocks. Icarus Verilog runs it (make ddr); UberDDR3's repository has the
 // models. With FAST defined dram_model.sv is in the place of the controller and
@@ -23,7 +24,8 @@ module tb_ddr #(
     clkgate gate (.clk(cclk), .go(go), .gclk(gclk));
 
     // X: the access that comes next; Y: the one being made
-    reg         xv = 0, xst = 0, xask = 0, xfree = 0, yv = 0, yst = 0, yask = 0, yfree = 0, rst = 0;
+    reg         xv = 0, xst = 0, xask = 0, xfree = 0, yv = 0, yst = 0, yask = 0, yfree = 0, rst = 0,
+                xbg = 0, ybg = 0, xext = 0, yext = 0;
     reg  [27:0] xea = 0, yea = 0;
     reg  [1:0]  xw = 0, yw = 0;
     reg  [63:0] xd = 0, yd = 0;
@@ -35,13 +37,23 @@ module tb_ddr #(
         sd[8*l +: 8] = yd[8*((l - yea[2:0]) & 7) +: 8];
         swe[l] = ((l - yea[2:0]) & 7) < (1 << yw);
     end
+    // the loads that were put off, in order: {backed, value}
+    reg [64:0] late [0:63];
+    integer    pw = 0, pr = 0, puts = 0;
+    reg [5:0]  yt = 0;                // the number of the one in Y
     wire [63:0]  q;
+    wire         held, put, r_v, r_nar, busy_ld;
+    wire [5:0]   r_t;
+    wire [63:0]  r_q;
+    reg          r_ack = 0;
     wire         bak, slow, wb_stb, wb_we, wb_stall, wb_ack, dready;
     wire [23:0]  wb_addr;
     wire [127:0] wb_wdata, wb_rdata;
     dcache #(.LW(LW)) cache (
-        .clk(cclk), .go(go), .rst(rst), .req(yv), .st(yst), .ask(yask), .ea(yea), .span(yea[2:0] + (1 << yw) > 8),
-        .sd(sd), .swe(swe), .w1(yea[27:3] + 25'd1), .xw0(xw0[LW+2:0]), .xw1(xw1[LW+2:0]), .xo(xea[2:0]),
+        .clk(cclk), .go(go), .held(held), .rst(rst), .req(yv), .st(yst), .ask(yask), .bg((ybg || yst) && !yask),
+        .dst({yext, yw, yt}), .put(put), .r_v(r_v), .r_nar(r_nar), .r_t(r_t), .r_q(r_q), .r_ack(r_ack), .busy_ld(busy_ld),
+        .ea(yea), .span(yea[2:0] + (1 << yw) > 8), .sd(sd), .swe(swe), .w1(yea[27:3] + 25'd1),
+        .xw0(xw0[LW+2:0]), .xw1(xw1[LW+2:0]), .xo(xea[2:0]),
         .q(q), .bak(bak), .slow(slow), .free(yfree),
         .dclk(dclk), .dready(dready), .wb_stb(wb_stb), .wb_we(wb_we), .wb_addr(wb_addr), .wb_wdata(wb_wdata),
         .wb_stall(wb_stall), .wb_ack(wb_ack), .wb_rdata(wb_rdata)
@@ -141,8 +153,13 @@ module tb_ddr #(
                 want[8*i +: 8] = ref_m[yp*4096 + yoff + i];
                 if (yoff + i >= 4096) wbak = wbak && used[yp + 1];
             end
-            if (bak !== wbak) begin bad = bad + 1; $display("%h: backed %b, not %b", yea, bak, wbak); end
-            for (i = 0; i < (1 << yw) && wbak; i = i + 1)
+            if (put) begin
+                for (i = 8 << yw; i < 64; i = i + 1) want[i] = yext && want[(8 << yw) - 1];
+                late[pw & 63] = {wbak, want};
+                pw = pw + 1; puts = puts + 1;
+            end
+            else if (bak !== wbak) begin bad = bad + 1; $display("%h: backed %b, not %b", yea, bak, wbak); end
+            for (i = 0; i < (1 << yw) && wbak && !put; i = i + 1)
                 if (qf[8*((yea[2:0] + i) & 7) +: 8] !== want[8*i +: 8]) begin
                     bad = bad + 1;
                     $display("%h+%0d: read %h, not %h", yea, i, qf[8*((yea[2:0] + i) & 7) +: 8], want[8*i +: 8]);
@@ -153,8 +170,8 @@ module tb_ddr #(
             used[(yp*4096 + yoff + i) / 4096] = 1;
         end
         zst <= yv && yst && !rst; zsd <= sd; zswe <= swe; zea <= yea;
-        {yv, yst, yask, yfree, yea, yw, yd} <= {xv, xst, xask, xfree, xea, xw, xd};
-        yp <= xp; yoff <= xoff;
+        {yv, yst, yask, yfree, yea, yw, yd, ybg, yext} <= {xv, xst, xask, xfree, xea, xw, xd, xbg, xext};
+        yp <= xp; yoff <= xoff; yt <= pw[5:0];
         n = n + 1;
         oxf = xfree;
         // the next one: often near the last, often a store and then a load
@@ -170,19 +187,21 @@ module tb_ddr #(
         xask  = ($random(seed) & 15) == 0;
         xfree = ($random(seed) & 511) == 0;
         xst <= !xask && ($random(seed) & 1);
+        {xbg, xext} <= $random(seed);
         xv <= ($random(seed) & 7) != 0 && n < N;
         // after a reset, nothing for a while. If it hit a store, the memory is
         // freed then, as the monitor does for the next program: whether the
         // store was made, and whether its page is used now, is not known here
         if (rst) begin
             quiet = $random(seed) & ($random(seed) & 1 ? 63 : 3);
-            lost = yv && yst || oxf || yfree || lost;
+            lost = yv && yst || cache.st_p || oxf || yfree || lost;     // st_p: one that was put off
             yv <= 0; yfree <= 0;
             if (lost) quiet = quiet + 1;
         end
         if (quiet != 0) begin quiet = quiet - 1; xv <= 0; xfree = lost && quiet == 0; end
         if (xfree) begin xv <= 0; lost = 0; end
-        if (n == N + 4) begin
+        if (n >= N + 4 && !busy_ld) begin
+            if (pr != pw) begin bad = bad + 1; $display("%0d loads without a result", pw - pr); end
 `ifndef FAST
             if (($time - ref_t0) / (refs + 1) > 7_800_000) begin bad = bad + 1; $display("%0d refreshes in %0d ps", refs, $time - ref_t0); end
 `endif
@@ -192,18 +211,28 @@ module tb_ddr #(
     // run_ddr.sh reads this line
     task stop(input timeout);
         begin
-            $display("ddr: %0s%0d accesses, %0d resets, %0d loads checked, %0d wrong", timeout ? "timeout, " : "", n - 4, resets, loads, bad);
+            $display("ddr: %0s%0d accesses, %0d resets, %0d loads checked, %0d wrong; %0d loads put off", timeout ? "timeout, " : "", timeout ? n : N, resets, loads, bad, puts);
             $finish;
         end
     endtask
     // A reset gets the core out of any wait, so this is what notices waits that do not end by themselves.
-    // None takes more than 2400 clocks. The last third of the accesses has no resets.
+    // Clearing all pages takes 2048 clocks, and up to 15 accesses can be before it. The last third of the accesses
+    // has no resets.
     integer waited = 0;
     always @(posedge cclk) begin
-        waited = go ? 0 : waited + 1;
-        if (waited == 3000) stop(1);
+        waited = go && n < N + 4 || r_v && r_ack ? 0 : waited + 1;
+        if (waited == 6000) stop(1);
     end
     always @(posedge cclk) begin
+        r_ack <= $random(rseed) & 1;
+        if (rst) pr = pw;
+        else if (r_v && r_ack) begin
+            if (pr == pw || r_t !== pr[5:0] || r_nar === late[pr & 63][64] || !r_nar && r_q !== late[pr & 63][63:0]) begin
+                bad = bad + 1;
+                $display("load %0d, put off: got %h for %0d, backed %b, not %h", pr, r_q, r_t, !r_nar, late[pr & 63]);
+            end
+            pr = pr + 1;
+        end
         rst <= 0;
 `ifdef FAST
         dram.down <= 0;

@@ -1,6 +1,7 @@
 ; reload_dirty.mil — leaves 0x5a at 0x3008 and at 0x10003008 for
 ; reload_clean.mil not to see. `make reload` runs this one and then that one
-; on the same board.
+; on the same board. It ends while loads from the DRAM and a store to it are
+; still waiting, which the next program must not notice either.
 .member alu=2 mem=1 flow=1 belt=16 scratch=64
 
 .func main(0) -> 0
@@ -18,6 +19,15 @@
 
     m   store %q, 0, 8, %v
 
+    m   load %q, 0x40, 8, zero, 60 -> w
+
+    m   load %q, 0x80, 8, zero, 60 -> x
+
+    m   store %q, 0xc0, 8, %v
+
+    m   load %q, 0x100, 8, zero, 60 -> y
+
+    m   load %q, 0x140, 8, zero, 60 -> z
     a0  con 0 -> code
 
     f   conform %code

@@ -136,7 +136,7 @@ Every operation has a **fixed, architecturally specified latency** measured in b
 | add, sub, logical, shift, compare, `pick`, `con`, `none`, `isnar`, `isnone` | 1 |
 | mul | 3 |
 | div, rem | **programmer-specified**, 4–63 |
-| load | **programmer-specified**, 3–15 (§8.2) |
+| load | **programmer-specified**, 3–63 (§8.2) |
 | store, branches, `conform`, `rescue` | n/a (no result) |
 | `sys` (codes with a result) | 1 |
 | call | see §6.2 |
@@ -244,10 +244,13 @@ store b_addr, offset, width, b_value       → no result
 
 - `width` ∈ {1, 2, 4, 8} bytes
 - `ext` ∈ {zero, sign} for widths < 8
-- `delay` ∈ 3..15 — **the programmer chooses the latency**, and the result retires exactly that many bundles later, per §3.1. Encoded delay values 0–2 are illegal; assembler and disassembler both reject them.
-- `offset` is a signed 13-bit byte offset, for both `load` and `store` (the store encoding's spare bit is reserved-zero)
+- `delay` ∈ 3..63 — **the programmer chooses the latency**, and the result retires exactly that many bundles later, per §3.1. Encoded delay values 0–2 are illegal; assembler and disassembler both reject them.
+- `offset` is a signed byte offset: 11 bits for `load`, whose `delay` takes the other two, and 13 for `store` (whose spare bit is reserved-zero)
+- a frame has room for eight loads with a `delay` over 3 at a time (§9.3 check 10)
 
 Deferred loads are the most distinctively Mill idea surviving the cut. The programmer hoists the load far above its use and states how far. The simulator honours the declared delay exactly (no early completion, no stall) — which makes mis-scheduled code fail deterministically rather than accidentally working.
+
+The longest `delay` is long enough for the FPGA board's DRAM, where a load that misses the cache takes 25 to 45 clocks. Hardware that has no result yet in the bundle it lands in has to wait there; the program cannot tell.
 
 Store-to-load ordering within the delay window: **stores take effect at their issuing bundle's end; a load observes all stores issued in strictly earlier bundles.** A load whose delay window spans a store to the same address returns the *pre-store* value. This is a real hazard, it is the programmer's problem, and the assembler warns when it can prove overlap.
 
@@ -358,9 +361,9 @@ Permitted conveniences (these do not cross the line): symbolic labels for EBBs a
 7. Scratchpad slot in range
 8. Warn on provable store/deferred-load overlap
 9. No operation still in flight at any control transfer out of an EBB (§4); warn on in-flight ops at `retn` (§6.3)
-10. No division issued in an ALU slot whose last division is still in flight (§5.4)
+10. No division issued in an ALU slot whose last division is still in flight (§5.4), and no more than eight loads with a `delay` over 3 in flight (§8.2)
 
-Each check carries a stable error code (`E1`–`E9`) and a dedicated test. Checks 1 and 4 together are the assembler's whole reason to exist.
+Each check carries a stable error code (`E1`–`E10`) and a dedicated test. Checks 1 and 4 together are the assembler's whole reason to exist.
 
 ### 9.4 Simulator output
 
@@ -392,7 +395,7 @@ Enough to write tests that print. Nothing more.
 ALU 2-operand:   [op:8][b_a:4][b_b:4][unused:16]
 pick:            [op:8][b_c:4][b_t:4][b_f:4][unused:12]
 con:             [op:8][imm:24]
-load:            [op:8][b_addr:4][delay:4][w:2][ext:1][offset:13]   ; offset signed
+load:            [op:8][b_addr:4][delay:6][w:2][ext:1][offset:11]   ; offset signed
 store:           [op:8][b_addr:4][b_val:4][w:2][offset:13][z:1]     ; offset signed, z reserved-zero
 spill/fill:      [op:8][slot:6][b_val:4][unused:14]
 branch:          [op:8][b_cond:4][target:20]      ; EBB-table index

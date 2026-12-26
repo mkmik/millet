@@ -336,6 +336,22 @@ fn e10_one_division_per_slot() {
 }
 
 #[test]
+fn e10_eight_slow_loads() {
+    let loads = |n: usize, delay: u32, last: u32| {
+        let mut s = String::from(".func main(0) -> 0\n    a0  con 0x1000\n\n");
+        s += &format!("    m   load b0, 0, 8, zero, {delay}\n\n").repeat(n);
+        s += &format!("    m   load b0, 0, 8, zero, {last}\n\n");
+        s + &"    a0  nop\n\n".repeat(63) + "    f   halt\n"
+    };
+    assert_clean(&loads(7, 9, 63));
+    assert_error(&loads(8, 10, 4), "E10");
+    // the first lands at the end of the bundle the ninth is issued in
+    assert_clean(&loads(8, 9, 63));
+    // a delay of 3 takes no place
+    assert_clean(&loads(8, 10, 3));
+}
+
+#[test]
 fn function_arity_above_three_is_rejected() {
     assert_error(
         "
