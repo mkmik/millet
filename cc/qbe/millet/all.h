@@ -16,9 +16,12 @@ enum {
 	SPcell  = 0x1000,  /* holds the stack pointer */
 	Argv    = 0x1008,  /* main's argv: an empty name and a null pointer */
 	Data    = 0x1018,  /* where the program's data starts */
-	Ram     = 0x8000,  /* the memory the board has */
+	Ram     = 0x8000,  /* the board's block RAM */
 	Page    = 0x1000,
-	Arena   = 0x100000, /* heap and stack of a program too big for the board */
+	/* Heap and stack of a program too big for that.
+	 * ponytail: only msim has memory there. To run such a program on the
+	 * board, put it all into the DRAM, at 0x10000000. */
+	Arena   = 0x100000,
 
 	Nbelt   = 3,  /* arguments a call passes on the belt */
 };

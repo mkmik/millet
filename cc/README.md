@@ -61,11 +61,12 @@ The compiler stops with an error for each of these:
   and `mspec` needs some. Arrays do not count, they are in memory.
 - A call with fewer arguments than the function has.
 
-The FPGA has room for 1024 bundles, 32 KB of memory and calls 63 deep. A
-program with `printf` in it starts at about 540 bundles, one with `puts` at 30.
-Every program in `tests/` fits. The simulator does not have these limits: a
-program whose data does not fit into 32 KB gets a megabyte for its heap and
-stack there.
+The FPGA has room for 1024 bundles and calls 63 deep. A program with `printf`
+in it starts at about 540 bundles, one with `puts` at 30. Data, heap and stack
+have to fit into the 32 KB of block RAM at address 0: the compiler does not use
+the board's 256 MB of DRAM yet. Every program in `tests/` fits. The simulator
+does not have these limits: a program whose data does not fit into 32 KB gets a
+megabyte for its heap and stack there.
 
 ## How the code works
 
