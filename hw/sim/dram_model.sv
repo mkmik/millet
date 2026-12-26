@@ -16,6 +16,7 @@ module dram_model #(parameter LOW = 0) (
     logic [LAT:0] v = 0;
     logic [127:0] d [LAT+1];
     int           n = 0;
+    logic         down = 0;                          // tb_ddr.sv sets it: what is on its way is lost, and it starts again
 
     always @(posedge clk) begin
         n++;
@@ -30,6 +31,7 @@ module dram_model #(parameter LOW = 0) (
         end
         ack   <= v[LAT];
         rdata <= d[LAT];
+        if (down) begin n = 0; ready <= 0; v <= 0; ack <= 0; end
     end
 
     initial begin : preload

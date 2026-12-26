@@ -29,6 +29,8 @@ WORK = os.environ.get("WORK", os.path.join(HERE, "..", "build", "fuzz"))
 ADD, MUL, DIV, REMU, LAST2 = 0x01, 0x09, 0x0A, 0x0D, 0x13
 PICK, CON, NONE, ISNAR, ISNONE = 0x14, 0x15, 0x16, 0x17, 0x18
 LOAD, STORE, SPILL, FILL = 0x20, 0x21, 0x22, 0x23
+SUB, OR, SHL = 0x02, 0x04, 0x06
+LOW = "LOW" in os.environ       # the DRAM is at 0, and nothing is where it is otherwise
 
 
 class Gen:
@@ -113,6 +115,28 @@ class Gen:
         if not 0x30 <= b[3] >> 24 <= 0x32:
             b[3] = 0
 
+    def dram(self, sys):
+        """Make the bundles before leave a DRAM address in b1: where a page
+        starts, or a 32 KB block, or where the DRAM starts or ends. For a sys,
+        b2 is a length, and half of the time that many bytes end there."""
+        r = self.r
+        pre = self.bundles[-3:] if sys else self.bundles[-2:]
+        for b in pre:
+            b[2] = 0
+            if not 0x30 <= b[3] >> 24 <= 0x32:
+                b[3] = 0
+        page = r.choice([0x10000, 0x10001, 0x10008, 0x10010, 0x20000])
+        pre[0][0], pre[0][1] = self.con(page), self.con(12)
+        pre[1][0] = SHL << 24 | 1 << 20 | 0 << 16
+        if sys:
+            pre[1][1] = self.con(r.choice([0, 1, 3, 7, 8, 9, 30, 200]))
+            pre[2][0] = SUB << 24 | 1 << 20 if page == 0x20000 or page != 0x10000 and r.random() < 0.5 \
+                else OR << 24 | 1 << 20 | 1 << 16
+            pre[2][1] = self.con(sys - 1)
+        else:
+            pre[1][1] = self.con(r.getrandbits(16))
+        return page
+
     def call(self, f):
         """A call to a later function (so that every chain ends)."""
         r = self.r
@@ -135,6 +159,7 @@ class Gen:
         for e in range(n):
             arity = ar if e == 0 else r.choice([0, 2, 5, 9, 16])
             self.ebbs.append((len(self.bundles), arity))
+            again = None
             for i in range(lens[e]):
                 last = i == lens[e] - 1
                 b = [self.a_op() if r.random() < self.p_a else 0,
@@ -169,6 +194,22 @@ class Gen:
                     m = r.randint(1, 6)
                     b[3] = (0x34 + m) << 24 | self.operands(m, 20) if r.random() < 0.6 \
                         else 0x3B << 24 | r.getrandbits(16) << 8
+                elif not LOW and i > 1 and k < self.p_call + 0.36 and r.random() < 0.7:
+                    page = self.dram(False)
+                    off = r.choice([-9, -8, -4, -2, -1, 0, 1, 2, 60, 64, r.randrange(-4096, 4080)])
+                    w = r.randrange(4)
+                    # no store outside the DRAM
+                    there = off >= 0 if page == 0x10000 else page != 0x20000 or off + (1 << w) <= 0
+                    b[0] = b[1] = 0
+                    if there and r.random() < 0.7:
+                        b[2] = STORE << 24 | 1 << 20 | w << 14 | (off & 0x1FFF) << 1    # b0 at b1
+                    else:
+                        b[2] = LOAD << 24 | 1 << 20 | 3 << 16 | w << 14 | off & 0x1FFF
+                    again = off + r.choice([0, 0, 1, -1, 2])
+                elif not LOW and i > 2 and k < self.p_call + 0.40:
+                    sys = r.choice([1, 2, 2])               # read, write, write; sys 2 and 1
+                    self.dram(sys)
+                    b[3] = 0x3C << 24 | (3 - sys) << 16
                 elif i > 0 and k < self.p_call + 0.33 and not self.risk(0.3):
                     self.before(self.con(r.getrandbits(7)), self.con(r.choice([0x1000, 0x1FFB, 0x7FF8])))
                     if r.random() < 0.7:        # a store that has its operands, or putc, getc
@@ -183,6 +224,9 @@ class Gen:
                     b[3] = 0x3C << 24 | r.choice([1, 1, 3, 4, 5]) << 16
                 elif self.risk(0.005):
                     b[3] = r.choice([0x3D << 24, 0x3C << 24, 0x3C << 24 | 9 << 16])
+                if again is not None and b[0] | b[1]:       # the bundle after: the same place
+                    b[2] = LOAD << 24 | 1 << 20 | 3 << 16 | r.randrange(4) << 14 | r.getrandbits(1) << 13 | again & 0x1FFF
+                    again = None
                 for s in range(4):
                     if r.random() < self.p_bad:
                         b[s] = r.choice([0x19, 0x1F, 0x24, 0x2F, 0x40, 0xFF]) << 24 | r.getrandbits(24)
@@ -211,7 +255,7 @@ def one(sim, bins, seed):
     g = Gen(seed)
     if len(g.bundles) > 1024:
         shutil.rmtree(d)
-        return None, 0, {}
+        return None, 0, {}, False
     with open(at("p.mimg"), "wb") as f:
         f.write(g.image())
     with open(at("stdin"), "wb") as f:
@@ -232,8 +276,9 @@ def one(sim, bins, seed):
     got = open(at("hw.trace")).read().splitlines()
     hw = open(at("hw.status")).read().strip()
     out = open(at("hw.out"), "rb").read()
-    # the hardware has fewer frames and less memory than msim
-    short = hw.startswith(("fault 8 ", "fault 10 "))
+    # the hardware has fewer frames and less memory than msim; but a program
+    # that avoids faults only stores where there is memory
+    short = hw.startswith("fault 8 ") or hw.startswith("fault 10 ") and not g.safe
     err = None
     for i, (a, b) in enumerate(zip(want, got)):
         if a != b:
@@ -249,27 +294,28 @@ def one(sim, bins, seed):
     if err:
         with open(at("ref.trace"), "w") as f:
             f.write("\n".join(want) + "\n")
-        return f"seed {seed}: {err}", len(got), clocks
+        return f"seed {seed}: {err}", len(got), clocks, short
     shutil.rmtree(d)
-    return None, len(got), clocks
+    return None, len(got), clocks, short
 
 
 def main():
     sim, bins, first, count = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
     jobs = int(sys.argv[5]) if len(sys.argv) > 5 else 4
-    bad = bundles = 0
+    bad = bundles = cut = 0
     where = collections.Counter()
     with ThreadPoolExecutor(jobs) as ex:
-        for err, n, clocks in ex.map(lambda s: one(sim, bins, s), range(first, first + count)):
+        for err, n, clocks, short in ex.map(lambda s: one(sim, bins, s), range(first, first + count)):
             bundles += n
+            cut += short
             where.update(clocks)
             if err:
                 bad += 1
                 if bad <= 20:
                     print(err, flush=True)
-    print(f"fuzz: {count} programs, {bundles} bundles, {bad} failed")
+    print(f"fuzz: {count} programs, {bundles} bundles, {bad} failed, {cut} cut short by the hardware's limits")
     print("clocks spent on: " + ", ".join(f"{w} {n}" for w, n in where.most_common()))
-    sys.exit(bad != 0)
+    sys.exit(bad != 0 or cut > count // 4)      # more than a quarter: the hardware does not run them
 
 
 if __name__ == "__main__":

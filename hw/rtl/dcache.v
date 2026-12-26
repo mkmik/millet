@@ -3,8 +3,9 @@
 // A write-back cache, direct mapped, 2^LW lines of 64 bytes, between
 // millet_core and a DRAM controller with a 128-bit Wishbone port on a clock of
 // its own (dclk). An access to a line that is here costs nothing, one to two
-// lines that are here 4 clocks. For any other, `go` drops: the core's clock stops (clkgate below) until the line
-// has come, so the core itself never has to know that DRAM is slow.
+// lines that are here 3 clocks. For any other, `go` drops: the core's clock
+// stops (clkgate below) until the line has come, so the core itself never has
+// to know that DRAM is slow.
 //
 // It also keeps the promise that memory a program has not used yet is
 // "unbacked", and reads as zero once it is: one bit per 4 KB page says whether
@@ -14,7 +15,8 @@
 //
 // `rst` lets the core go on, so that a reset reaches it while it waits, even
 // for a DRAM that never comes up. The access it waited for is then given up
-// at the next step where that is safe.
+// at the next step where that is safe. If it was the first store to a page,
+// the page may stay behind as used, and zero.
 `default_nettype none
 module dcache #(
     parameter LW = 8,
@@ -47,8 +49,8 @@ module dcache #(
 );
     localparam AW = LW + 3;           // 8-byte words in the cache
     localparam TW = 22 - LW;          // tag bits
-    localparam [3:0] IDLE = 0, LOOK = 1, CHECK = 2, ZERO = 3, MISS = 4, EVICT = 5, WAIT = 6, FILL = 7,
-                     NEXT = 8, DONE = 9, CLEAR = 10;
+    localparam [3:0] IDLE = 0, LOOK = 1, CHECK = 2, ZERO = 3, EVICT = 4, WAIT = 5, FILL = 6, NEXT = 7,
+                     DONE = 8, CLEAR = 9, LEAVE = 10;
     (* fsm_encoding = "none" *) reg [3:0] s = IDLE;    // recoding it loses the initial value
 
     reg  [21:0]   cur;                // the line being looked at; ea's, then w1's
@@ -58,7 +60,7 @@ module dcache #(
     reg           gone = 0;           // a reset took the core away from this access
     wire          live = req && !gone;
     reg           ev;                 // wbuf holds a line to write
-    reg  [3:0]    n;                  // counts words
+    reg  [3:0]    n;                  // counts words, or pairs of them
     reg  [10:0]   zi = 0;             // counts what CLEAR clears
     wire [LW-1:0] ci  = cur[LW-1:0];
     wire [15:0]   cpg = cur[21:6];    // its page
@@ -78,8 +80,8 @@ module dcache #(
     // ---- tags: read with the address in X, so that Y knows at once ----
     reg  [TW:0]   tags [0:(1<<LW)-1];                  // {valid, tag}
     reg  [TW:0]   tag_q;
-    wire          looking = s != IDLE && s != DONE;    // the tag and page of cur, not X's
-    wire          fill_last = s == FILL && n == 4'd7;
+    wire          looking = s != IDLE && s != DONE && s != LEAVE;    // the tag and page of cur, not X's
+    wire          fill_last = s == FILL && n == 4'd3;
     wire [LW-1:0] tag_wa = s == CLEAR ? zi[LW-1:0] : ci;
     always @(posedge clk) begin
         tag_q <= tags[looking ? ci : xw0[AW-1:3]];
@@ -94,7 +96,7 @@ module dcache #(
 
     // ---- the lines that differ from the DRAM ----
     (* ram_style = "distributed" *) reg dirty [0:(1<<LW)-1];
-    wire          set_d = st && (req && s == IDLE && hit1 || live && s == NEXT);
+    wire          set_d = st && (req && s == IDLE && hit1 || live && (s == NEXT || s == CHECK && chit));
     wire [LW-1:0] dirty_wa = s == IDLE ? ea[6 +: LW] : ci;
     always @(posedge clk) if (set_d || fill_last) dirty[dirty_wa] <= set_d;
 
@@ -110,77 +112,74 @@ module dcache #(
     end
 
     // ---- data: eight byte lanes, as in the core ----
-    reg  [AW-1:0]  line_w;                             // EVICT: the word to read
+    // A line goes out a word at a time, while the new one is being read, and
+    // comes in two at a time: the port that reads can also write.
     wire [127:0]   rb_q;
     wire           filling = s == FILL;
-    wire [63:0]    fd = z ? 64'd0 : n[0] ? rb_q[127:64] : rb_q[63:0];
+    wire [127:0]   fd = z ? 128'd0 : rb_q;
+    wire [AW-1:0]  line_w = {ci, filling ? {n[1:0], 1'b0} : n[2:0]};
     genvar g;
     generate for (g = 0; g < 8; g = g + 1) begin : lane
         reg  [7:0] m [0:(1<<AW)-1];
         reg  [7:0] mq;
         wire       y1 = g < ea[2:0];                   // this lane is in the next word
         wire [AW-1:0] ya = y1 ? w1[AW-1:0] : w0[AW-1:0];
-        wire [AW-1:0] ra = s == NEXT ? ya : s == EVICT ? line_w : g < xo ? xw1 : xw0;
-        wire [AW-1:0] wa = filling ? {ci, n[2:0]} : ya;
+        wire [AW-1:0] ra = s == NEXT || s == CHECK ? ya : s == EVICT || filling ? line_w : g < xo ? xw1 : xw0;
+        wire [AW-1:0] wa = filling ? line_w | 1'b1 : ya;
         wire       we = filling || req && st && swe[g] && (s == IDLE && hit || s == DONE);
         always @(posedge clk) begin
             mq <= m[ra];
-            if (we) m[wa] <= filling ? fd[8*g +: 8] : sd[8*g +: 8];
+            if (filling) m[ra] <= fd[8*g +: 8];
         end
+        always @(posedge clk) if (we) m[wa] <= filling ? fd[64+8*g +: 8] : sd[8*g +: 8];
         assign q[8*g +: 8] = mq;
     end endgenerate
 
     // ---- to the dclk side and back ----
     always @(posedge clk) done_s <= {done_s[0], done_t};
-    (* ram_style = "distributed" *) reg [127:0] wbuf [0:3];   // a line on its way out
+    (* ram_style = "distributed" *) reg [127:0] wbuf [0:7];   // a line on its way out, and one of zeros
     (* ram_style = "distributed" *) reg [127:0] rbuf [0:3];   // ... and in
-    assign rb_q = rbuf[n[2:1]];
+    assign rb_q = rbuf[n[1:0]];
     // EVICT: word n-1 has been read
     reg  [63:0]  ev_lo;
     reg  [21:0]  ev_a;
     wire [2:0]   ev_n = n[2:0] - 3'd1;
     always @(posedge clk) if (s == EVICT) begin
         if (!ev_n[0]) ev_lo <= q;
-        if (n != 0 && ev_n[0]) wbuf[ev_n[2:1]] <= {q, ev_lo};
+        if (n != 0 && ev_n[0]) wbuf[{1'b0, ev_n[2:1]}] <= {q, ev_lo};
     end
 
     reg          free_p = 0;                           // free came while an access was being given up
-    wire [3:0]   idle = free || free_p ? CLEAR : IDLE;
     always @(posedge clk) begin
         n <= n + 1'b1;
-        gone <= s != IDLE && (gone || !req);
-        free_p <= s != CLEAR && s != IDLE && (free_p || free);
+        gone <= s != IDLE && s != LEAVE && (gone || !req);
+        free_p <= s != CLEAR && (free_p || free);
         case (s)
-            IDLE: begin
-                second <= two && hit1;
-                cur <= two && hit1 ? w1[24:3] : ea[27:6];
+            // LEAVE: after an access that was given up. What tag_q and q hold is
+            // not for the request that may be waiting by now, so that one looks.
+            IDLE, LEAVE: begin
+                second <= two && hit1 && s == IDLE;
+                cur <= two && hit1 && s == IDLE ? w1[24:3] : ea[27:6];
                 backed <= 1'b1;
-                if (free) s <= CLEAR;
-                else if (req && !hit) s <= LOOK;
+                s <= free || free_p ? CLEAR : go ? IDLE : LOOK;
             end
             LOOK: s <= CHECK;                          // tag and page are being read
             CHECK: begin
-                z <= !pg_q[cpg[4:0]];
-                if (!live) s <= idle;
-                else if (chit) s <= ask ? DONE : NEXT;
-                else if (!pg_q[cpg[4:0]] && !st) begin backed <= 1'b0; s <= DONE; end
-                else s <= ask ? DONE : MISS;
-            end
-            // ask for the line, and save the one it replaces while waiting
-            MISS: begin
                 n <= 0;
-                line_w <= {ci, 3'd0};
-                if (!busy) begin
-                    if (!z) begin op <= O_READ; oa <= cur; t <= !t; end
+                z <= !pg_q[cpg[4:0]];
+                if (!live) s <= LEAVE;
+                else if (chit) s <= ask || !two || second ? DONE : NEXT;   // the words are being read
+                else if (!pg_q[cpg[4:0]] && !st) begin backed <= 1'b0; s <= DONE; end
+                else if (ask) s <= DONE;
+                else if (!busy) begin
+                    // ask for the line, and save the one it replaces while waiting
+                    if (pg_q[cpg[4:0]]) begin op <= O_READ; oa <= cur; t <= !t; end
                     ev <= tag_q[TW] && dirty[ci];
                     ev_a <= {tag_q[TW-1:0], ci};
-                    s <= tag_q[TW] && dirty[ci] ? EVICT : z ? ZERO : WAIT;
+                    s <= tag_q[TW] && dirty[ci] ? EVICT : pg_q[cpg[4:0]] ? WAIT : ZERO;
                 end
             end
-            EVICT: begin
-                line_w <= line_w + 1'b1;
-                if (n == 4'd8) s <= z ? ZERO : WAIT;
-            end
+            EVICT: if (n == 4'd8) s <= z ? ZERO : WAIT;
             // the saved line first, as zeroing takes long
             ZERO: begin
                 n <= 0;
@@ -201,7 +200,7 @@ module dcache #(
             NEXT: begin                                // reads the words, in case this was the last line
                 second <= 1'b1;
                 cur <= w1[24:3];
-                s <= !live ? idle : two && !second ? LOOK : DONE;
+                s <= !live ? LEAVE : two && !second ? LOOK : DONE;
             end
             DONE: s <= IDLE;                           // the core moves on
             CLEAR: begin zi <= zi + 1'b1; if (&zi) s <= IDLE; end
@@ -215,15 +214,16 @@ module dcache #(
     reg          stb = 0;
     reg  [7:0]   i = 0, k = 0;                         // bursts asked for; answered
     wire [7:0]   last = op == O_ZERO ? 8'd255 : 8'd3;
+    wire         start = ts[1] != done_t && dready;
     assign wb_stb   = stb;
     assign wb_we    = op != O_READ;
     assign wb_addr  = op == O_ZERO ? {oa[21:6], i} : {oa, i[1:0]};
-    assign wb_wdata = wbuf[i[1:0]] & {128{op == O_WRITE}};
+    assign wb_wdata = wbuf[{op == O_ZERO, i[1:0]}];
     always @(posedge dclk) begin
         ts <= {ts[0], t};
-        if (!run) begin
+        if (!run || !dready) begin                     // were the DRAM to start again, so would the request
             i <= 0; k <= 0;
-            if (ts[1] != done_t && dready) begin run <= 1'b1; stb <= 1'b1; end
+            run <= start; stb <= start;
         end else begin
             if (stb && !wb_stall) begin
                 i <= i + 1'b1;
@@ -241,6 +241,7 @@ module dcache #(
     initial begin
         for (j = 0; j < (1<<LW); j = j + 1) begin tags[j] = 0; dirty[j] = 0; end
         for (j = 0; j < 2048; j = j + 1) pages[j] = 0;
+        for (j = 0; j < 8; j = j + 1) wbuf[j] = 0;
     end
 `ifndef SYNTHESIS
     // the pages of the program the core testbench preloads

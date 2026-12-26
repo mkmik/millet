@@ -1,0 +1,61 @@
+; dram_alias.mil — a load right behind a store, to an address 32 KB further on
+; in the DRAM: the same line of the cache and the same low 15 bits, but not the
+; same memory. Then the same between the block RAM and the DRAM, both ways.
+; Exits with the sum of what it loads, 0x22 + 0x44 + 0x11.
+
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con 1 -> one
+    a1  con 28 -> k28
+
+    a0  shl %one, %k28 -> base
+    a1  con 0x4000 -> half
+
+    a0  add %half, %half -> o
+    a1  con 0x22 -> v2
+
+    a0  add %base, %o -> far
+    a1  con 0x33 -> v3
+
+    f   conform %base, %far, %v2, %v3
+
+    m   store %far, 0, 8, %v2
+
+    m   store %base, 0, 8, %v3
+
+    m   load %far, 0, 8, zero, 3 -> x
+
+    a0  nop
+
+    a0  nop
+
+    f   conform %x, %base
+
+    a0  con 0x100 -> p
+    a1  con 0x44 -> v4
+
+    a0  add %base, %p -> q
+    a1  con 0x11 -> v1
+
+    m   store %q, 0, 8, %v4
+
+    m   store %p, 0, 8, %v1
+
+    m   load %q, 0, 8, zero, 3 -> y
+
+    m   store %q, 0, 8, %v4
+
+    m   load %p, 0, 8, zero, 3 -> z
+
+    a0  nop
+
+    a0  nop
+
+    a0  add %x, %y -> s
+
+    a0  add %s, %z -> code
+
+    f   conform %code
+
+    f   sys 0
