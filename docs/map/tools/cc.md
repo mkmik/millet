@@ -20,6 +20,13 @@ status = "done"
 note = "No float or double"
 needs = ["#qbe"]
 
+[[feature]]
+id = "optimize"
+title = "Functions put into their callers, cheaper array addresses, sums kept out of memory"
+status = "todo"
+note = "On a RISC-V core, clang -O2 makes the same programs 2.8 times as fast as qbe (t8y:/tools/bench)"
+needs = ["#c"]
+
 [[needs]]
 on = "/tools/mspec"
 why = "It does the scheduling, and keeps values within reach on the belt"

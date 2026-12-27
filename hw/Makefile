@@ -13,6 +13,7 @@
 #   make gls    PROG=x.mil  the same as top, on the synthesized netlist
 #   make gls-all            the same for every program but io, byteio and fib
 #   make gls-quick          the same for the eight programs CI runs
+#   make fit                nextpnr-xilinx: how fast the core could run, with every seed (docker)
 #   make bit                nextpnr-xilinx + prjxray: the bitstream (docker)
 #   make load               put the bitstream on the board's FPGA over USB (until power-off)
 #   make flash              write it to the board's configuration flash instead
@@ -46,7 +47,7 @@ IMAGE  := regymm/openxc7@sha256:35c910739e3a4b40850b85de31ebc8954985a66e982009f0
 DOCKER := docker run --rm --platform linux/amd64 -v $(ROOT):$(ROOT) -w $(CURDIR) $(IMAGE)
 DB     := /nextpnr-xilinx/xilinx/external/prjxray-db/artix7
 
-.PHONY: all test test-core test-low test-mon test-cache fuzz fuzz-core fuzz-low top reload ddr pty synth gls gls-all gls-quick bit load flash run chipdb tools clean
+.PHONY: all test test-core test-low test-mon test-cache fuzz fuzz-core fuzz-low top reload ddr pty synth gls gls-all gls-quick fit bit load flash run chipdb tools clean
 all: test top reload gls bit
 
 tools:
@@ -63,7 +64,8 @@ $(B)/obj_core/Vtb_core: $(SIMCORE)
 	mkdir -p $(B)
 	verilator $(VFLAGS) --top-module tb_core $^ --Mdir $(B)/obj_core -o Vtb_core
 
-# The same with DRAM in the place of the block RAM, behind a cache of two lines.
+# The same with DRAM in the place of the block RAM, behind a cache of two lines, and with room for
+# 2048 bundles. bench/ measures this core, with the board's cache.
 # (dram*.mil, reload*.mil and miss.mil are left out: their addresses do not exist here.)
 $(B)/obj_low/Vtb_core: $(SIMCORE)
 	mkdir -p $(B)
@@ -80,7 +82,7 @@ test-core: tools $(B)/obj_core/Vtb_core
 	@$(B)/obj_core/Vtb_core +verilator+quiet +prog=$(B)/end +status=$(B)/end/status > /dev/null 2>&1; \
 	  if grep -qx 'fault 10 at 4' $(B)/end/status; then echo "ok   dram_end"; else echo "FAIL dram_end: $$(cat $(B)/end/status)"; exit 1; fi
 test-low: tools $(B)/obj_low/Vtb_core
-	WORK=$(CURDIR)/$(B)/tests_low sim/run_tests.sh $(B)/obj_low/Vtb_core \
+	LOW=1 WORK=$(CURDIR)/$(B)/tests_low sim/run_tests.sh $(B)/obj_low/Vtb_core \
 	  $(filter-out tests/dram%.mil tests/reload%.mil %/miss.mil,$(wildcard ../examples/*.mil tests/*.mil))
 test-mon: tools
 	python3 sim/test_mon.py $(BIN)/msim mon.mil
@@ -147,10 +149,11 @@ W     := 600
 # $(call SYNTH,<options>,<what to do first>)
 SYNTH  = scratchpad -set synth_xilinx.abc9.W $(W); $(2) synth_xilinx $(1) -run :fine; maccmap; \
 	  techmap -map +/techmap.v t:\$$alu r:Y_WIDTH<=8 %i; synth_xilinx $(1) -run fine:;
+# CHPARAM sets other parameters: bench/ makes the board with the core that it measures.
 $(P)/au_top.json: $(TOP) rtl/au_top.v $(DDROK) $(MONHEX) $(P)/clkdiv
 	yosys -q -l $(P)/synth.log -p "read_verilog -sv $(TOP) rtl/au_top.v $(DDR); \
-	  $(call SYNTH,-flatten -abc9 -arch xc7 -top au_top,chparam -set CLKDIV $(CLKDIV) au_top;) \
-	  write_json $@; tee -q -o $(P)/util.txt stat"
+	  $(call SYNTH,-flatten -abc9 -arch xc7 -top au_top,chparam -set CLKDIV $(CLKDIV) au_top; $(CHPARAM)) \
+	  delete t:\$$scopeinfo; write_json $@; tee -q -o $(P)/util.txt stat"
 	@grep -E ' (LUT|FD|RAMB|DSP|CARRY|MUXF|RAM)' $(P)/util.txt
 
 # DDROK is there when the controller is, changed so that it refreshes the chip often enough.
@@ -218,6 +221,11 @@ $(B)/nextpnr-xilinx: nextpnr.patch
 SEEDS ?= 1 2 3 4 5 6                       # one placement each, at the same time; the first to reach FREQ is used
 $(P)/au_top.fasm: $(P)/au_top.json au.xdc $(CHIPDB) $(B)/nextpnr-xilinx pnr.sh
 	$(DOCKER) ./pnr.sh $(B)/nextpnr-xilinx $(CHIPDB) $(P) $(FREQ) $(SEEDS)
+
+# With a nextpnr of your own: DOCKER= NEXTPNR=/where/it/is CHIPDB=/where/it/is
+NEXTPNR ?= $(B)/nextpnr-xilinx
+fit: $(P)/au_top.json au.xdc $(CHIPDB) $(NEXTPNR) fit.py
+	$(DOCKER) ./fit.py $(NEXTPNR) $(CHIPDB) $(P) $(SEEDS)
 
 $(P)/au_top.bit: $(P)/au_top.fasm
 	$(DOCKER) bash -c 'fasm2frames --part $(PART) --db-root $(DB) $< > $(P)/au_top.frames \

@@ -19,6 +19,13 @@ id = "controller"
 title = "The open-source UberDDR3 drives the chip, so no Vivado"
 status = "done"
 
+[[feature]]
+id = "ways"
+title = "A cache with more than one place for each address"
+status = "todo"
+note = "Three arrays 128 KB apart push each other out of the cache at every access, which costs a factor of four (clash in t8y:/tools/bench)"
+needs = ["#cache"]
+
 [[needs]]
 on = "/core/pipeline"
 why = "The cache answers in the same stage as the core's block RAM"

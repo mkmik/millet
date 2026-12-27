@@ -14,6 +14,7 @@ const FUNC_MAX: usize = 1 << 10; // FUNC_AW
 const MEM_BYTES: usize = 1 << 15; // MEM_AW
 const PAGE: usize = 4096;
 const DRAM: u64 = 1 << 28; // where the DRAM starts, and how big it is
+const LOW_CODE_MAX: usize = 1 << 11; // CODE_AW of the core with its DRAM at 0
 
 pub struct Layout {
     /// Each `$readmemh` file: its name without `.hex`, and its contents.
@@ -23,9 +24,16 @@ pub struct Layout {
     pub rsp: String,
 }
 
-pub fn layout(img: &Image) -> Result<Layout, String> {
+/// `low`: for the core that has its DRAM at 0, no block RAM for data, and room
+/// for more bundles (`LOW=1` in `hw/sim/tb_core.sv`). No monitor loads that one.
+pub fn layout(img: &Image, low: bool) -> Result<Layout, String> {
+    let (code_max, dram_at) = if low {
+        (LOW_CODE_MAX, 0)
+    } else {
+        (CODE_MAX, DRAM)
+    };
     for (what, n, max) in [
-        ("bundles", img.bundles.len(), CODE_MAX),
+        ("bundles", img.bundles.len(), code_max),
         ("EBBs", img.ebbs.len(), EBB_MAX),
         ("functions", img.funcs.len(), FUNC_MAX),
     ] {
@@ -74,8 +82,8 @@ pub fn layout(img: &Image) -> Result<Layout, String> {
     let mut dram: BTreeMap<u64, Vec<u8>> = BTreeMap::new(); // whole pages, by number
     for d in img.data.iter().filter(|d| !d.bytes.is_empty()) {
         let len = d.bytes.len() as u64;
-        if d.addr >= DRAM && d.addr.saturating_add(len) <= 2 * DRAM {
-            for (a, &b) in (d.addr - DRAM..).zip(&d.bytes) {
+        if d.addr >= dram_at && d.addr.saturating_add(len) <= dram_at + DRAM {
+            for (a, &b) in (d.addr - dram_at..).zip(&d.bytes) {
                 let page = dram.entry(a / PAGE as u64).or_insert_with(|| vec![0; PAGE]);
                 page[a as usize % PAGE] = b;
             }

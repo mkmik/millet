@@ -27,8 +27,7 @@
 // the first in the queue is then given up at the next step where that is safe.
 `default_nettype none
 module dcache #(
-    parameter LW = 8,
-    parameter LOW = 0                 // tests: preload the program's block RAM contents instead (DRAM = 0 in the core)
+    parameter LW = 8
 ) (
     input  wire        clk,           // runs always; the core's clock is this one, gated with go
     output wire        go,
@@ -359,14 +358,7 @@ module dcache #(
     // the pages of the program the core testbench preloads
     initial begin : preload
         string d;
-        reg pg [0:7];
-        if ($value$plusargs("prog=%s", d)) begin
-            if (LOW == 0) $readmemh({d, "/dpages.hex"}, pages);
-            else begin
-                $readmemh({d, "/pages.hex"}, pg);
-                for (int p = 0; p < 8; p = p + 1) pages[0][p] = pg[p];
-            end
-        end
+        if ($value$plusargs("prog=%s", d)) $readmemh({d, "/dpages.hex"}, pages);
     end
 `endif
 endmodule

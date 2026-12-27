@@ -344,7 +344,7 @@ def one(sim, bins, seed):
         f.write(g.image())
     with open(at("stdin"), "wb") as f:
         f.write(b"some bytes to read\n")
-    subprocess.run([f"{bins}/mhex", at("p.mimg"), at("prog")], check=True)
+    subprocess.run([f"{bins}/mhex", *["--low"] * LOW, at("p.mimg"), at("prog")], check=True)
     ref = subprocess.run([f"{bins}/msim", "--trace-json", "--max-bundles", str(LIMIT), at("p.mimg")],
                          stdin=open(at("stdin")), capture_output=True)
     want = list(trace2txt.lines(ref.stderr.decode(errors="replace").splitlines()))

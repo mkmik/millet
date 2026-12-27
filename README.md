@@ -368,6 +368,7 @@ examples/      hand-written .mil programs
 examples/ilp/  programs with ILP, member-independent .gm and their .mil
 cc/            the C compiler: cproc, and QBE with a Millet target
 hw/            the core in SystemVerilog, and the FPGA board
+bench/         C programs on Millet and on a RISC-V core, clock by clock
 tests/golden/  committed --trace-json traces (MILLET_BLESS=1 to regenerate)
 docs/ISA.md    opcode table, encodings, image format
 ```
@@ -398,6 +399,9 @@ belt-8 variant is a parameter change rather than a fork.
 `make -C cc test` compiles the programs in `cc/tests` for this computer and for
 Millet, and compares what they print. `hw/README.md` has the tests of the
 hardware.
+
+`make -C bench` measures how fast Millet is, next to a RISC-V core that fits on
+the same FPGA. `bench/README.md` has the results.
 
 `millet-sim/tests/semantics.rs` covers the rules the PRD flags as subtle: what
 each op of a bundle sees of the others, post-drop reshape numbering, drop

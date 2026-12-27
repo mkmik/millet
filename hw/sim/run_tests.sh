@@ -4,6 +4,7 @@
 #
 #   run_tests.sh <sim-binary> [prog.mil ...]   (default: examples/ and hw/tests/)
 #   WORK=<dir>: where the files of each test go (default: hw/build/tests)
+#   LOW=1: the simulation has its DRAM at 0 (LOW in tb_core.sv)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -23,7 +24,7 @@ for p in "${progs[@]}"; do
     stdin="$d/stdin"
     [ -f "${p%.mil}.stdin" ] && cp "${p%.mil}.stdin" "$stdin" || : > "$stdin"
 
-    "$bin/mhex" "$p" "$d/prog" || { echo "FAIL $name (mhex)"; fail=$((fail+1)); continue; }
+    "$bin/mhex" ${LOW:+--low} "$p" "$d/prog" || { echo "FAIL $name (mhex)"; fail=$((fail+1)); continue; }
     "$bin/msim" --trace-json "$p" < "$stdin" > "$d/ref.out" 2> "$d/ref.err"
     ref=$(ref_status $? "$d/ref.err")
     python3 "$here/trace2txt.py" < "$d/ref.err" > "$d/ref.trace"

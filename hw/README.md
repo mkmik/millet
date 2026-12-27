@@ -261,6 +261,13 @@ design has not run on a board yet. If it misbehaves there,
 operations per clock. The times leave out the serial port, which sends a
 character in 87 µs.
 
+`bench/README.md` compares Millet's speed on C programs with a RISC-V core on the
+same FPGA and the same DRAM.
+
+`make fit` shows how fast the core could run: it places and routes the board once per
+seed, asks for more than it can get, and prints the clock that each seed
+reached. `make bit` stops at the first seed that is good enough.
+
 ## Differences from msim
 
 These are size limits, not differences in meaning. A program that stays inside
@@ -301,6 +308,7 @@ make gls  PROG=tests/alu.mil          # 3. the same on the synthesized netlist
 make gls-quick                        #    the same for the eight programs CI runs
 make gls-all                          #    every program but io.mil, byteio.mil and fib.mil
 make bit                              # 4. place, route, bitstream (CLKDIV=2: 25 MHz)
+make fit                              #    place and route only: how fast could the core run?
 make flash                            #    write it to the board's flash (`make load`: until power-off)
 make run  PROG=../examples/fib.mil PORT=/dev/cu.usbserial-XXXX2
 ```
@@ -317,6 +325,8 @@ The levels:
    All of this runs twice. The second time (`make test-low`) every address is
    in the DRAM, behind a cache of only two lines, so that every program that
    uses memory waits for it often. `sim/dram_model.sv` stands in for the controller and the chip.
+   `bench/` measures times with the same testbench, but with the board's cache and with
+   `sim/dram_ctrl.sv`, which runs the real controller.
    `make test-cache` (`sim/tb_ddr.sv`) makes 300,000 random accesses to the
    cache alone, with resets and freed memory in between, and compares every
    load with what was stored. It does so with a cache of four lines and with one
