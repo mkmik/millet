@@ -26,7 +26,7 @@ all: tools $(B)/obj_millet/Vtb_core $(B)/obj_$(RV)/Vtb_rv $(B)/embench/src $(B)/
 
 tools:
 	cargo build --release --manifest-path ../Cargo.toml
-	$(MAKE) -C ../cc
+	$(MAKE) -C ../cc llvm qbe
 
 # ---- what is downloaded: always the same version, and none of it is kept in this repository ----
 

@@ -1135,7 +1135,9 @@ module millet_core #(
                 else if (d_held) ds <= ir_rt ? D_RTC : D_LRX;
                 else if (d_rd) ds <= D_CALLI;
                 else if (fin) ds <= last ? D_HALT : fin_seq ? D_LAST : D_RUN;
-                else if (ir_ok && (starved || fk_call && tight)) ds <= D_SPILL;
+                // `tight` is a clock late. After a return it may still count what that frame had, so if no older
+                // frame has anything left to spill, wait: there is room.
+                else if (ir_ok && (starved || fk_call && tight && lo != depth)) ds <= D_SPILL;
             // a retire: count what is missing, and drop Nones for it
             D_RTC: ds <= D_RTP;
             D_RTP: if (rt_left <= 4'd1) ds <= lr_more ? D_LRX : D_RUN;

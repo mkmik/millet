@@ -7,7 +7,7 @@ intent = "aspiration"
 research = "outline"
 milestone = "m3"
 status = "todo"
-refs = ["millet-asm/src/spec.rs", "millet-sim/src/ilp.rs"]
+refs = ["millet-asm/src/spec/mod.rs", "millet-sim/src/ilp.rs"]
 
 [[needs]]
 on = "/isa/wide-encoding#slots"
@@ -22,14 +22,14 @@ on = "/board/bigger-fpga"
 why = "Today's core already takes all the LUTs the XC7A35T is sold with"
 +++
 
-Bundles for one pass of the inner loop with 16 belt positions, with the best
-source order found for each member:
+Bundles for one pass of the inner loop with 16 belt positions
+(`mspec --table it`):
 
 | member | life | mandel |
 |---|---|---|
-| 2 ALU + 1 memory (today) | 58 | 73 |
-| 3 ALU + 2 memory | 43 | 42 |
-| 4 ALU + 2 memory | 44 | 39 |
+| 2 ALU + 1 memory (today) | 42 | 48 |
+| 3 ALU + 2 memory | 31 | 37 |
+| 4 ALU + 2 memory | 27 | 37 |
 
-The fourth ALU adds almost nothing at this belt length. Programs that are
+The fourth ALU adds little at this belt length. Programs that are
 mostly branches and calls, such as `fib`, gain nothing from width.

@@ -1,15 +1,31 @@
 +++
 title = "Specializer (mspec)"
 summary = "Turns member-independent .gm source into bundles for one member"
-aka = ["genAsm", "conAsm", "gm", "proto specializer"]
+aka = ["genAsm", "conAsm", "gm"]
 kind = "tool"
 intent = "goal"
 research = "outline"
-refs = ["millet-asm/src/spec.rs", "https://millcomputing.com/docs/compiler/"]
+refs = ["millet-asm/src/spec/mod.rs", "https://millcomputing.com/docs/compiler/"]
 
 [[feature]]
 id = "place"
-title = "Places ops in bundles in the order they are written, adds spills and fills"
+title = "Places ops in bundles, and adds spills and fills"
+status = "done"
+
+[[feature]]
+id = "values"
+title = "A value can be read in the whole function; EBB parameters say what differs where ways meet"
+status = "done"
+note = "mspec picks what goes along on the belt, and in which order. The rest waits in the scratchpad"
+
+[[feature]]
+id = "frame"
+title = "Stack frames, also for values that the scratchpad has no room for"
+status = "done"
+
+[[feature]]
+id = "check"
+title = "Follows every value through the finished bundles, to find its own mistakes"
 status = "done"
 
 [[feature]]
@@ -19,8 +35,16 @@ status = "done"
 
 [[feature]]
 id = "reorder"
-title = "Tries a second order of the ops, and keeps the shorter result"
+title = "Picks the order of the ops"
 status = "done"
+
+[[feature]]
+id = "belt-aware"
+title = "Looks at the belt when it picks the order"
+status = "done"
+milestone = "m3"
+note = "It goes from bundle to bundle and knows what is on the belt at each. An op only starts early if what is still needed fits with it"
+needs = ["#reorder"]
 
 [[feature]]
 id = "overlap"
@@ -30,17 +54,14 @@ milestone = "m3"
 note = "Until then only loops written by hand overlap. Every flow op waits until all results have landed"
 needs = ["#reorder", "/loops/pipelined#by-hand"]
 
-[[feature]]
-id = "belt-aware"
-title = "Looks at the belt when it picks the order"
-status = "todo"
-milestone = "m3"
-note = "The second order takes what the longest chain waits for. On a wide member that often pushes values off the belt, and the written order wins"
-needs = ["#reorder"]
-
 [[needs]]
 on = "/tools/mas"
 why = "mspec's output is .mil, and mas checks it"
+
+[[needs]]
+on = "/core/pipeline#free-registers"
+soft = true
+why = "Values that stay on the belt for a whole loop cost clocks that no order of the ops saves"
 +++
 
 The Mill has a family of CPUs with different numbers of slots and belt
@@ -48,5 +69,8 @@ positions, so its compilers do not write code for one of them. They write
 genAsm, which says only what to compute. The specializer then schedules it for
 the CPU it will run on.
 
-`mspec` is a small version of that. Its biggest gaps are the order of the ops
-on wide members, and loops: it never lets two iterations overlap.
+`mspec` does the same. Everything that depends on the member is in it: the
+bundles, the belt, the scratchpad, and which values wait on the stack. The
+compilers of t8y:/tools/cc know nothing about them.
+
+Its biggest gap is loops: it never lets two iterations overlap.

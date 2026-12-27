@@ -556,45 +556,6 @@ seljmp(Blk *b, Fn *fn)
 	}
 }
 
-/* An edge from a block with two exits to one with phis gets a block of its
- * own, where the phis' values can be put in place. emit.c leaves out those
- * that have nothing to do. */
-static void
-splitedges(Fn *fn)
-{
-	Blk *b, *e, *s, **ps;
-	Phi *p;
-	uint n;
-
-	for (b=fn->start; b; b=b->link) {
-		if (b->jmp.type != Jjnz)
-			continue;
-		if (b->s1 == b->s2) {
-			b->jmp.type = Jjmp;
-			b->jmp.arg = R;
-			b->s2 = 0;
-			continue;
-		}
-		for (n=0; n<2; n++) {
-			ps = n ? &b->s2 : &b->s1;
-			s = *ps;
-			if (!s->phi)
-				continue;
-			e = newblk();
-			e->name = strf(PFn, "%s_%s", b->name, s->name);
-			e->jmp.type = Jjmp;
-			e->loop = b->loop < s->loop ? b->loop : s->loop;
-			e->s1 = s;
-			e->link = b->link;
-			b->link = e;
-			fn->nblk++;
-			*ps = e;
-			for (p=s->phi; p; p=p->link)
-				p->blk[phiargn(p, b)] = e;
-		}
-	}
-}
-
 static void
 count(Ref r, int d, uint *n, Fn *fn)
 {
@@ -664,7 +625,6 @@ millet_isel(Fn *fn)
 			sel(*--i, b, fn);
 		idup(b, curi, &insb[NIns]-curi);
 	}
-	splitedges(fn);
 	dropdead(fn);
 
 	if (debug['I']) {

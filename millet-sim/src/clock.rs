@@ -11,8 +11,8 @@
 //! it lands in may have to wait; a shorter one stops the core at once; stores
 //! wait in a queue.
 //!
-//! ponytail: left out are the core's spiller, running out of registers,
-//! clearing new DRAM pages, DRAM refresh, and what `sys` reads and writes.
+//! ponytail: left out are the core's spiller, clearing new DRAM pages, DRAM
+//! refresh, and how long the serial port takes.
 //! Code is always there at once, as in the board's block RAM. If the estimate
 //! drifts from `make -C hw test`, add the reason its hw.stats shows.
 
@@ -22,8 +22,10 @@ use std::collections::VecDeque;
 const MISPREDICT: u64 = 5;
 /// `bri` and `calli`: fetch waits for the target.
 const INDIRECT: u64 = 6;
-/// `sys`: the pipeline empties first.
-const SYS: u64 = 16;
+/// `sys`: the pipeline empties first. A write also has to get its text from the
+/// memory, a byte per clock.
+const SYS: u64 = 10;
+const WRITE: u64 = 7;
 /// A load with a smaller delay is not put off when it misses.
 const PUT_OFF: u32 = 8;
 /// Accesses that can wait for the memory at once.
@@ -41,11 +43,13 @@ pub enum Stall {
     Address,
     /// Several old results land in one bundle, or `retire` drops Nones.
     Landing,
+    /// Its slot has no free register for a result.
+    Register,
     Sys,
 }
 
 impl Stall {
-    pub const ALL: [(Stall, &'static str); 8] = [
+    pub const ALL: [(Stall, &'static str); 9] = [
         (Stall::Memory, "memory"),
         (Stall::Division, "division"),
         (Stall::Mispredict, "mispredicted branch"),
@@ -53,6 +57,7 @@ impl Stall {
         (Stall::Call, "call and return copies"),
         (Stall::Address, "store address from the same bundle"),
         (Stall::Landing, "several old results at once"),
+        (Stall::Register, "no free register"),
         (Stall::Sys, "sys"),
     ];
 }
@@ -201,10 +206,50 @@ impl Cache {
     }
 }
 
+/// The registers that a frame has for the results of a slot. The core goes round
+/// and round in 16 of them, looks at one per clock, and stops when it has two
+/// that are free. If too many of the 16 are in use, it takes 32 from then on.
+#[derive(Clone, Debug, Default)]
+pub struct Registers {
+    free: Vec<u8>,
+    at: u8,
+    skipped: u8,
+    all: bool,
+}
+
+impl Registers {
+    pub fn take(&mut self) -> Option<u8> {
+        (!self.free.is_empty()).then(|| self.free.remove(0))
+    }
+
+    /// After a return or a wrong guess the core does not know what it skipped.
+    pub fn back(&mut self) {
+        self.skipped = 0;
+    }
+
+    fn look(&mut self, used: u32) {
+        if self.free.len() == 2 {
+            return;
+        }
+        if self.at == 15 {
+            self.all |= self.skipped >= 6;
+        }
+        if used >> self.at & 1 == 0 && !self.free.contains(&self.at) {
+            self.free.push(self.at);
+        } else {
+            self.skipped += 1;
+        }
+        self.at = (self.at + 1) % if self.all { 32 } else { 16 };
+        if self.at.is_multiple_of(16) {
+            self.skipped = 0;
+        }
+    }
+}
+
 pub struct Clock {
     /// The clock the current bundle starts in, counted from 1.
     pub now: u64,
-    pub stalls: [u64; 8],
+    pub stalls: [u64; 9],
     pub branches: u64,
     pub mispredicts: u64,
     cache: Option<Cache>,
@@ -215,6 +260,11 @@ pub struct Clock {
     seen: u8,
     seen_next: u8,
     last_call: u64,
+    /// When the last bundle started, and how long the core could look for free
+    /// registers since then: not while it waited for the memory, and what
+    /// `register` did itself is not counted twice.
+    start: u64,
+    passed: u64,
     /// When the divider is free, and what it is working on since when.
     div_free: u64,
     div: (u64, u64, u64),
@@ -224,7 +274,7 @@ impl Clock {
     pub fn new(mem: Option<Memory>) -> Clock {
         Clock {
             now: 0,
-            stalls: [0; 8],
+            stalls: [0; 9],
             branches: 0,
             mispredicts: 0,
             cache: mem.map(Cache::new),
@@ -233,6 +283,8 @@ impl Clock {
             seen: 0,
             seen_next: 0,
             last_call: 0,
+            start: 0,
+            passed: 0,
             div_free: 0,
             div: (0, 0, 0),
         }
@@ -245,13 +297,34 @@ impl Clock {
     /// The next bundle starts.
     pub fn bundle(&mut self) {
         self.now += 1;
+        self.passed = self.now - self.start;
+        self.start = self.now;
         self.seen = self.seen_next;
         self.seen_next = self.history;
+    }
+
+    /// A register for the result of a slot, if it `takes` one. `used`: those of
+    /// the slot that hold a value.
+    pub fn register(&mut self, r: &mut Registers, used: u32, takes: bool) -> Option<u8> {
+        for _ in 1..self.passed {
+            r.look(used);
+        }
+        while takes && r.free.is_empty() {
+            self.stall(Stall::Register, 1);
+            self.passed += 1; // for the other slots
+            r.look(used);
+        }
+        let got = if takes { r.take() } else { None };
+        r.look(used);
+        got
     }
 
     pub fn stall(&mut self, why: Stall, clocks: u64) {
         self.now += clocks;
         self.stalls[why as usize] += clocks;
+        if matches!(why, Stall::Memory | Stall::Register) {
+            self.start += clocks;
+        }
     }
 
     /// Nothing starts before clock `t`.
@@ -288,7 +361,7 @@ impl Clock {
         self.div_free
     }
 
-    pub fn branch(&mut self, bundle: usize, taken: bool) {
+    pub fn branch(&mut self, bundle: usize, taken: bool, regs: &mut [Registers]) {
         let c = &mut self.counters[(bundle ^ (self.seen as usize) << 2) & 1023];
         let wrong = (*c >= 2) != taken;
         *c = if taken {
@@ -301,6 +374,7 @@ impl Clock {
         if wrong {
             self.mispredicts += 1;
             self.stall(Stall::Mispredict, MISPREDICT);
+            regs.iter_mut().for_each(Registers::back);
         }
     }
 
@@ -325,8 +399,10 @@ impl Clock {
         }
     }
 
-    pub fn sys(&mut self) {
-        self.stall(Stall::Sys, SYS);
+    /// `written`: how many bytes.
+    pub fn sys(&mut self, written: u64) {
+        let write = if written > 0 { WRITE + written } else { 0 };
+        self.stall(Stall::Sys, SYS + write);
     }
 
     /// `old` results of divisions and loads with a delay over 3 land in this
@@ -433,7 +509,7 @@ mod tests {
         let mut c = Clock::new(None);
         for i in 0..1000 {
             c.bundle();
-            c.branch(7, i % 4 != 3);
+            c.branch(7, i % 4 != 3, &mut []);
         }
         assert!(c.mispredicts < 20, "{}", c.mispredicts);
     }
@@ -449,5 +525,28 @@ mod tests {
             };
             assert!(m.check().is_err(), "{m:?}");
         }
+    }
+
+    #[test]
+    fn values_that_stay_cost_a_clock_each_time_round() {
+        // a result per bundle, and four registers of the 16 are never free
+        let (mut c, mut r) = (Clock::new(None), Registers::default());
+        for _ in 0..12 * 50 {
+            c.bundle();
+            let got = c.register(&mut r, 0xf0, true).unwrap();
+            assert!(got < 16 && 0xf0 >> got & 1 == 0);
+        }
+        let waits = c.stalls[Stall::Register as usize];
+        assert!((4 * 49..=4 * 51).contains(&waits), "{waits}");
+        // of 32, with too many in use
+        let used = 0xff;
+        for _ in 0..100 {
+            c.bundle();
+            c.register(&mut r, used, true);
+        }
+        assert!((0..32).any(|_| {
+            c.bundle();
+            c.register(&mut r, used, true).unwrap() >= 16
+        }));
     }
 }

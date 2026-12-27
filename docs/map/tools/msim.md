@@ -31,7 +31,7 @@ status = "done"
 id = "clocks"
 title = "--stats: an estimate of the clocks, ops per clock, and what the core waited for"
 status = "done"
-note = "At most 8% off the Verilog simulation, mostly within 3%"
+note = "Mostly within 3% of the Verilog simulation, at most 11% off"
 
 [[feature]]
 id = "cache"

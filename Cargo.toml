@@ -7,3 +7,8 @@ members = ["millet-core", "millet-asm", "millet-sim", "millet-view"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+
+# mspec tries a lot, and without this its tests take minutes. What a debug
+# build checks stays on.
+[profile.dev.package.millet-asm]
+opt-level = 2

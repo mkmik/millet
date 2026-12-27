@@ -19,7 +19,7 @@ use millet_core::{Config, Image, NarKind, Tag, Value};
 
 pub mod clock;
 pub mod ilp;
-use clock::{CacheStats, Clock, Memory, Stall};
+use clock::{CacheStats, Clock, Memory, Registers, Stall};
 use ilp::{Class, Ctl, Dep, IlpOp};
 
 const PAGE: u64 = 4096;
@@ -45,7 +45,7 @@ pub struct Stats {
     /// The estimate of `clock`: all clocks, and those without a new bundle, in
     /// the order of `Stall::ALL`.
     pub clocks: u64,
-    pub stalls: [u64; 8],
+    pub stalls: [u64; 9],
     pub branches: u64,
     pub mispredicts: u64,
     pub cache: Option<(Memory, CacheStats)>,
@@ -145,12 +145,19 @@ struct Pending {
     issue: usize,
     slot: Slot,
     vals: Vec<Value>,
-    /// The `ilp` record of the op that produced it, 0 when not recording.
-    id: u32,
+    from: From,
     /// It takes one of the places in its slot (`Op::room`).
     far: bool,
     /// The clock from which on it is there.
     ready: u64,
+}
+
+/// Which recorded op a value is from, for `ilp` (0: none or from before the
+/// frame), and which register the core has it in, for `clock`.
+#[derive(Clone, Copy, Debug, Default)]
+struct From {
+    id: u32,
+    reg: Option<(Slot, u8)>,
 }
 
 #[derive(Clone, Debug)]
@@ -162,9 +169,10 @@ struct Frame {
     /// Bundles executed in this frame; latencies are frame-local (PRD §6.2).
     time: usize,
     pc: usize,
-    /// For `ilp`: which recorded op dropped each belt position (0: none or
-    /// from before the frame), the EBB visit being run, drops since it began.
-    prov: Vec<u32>,
+    /// What dropped each belt position.
+    prov: Vec<From>,
+    regs: [Registers; 3],
+    /// For `ilp`: the EBB visit being run, drops since it began.
     region: u32,
     region_drops: usize,
     /// For `ilp`: what each scratchpad slot was last spilled from, and by
@@ -183,18 +191,19 @@ impl Frame {
             pending: Vec::new(),
             time: 0,
             pc,
-            prov: vec![0; cfg.belt],
+            prov: vec![From::default(); cfg.belt],
+            regs: Default::default(),
             region: 0,
             region_drops: 0,
             scr_prov: vec![(Dep { id: 0, pos: 0 }, 0); cfg.scratch],
         }
     }
 
-    fn drop_value(&mut self, v: Value, id: u32) {
+    fn drop_value(&mut self, v: Value, from: From) {
         self.belt.pop();
         self.belt.insert(0, v);
         self.prov.pop();
-        self.prov.insert(0, id);
+        self.prov.insert(0, from);
         self.region_drops += 1;
         self.live = ((self.live << 1) | 1) & mask(self.belt.len());
     }
@@ -226,7 +235,7 @@ impl Frame {
 struct View {
     belt: Vec<Value>,
     /// As `Frame::prov` and `Frame::region_drops`.
-    prov: Vec<u32>,
+    prov: Vec<From>,
     drops: usize,
 }
 
@@ -238,11 +247,11 @@ impl View {
             drops: f.region_drops,
         }
     }
-    fn push(&mut self, v: Value, id: u32) {
+    fn push(&mut self, v: Value, from: From) {
         self.belt.rotate_right(1);
         self.belt[0] = v;
         self.prov.rotate_right(1);
-        self.prov[0] = id;
+        self.prov[0] = from;
         self.drops += 1;
     }
     /// What each operand of `op` came from, for `ilp`.
@@ -253,7 +262,7 @@ impl View {
             _ => op.belt_reads(),
         };
         let dep = |&p: &u8| Dep {
-            id: self.prov[p as usize],
+            id: self.prov[p as usize].id,
             pos: (p as usize).saturating_sub(self.drops) as u8,
         };
         read.iter().map(dep).collect()
@@ -474,6 +483,18 @@ impl<'a> Machine<'a> {
         });
         self.stats.bundles += 1;
         self.clock.bundle();
+        let mut regs = [None; 3];
+        for slot in [Slot::A0, Slot::A1, Slot::M] {
+            let f = &mut self.frames[depth];
+            let on = f.prov.iter().take(live_in.count_ones() as usize);
+            let all = on.chain(f.pending.iter().map(|p| &p.from));
+            let all = all.filter_map(|p| p.reg.filter(|r| r.0 == slot));
+            let used = all.fold(0, |m, r| m | 1u32 << r.1);
+            let i = slot.index();
+            let takes = ops[i].as_ref().is_some_and(|o| o.n_results(None) != 0);
+            let r = self.clock.register(&mut f.regs[i], used, takes);
+            regs[i] = r.map(|r| (slot, r));
+        }
         // Taken at entry: a bundle containing a `call` finishes after the whole
         // callee has run, so `stats.bundles` is no longer this bundle's cycle.
         let cycle = self.stats.bundles - 1;
@@ -678,7 +699,7 @@ impl<'a> Machine<'a> {
             }
             if let Some(v) = val {
                 if op.is_const() {
-                    view.push(v, id);
+                    view.push(v, From { id, reg: None });
                 }
                 let lat = op.latency().unwrap_or(1) as usize;
                 if let Some(room) = op.room() {
@@ -698,7 +719,10 @@ impl<'a> Machine<'a> {
                     issue: t,
                     slot,
                     vals: vec![v],
-                    id,
+                    from: From {
+                        id,
+                        reg: regs[slot.index()],
+                    },
                 });
             }
         }
@@ -835,7 +859,8 @@ impl<'a> Machine<'a> {
                         BrKind::IfFalse => b(*cond).bits == 0,
                     };
                     if *kind != BrKind::Always {
-                        self.clock.branch(pc, take);
+                        let regs = &mut self.frames[depth].regs;
+                        self.clock.branch(pc, take, regs);
                     }
                     if take {
                         branch_to = Some(*target as usize);
@@ -862,7 +887,7 @@ impl<'a> Machine<'a> {
                     let mut callee = Frame::new(&self.cfg, entry);
                     // Arguments drop in listed order: last-listed is b0.
                     for a in args {
-                        callee.drop_value(b(*a), 0);
+                        callee.drop_value(b(*a), From::default());
                     }
                     let (n, free, late) = copies(args);
                     self.clock.copies(n, free, late);
@@ -876,6 +901,7 @@ impl<'a> Machine<'a> {
                         stopped = Some(s);
                         Vec::new()
                     });
+                    self.frames[depth].regs.iter_mut().for_each(Registers::back);
                     if self.opts.trace && stopped.is_none() {
                         let _ = writeln!(
                             self.log,
@@ -890,6 +916,7 @@ impl<'a> Machine<'a> {
                         )));
                     }
                     if !res.is_empty() {
+                        self.frames[depth].regs[0].take();
                         if fid != 0 {
                             self.ilp_ops[fid as usize - 1].drops = res.len() as u8;
                         }
@@ -898,7 +925,7 @@ impl<'a> Machine<'a> {
                             issue: t,
                             slot: Slot::F,
                             vals: res,
-                            id: fid,
+                            from: From { id: fid, reg: None },
                             far: false,
                             ready: 0,
                         });
@@ -920,8 +947,8 @@ impl<'a> Machine<'a> {
                             return Err(realizes("sys", pc, b(p)));
                         }
                     }
-                    self.clock.sys();
                     let v = self.syscall(*code, b(0).bits, b(1).bits, b(2).bits)?;
+                    self.clock.sys(if *code == 1 { v.unwrap_or(0) } else { 0 });
                     if let Some(v) = v {
                         if fid != 0 {
                             self.ilp_ops[fid as usize - 1].drops = 1;
@@ -931,7 +958,7 @@ impl<'a> Machine<'a> {
                             issue: t,
                             slot: Slot::F,
                             vals: vec![Value::val(v)],
-                            id: fid,
+                            from: From { id: fid, reg: None },
                             far: false,
                             ready: 0,
                         });
@@ -952,7 +979,7 @@ impl<'a> Machine<'a> {
                 let f = &mut self.frames[depth];
                 let old = f.belt.clone();
                 let mut nb = vec![Value::NONE; old.len()];
-                let mut np = vec![0; old.len()];
+                let mut np = vec![From::default(); old.len()];
                 for (i, p) in list.iter().enumerate() {
                     nb[i] = old[*p as usize];
                     np[i] = f.prov[*p as usize];
@@ -965,7 +992,7 @@ impl<'a> Machine<'a> {
                 let f = &mut self.frames[depth];
                 let old = f.belt.clone();
                 let mut nb = vec![Value::NONE; old.len()];
-                let mut np = vec![0; old.len()];
+                let mut np = vec![From::default(); old.len()];
                 let mut k = 0;
                 for i in 0..old.len() {
                     if m & (1 << i) != 0 {
@@ -1163,7 +1190,7 @@ impl<'a> Machine<'a> {
             let landed: usize = old.map(|p| p.vals.len()).sum();
             nones = n.saturating_sub(landed);
             for _ in landed..n {
-                self.frames[depth].drop_value(Value::NONE, 0);
+                self.frames[depth].drop_value(Value::NONE, From::default());
                 drops.push((Value::NONE, slot, 0));
                 if self.opts.trace {
                     let line = format!("       drop <- None  (slot {} retire)", slot.tag());
@@ -1174,7 +1201,7 @@ impl<'a> Machine<'a> {
         self.clock.landing(far, nones);
         for p in &retiring {
             for v in &p.vals {
-                self.frames[depth].drop_value(*v, p.id);
+                self.frames[depth].drop_value(*v, p.from);
                 drops.push((*v, p.slot, t - p.issue));
                 if self.opts.trace {
                     let line = format!(

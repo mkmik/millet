@@ -1199,7 +1199,7 @@ pub(crate) fn split_first_word(s: &str) -> (&str, &str) {
     }
 }
 
-fn parse_string(s: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn parse_string(s: &str) -> Result<Vec<u8>, String> {
     let s = s.trim();
     let inner = s
         .strip_prefix('"')

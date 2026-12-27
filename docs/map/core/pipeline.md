@@ -28,6 +28,12 @@ title = "Run times measured next to the open486 core's"
 status = "todo"
 note = "So far an estimate from clocks per instruction, at 50 MHz against an assumed 90 MHz"
 
+[[feature]]
+id = "free-registers"
+title = "Looks at two registers per slot and clock when it searches for a free one"
+status = "todo"
+note = "It looks at one, round and round in 16. A value that stays on the belt costs its slot a clock each time round: 5 to 20% of the clocks in tight loops (msim --stats: no free register)"
+
 [[needs]]
 on = "/core/branch-prediction"
 why = "Without it every branch would cost clocks"
@@ -41,7 +47,7 @@ on = "/mem/ram"
 why = "Loads and stores"
 +++
 
-Clocks per bundle: `fib` 1.85, `life` 1.08, `mandel` 1.006. `fib` was at 1.12
+Clocks per bundle: `fib` 1.85, `life` 1.15, `mandel` 1.03. `fib` was at 1.12
 before t8y:/isa/phasing, but then it needed 2.7 times as many bundles. The aim is to be
 faster than the open486 core. The estimate says yes, but clearly only for
 `life`, and nobody has run that core to check. t8y:/tools/bench has measured times

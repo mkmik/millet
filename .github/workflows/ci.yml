@@ -24,13 +24,27 @@ jobs:
       - run: make -C hw fuzz
       - run: make -C hw reload
 
-  # The C compiler: downloads and builds qbe and cproc, then compares what every
-  # program in cc/tests prints with what the runner's own C compiler makes of it.
+  # The C compiler: every program in cc/tests, at every -O level, against what
+  # the runner's own C compiler makes of it. The LLVM target is a plugin for the
+  # LLVM that apt.llvm.org has for Ubuntu 24.04.
   cc:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo tee /etc/apt/keyrings/llvm.asc > /dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update && sudo apt-get install -y clang-22 llvm-22-dev
+      - run: make -C cc test
+
+  # The same for `mcc --qbe`: downloads and builds qbe and cproc.
+  cc-qbe:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: make -C cc test
+      - run: make -C cc test-qbe
 
   # The yosys netlist, simulated with eight programs loaded into it in turn,
   # against msim (hw/Makefile, gls-quick). Ubuntu's yosys is far older than

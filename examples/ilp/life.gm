@@ -324,8 +324,8 @@
 .u8 10
 
 .func main(0) -> 0
-    con GENS -> g
-    conform %g
+    con GENS -> gens
+    br twice(%gens)
 
 .ebb twice(g)
     con BOARD_B -> b
@@ -336,35 +336,28 @@
     call gen, %a2, %b2                  ; B -> A
     con 2 -> two
     sub %g, %two -> g2
-    conform %g2
-    brt %g2, twice
-
-.ebb shown(g)
+    brt %g2, twice(%g2)
     con BOARD_A -> a
     call show, %a
     con 0 -> z
     sys 0, %z
 
 ; gen(src, dst): the next generation of the board at src, written to dst.
-; The loop's pointers and count live in the scratchpad: s0 the src row above
-; the two being computed, s1 the first dst row, s2 iterations left.
 .func gen(src, dst) -> 0
-    spill s0, %src
     con 8 -> eight
     add %dst, %eight -> d1
-    spill s1, %d1
-    con ITERS -> n
-    spill s2, %n
+    con ITERS -> iters
+    br it(%src, %d1, %iters)
 
-.ebb it(0)
-    fill s0 -> p
+; p: the src row above the two being computed, q: the first dst row, n:
+; iterations left
+.ebb it(p, q, n)
     load %p, 0, 8, zero, 3 -> x
     load %p, 8, 8, zero, 3 -> y
     load %p, 16, 8, zero, 3 -> z
     load %p, 24, 8, zero, 3 -> w
     con 16 -> sixteen
     add %p, %sixteen -> p2
-    spill s0, %p2
     con 1 -> one
     ; row y, between x and z
     shl %x, %one -> al0
@@ -436,25 +429,19 @@
     and %par1, %np1 -> two1              ; exactly one of the carries: 2 or 3 neighbours
     or %ones1, %z -> o1
     and %two1, %o1 -> next1              ; 3, or 2 and alive
-    fill s1 -> q
     store %q, 0, 8, %next0
     store %q, 8, 8, %next1
     add %q, %sixteen -> q2
-    spill s1, %q2
-    fill s2 -> n
     sub %n, %one -> n2
-    spill s2, %n2
-    brt %n2, it
-
-.ebb done(0)
+    brt %n2, it(%p2, %q2, %n2)
     retn
 
 ; show(board): prints rows 1..N, eight cells per table load.
 .func show(board) -> 0
     con 8 -> eight
-    add %board, %eight -> r
-    con N -> n
-    conform %r, %n
+    add %board, %eight -> r1
+    con N -> rows
+    br srow(%r1, %rows)
 
 .ebb srow(r, n)
     load %r, 0, 8, zero, 3 -> v
@@ -525,8 +512,5 @@
     add %r, %eight -> r2
     con 1 -> one
     sub %n, %one -> n2
-    conform %r2, %n2
-    brt %n2, srow
-
-.ebb sdone(r, n)
+    brt %n2, srow(%r2, %n2)
     retn

@@ -22,9 +22,9 @@ This is a learning vehicle and a foundation for later RTL work — not a product
 | ~~Operand metadata (NaR, None, width tags, vectors)~~ | **NaR and None are in** — the designated first extension, added after v0; see §8.6. Width tags and vectors stay out: no Millet op is width-polymorphic. |
 | Turfs, portals, grants, PLB | OS-level. No protection model at all in v0. |
 | Virtual memory | Flat physical byte-addressed space. |
-| Genasm / member specialization / family compatibility | One concrete member, fixed widths, fixed slot count. |
+| ~~Genasm / member specialization~~ / family compatibility | One concrete member, fixed widths, fixed slot count. **Member-independent code (`.gm`) and a specializer (`mspec`) are in**, added after v0; the assembler, the simulator and the FPGA core still know only the one member. |
 | ~~Phasing~~ | **The core of it is in**, added after v0: constants, then computation, then stores and branches, §5.3. `pick` without its own bundle and a store that sees its bundle's call stay out. |
-| Compiler, LLVM backend | Assembler only. |
+| ~~Compiler, LLVM backend~~ | **Both are in** `cc/`, added after v0. They write member-independent code for the specializer; the assembler still does not schedule anything. |
 | Spiller as an architected mechanism | Frames are simulator data structures; unbounded depth. |
 | Interrupts, exceptions, traps as recoverable events | Faults halt the simulator with a diagnostic. |
 

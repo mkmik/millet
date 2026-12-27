@@ -3,9 +3,9 @@
 
     run.py [--mhz MILLET,RISCV] [--rv CORE] [--stats] [program ...]
 
-Every program is compiled three times: for Millet by mcc; for RISC-V by the
-same compiler, with qbe's own RISC-V backend; and for RISC-V by
-clang or GCC -O2 (RISCV_CC says which).
+Every program is compiled four times, for each core with two compilers: qbe,
+which has a backend for both, and an optimizing one. That is LLVM -O2 for
+Millet, and clang or GCC -O2 for RISC-V (RISCV_CC says which).
 Every one has to finish with exit status 0, which is how the programs say
 that their result is right, and has to print the same.
 """
@@ -59,9 +59,9 @@ def sh(*cmd, **kw):
     return r.stdout
 
 
-def millet(files, flags, d):
+def millet(files, flags, d, best):
     split = [f"{a}{b}" for a, b in zip(flags, flags[1:]) if a == "-I"] + [f for f in flags if str(f).startswith("-D")]
-    sh(CC / "mcc", "-o", d / "a.mimg", *split, *PLAIN, *files)
+    sh(CC / "mcc", *(["-O2", "--no-lto"] if best else ["--qbe", *PLAIN]), "-o", d / "a.mimg", *split, *files)
     sh(BIN / "mhex", "--low", d / "a.mimg", d)
 
 
@@ -102,10 +102,8 @@ def run(name, side, mhz, sim, stats):
     for f in d.iterdir():
         f.unlink()
     files, flags = program(name)
-    if side == "millet":
-        millet(files, flags, d)
-    else:
-        riscv(files, flags, d, side == "best")
+    core, compiler = side.split("-")
+    {"millet": millet, "riscv": riscv}[core](files, flags, d, compiler == "best")
     r = subprocess.run([sim, "+verilator+quiet", f"+prog={d}", f"+out={d}/out", f"+status={d}/status", "+marks",
                         "+maxcycles=100000000", f"+mhz={mhz}", "+stats"], capture_output=True, text=True)
     end = (d / "status").read_text().strip() if (d / "status").exists() else r.stderr[-500:]
@@ -129,33 +127,36 @@ def main():
     names = a.program or [*SMALL, "coremark", *BIG]
     mm, rm = map(float, a.mhz.split(","))
     rv = B / f"obj_{a.rv}/Vtb_rv"
-    sides = {"millet": (mm, B / "obj_millet/Vtb_core"), "qbe": (rm, rv), "best": (rm, rv)}
+    mv = B / "obj_millet/Vtb_core"
+    sides = {"millet-qbe": (mm, mv), "millet-best": (mm, mv), "riscv-qbe": (rm, rv), "riscv-best": (rm, rv)}
 
     with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) * 3 // 4)) as pool:
         slow = ("depthconv", "clash", "sieve")  # these first, so that no core waits for them at the end
         jobs = {(n, s): pool.submit(run, n, s, *sides[s], a.stats) for n in sorted(names, key=lambda n: n not in slow) for s in sides}
     failed = 0
     print(f"Clocks: Millet at {mm:g} MHz, RISC-V ({a.rv}) at {rm:g} MHz\n")
-    print("| program | Millet | RISC-V, same compiler | RISC-V, -O2 | Millet's speed: same compiler | -O2 |")
-    print("|---|---:|---:|---:|---:|---:|")
+    print("| program | Millet, qbe | Millet, LLVM | RISC-V, qbe | RISC-V, clang | LLVM's speed, qbe's = 1 "
+          "| Millet's speed, RISC-V's = 1: both qbe | both LLVM |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|")
     speed = {}
     for n in names:
         try:
-            (m, o), (q, oq), (c, oc) = (jobs[n, s].result() for s in sides)
-            if not o == oq == oc:
+            clocks, outs = zip(*(jobs[n, s].result() for s in sides))
+            if len(set(outs)) > 1:
                 raise RuntimeError(f"{n}: they print different things, see {B}/run/{n}.*/out")
         except (RuntimeError, FileNotFoundError) as e:
             print(f"| {n} | FAILED |")
             print(e, file=sys.stderr)
             failed = 1
             continue
-        speed[n] = [(clocks / rm) / (m / mm) for clocks in (q, c)]        # one time divided by the other
-        print(f"| {n} | {m:,} | {q:,} | {c:,} | {speed[n][0]:.2f} | {speed[n][1]:.2f} |")
+        mq, mb, rq, rb = (c / mhz for c, (mhz, _) in zip(clocks, sides.values()))
+        speed[n] = [mq / mb, rq / mq, rb / mb]  # one time divided by the other
+        print(f"| {n} |", *(f"{c:,} |" for c in clocks), *(f"{s:.2f} |" for s in speed[n]))
     for title, group in ("Embench", SMALL), ("the ones for memory", BIG):
         logs = [[math.log(x) for x in speed[n]] for n in group if n in speed]
         if len(logs) > 1:
-            q, c = (math.exp(sum(column) / len(logs)) for column in zip(*logs))
-            print(f"| geometric mean, {title} | | | | {q:.2f} | {c:.2f} |")
+            means = (math.exp(sum(column) / len(logs)) for column in zip(*logs))
+            print(f"| geometric mean, {title} | | | | |", *(f"{x:.2f} |" for x in means))
     return failed
 
 

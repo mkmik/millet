@@ -1,7 +1,7 @@
 +++
 title = "C compiler"
-summary = "C to QBE's intermediate code, to .gm, to bundles, to an image"
-aka = ["cproc", "qbe", "C"]
+summary = "C to the intermediate code of QBE or LLVM, to .gm, to bundles, to an image"
+aka = ["cproc", "qbe", "C", "llvm", "clang"]
 refs = ["cc/README.md"]
 kind = "tool"
 intent = "goal"
@@ -23,13 +23,23 @@ needs = ["#qbe"]
 [[feature]]
 id = "optimize"
 title = "Functions put into their callers, cheaper array addresses, sums kept out of memory"
-status = "todo"
-note = "On a RISC-V core, clang -O2 makes the same programs 2.8 times as fast as qbe (t8y:/tools/bench)"
-needs = ["#c"]
+status = "done"
+note = "By LLVM. It makes Embench 1.77 times as fast as qbe does on Millet, and 2.8 times on a RISC-V core (t8y:/tools/bench)"
+needs = ["#llvm"]
+
+[[feature]]
+id = "llvm"
+title = "A Millet target for LLVM 22, as a plugin, which writes .gm"
+status = "done"
+note = "What mcc uses; --qbe is the small one. C through clang, other languages as .ll files; no library for float or double"
 
 [[needs]]
 on = "/tools/mspec"
 why = "It does the scheduling, and keeps values within reach on the belt"
+
+[[needs]]
+on = "/tools/mld"
+why = "The program and the C library are several files"
 
 [[needs]]
 on = "/mem/dram"
