@@ -1,3 +1,4 @@
+{"machine":{"slots":["a0","a1","m","f"],"belt":16,"scratch":64}}
 {"cycle":1,"frame":1,"bundle":6,"live_in":1,"live_out":7,"belt_in":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"belt":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"drops":[{"v":0,"slot":"a0","age":0},{"v":0,"slot":"a1","age":0}],"flight":[{"in":2,"slot":"m","n":1}]}
 {"cycle":2,"frame":1,"bundle":7,"live_in":7,"live_out":7,"belt_in":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"belt":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"flight":[{"in":1,"slot":"m","n":1}]}
 {"cycle":3,"frame":1,"bundle":8,"live_in":7,"live_out":15,"belt_in":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"belt":[4294967302,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"nar":1,"drops":[{"v":4294967302,"slot":"m","age":2,"t":"nar"}]}

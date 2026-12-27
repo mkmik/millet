@@ -826,3 +826,37 @@ fn a_write_with_a_huge_length_faults() {
         "{s:?}"
     );
 }
+
+/// A `call` is written into the trace when it is done. If the program ends
+/// before that, the trace still has it, and says so.
+#[test]
+fn the_trace_has_the_calls_the_program_ended_in() {
+    let a = build(
+        "
+.func main(0) -> 0
+    a0  con 1
+    f   call leaf
+
+    f   sys 0
+
+.func leaf(0) -> 0
+    a0  con 7
+    f   sys 0
+",
+    );
+    let r = run_capture(
+        &a.image,
+        Options {
+            trace_json: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(r.stop, Stop::Exit(7));
+    let log = String::from_utf8(r.log).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert!(lines[0].starts_with("{\"machine\":"), "{log}");
+    assert!(lines[1].starts_with("{\"cycle\":1,"), "{log}");
+    assert!(lines[2].starts_with("{\"cycle\":0,"), "{log}");
+    assert!(lines[2].ends_with(",\"stopped\":true}"), "{log}");
+    assert_eq!(lines.len(), 3);
+}

@@ -1,0 +1,29 @@
+; exit_deep.mil — the program ends two calls deep, and nobody returns.
+;
+; The bundles with the two calls are never done. msim's trace has them all the
+; same, marked "stopped", and mview's page needs them to know who called whom.
+;
+; Exits with 5 + 7 + 1 = 13.
+
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con   5 -> x
+    a1  con   7 -> y
+
+    f   call  mid, %x, %y
+
+    f   sys   0                         ; not reached
+
+.func mid(a, b) -> 0
+    a0  add   %a, %b -> s
+    f   call  leaf, %s
+
+    f   retn
+
+.func leaf(v) -> 0
+    a0  con   1 -> one
+
+    a0  add   %v, %one -> w
+
+    f   sys   0

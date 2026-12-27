@@ -43,6 +43,7 @@ mspec --member 4,2,32 prog.gm  the same for another member (ALU, memory, belt)
 mspec --table it prog.gm     bundles of the EBB `it` on a range of members
 
 mview prog.mimg              step through the run in a terminal viewer
+mview --web        prog.mil  show the run as a web page instead, in a browser
 ```
 
 Traces go to stderr, program output to stdout. A `--trace` line names the EBB
@@ -65,7 +66,15 @@ width, value), `scr`, `flight` (bundles until it lands) and `out` are the
 bundle's effects, and are omitted when it had none. A tagged value carries a
 `"t"` field and its `v` is the tag's payload, not a number worth reading. A bundle containing a
 `call` is written out only once the callee has returned, so records are in
-completion order — `cycle` is the execution order.
+completion order — `cycle` is the execution order. If the program ends inside
+the callee, the record of the `call` says `"stopped":true`.
+
+The first line says which machine the trace is from, so that a reader does not
+have to assume one:
+
+```
+{"machine":{"slots":["a0","a1","m","f"],"belt":16,"scratch":64}}
+```
 
 ## How fast it runs
 
@@ -168,6 +177,46 @@ run that faulted under different flags:
 msim --trace-json prog.mimg 2>trace.jsonl
 mview prog.mimg trace.jsonl
 ```
+
+## A run as a web page
+
+This page is for seeing how a processor works, not for finding bugs:
+
+```
+just page examples/miss.mil        # opens it in your browser
+just page examples/miss.mil 1      # the same program on a smaller machine
+```
+
+`mview` makes the page and serves it, to this computer only, until you press
+Ctrl-C. It writes no files. It also prints the address, for when it finds no
+browser. The page shows the run clock by clock, forwards and backwards:
+
+- the pipeline: which bundle is in which stage, and why a clock was lost;
+- the units: what each one computes, with the numbers, and how much of the
+  time it works;
+- the belt: every value, who made it, and who reads it now;
+- the memories: registers, scratchpad, block RAM, cache, the accesses that wait,
+  and DRAM. A click on a cell shows its bytes;
+- the bits of a bundle, and what each of them means;
+- a timeline of all this, from a few clocks to the whole run.
+
+**Tour** lists the clocks where something happens for the first time: a wrong
+guess at a branch, a line that comes from the DRAM, a value that falls off the
+belt. It is the best place to start. `←`/`→` go one clock back and on, space runs, `,`/`.` go
+to the previous and the next stop of the tour, and a click on a bundle follows it.
+
+Two programs make the page. `msim` says what every value is. The Verilog
+simulation of the core says what happens in every clock (`hw/sim/trace.sv`,
+`+clocks=`). Both traces start with the machine they are from: slots, belt, stages, sizes of the
+memories. The page draws what it finds there, so it also fits another machine.
+`just page` needs Verilator. `mview --web prog.mil` alone does not, but then the
+page has bundles instead of clocks, and no pipeline and no cache.
+
+To send a page to somebody, use `mview --html prog.mil > page.html`, or
+`hw/sim/run_page.sh` with `--html`. The file needs nothing else.
+
+A page of a long run is large: about 130 bytes for each clock. `just page`
+stops after 200,000 clocks; `make -C hw page PROG=... CLOCKS=...` changes that.
 
 ## Writing a program
 
@@ -419,7 +468,7 @@ millet-core/   ISA definitions, encoding/decoding, the binary image format
 millet-asm/    assembler + static belt model + disassembler   (binary: mas)
                and the proto specializer                     (binary: mspec)
 millet-sim/    the simulator                                  (binary: msim)
-millet-view/   the trace viewer                              (binary: mview)
+millet-view/   the trace viewer, and the web page            (binary: mview)
 examples/      hand-written .mil programs
 examples/ilp/  programs with ILP, member-independent .gm and their .mil
 cc/            the C compiler: cproc, and QBE with a Millet target;

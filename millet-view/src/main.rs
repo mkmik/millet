@@ -5,13 +5,15 @@
 //! redrawn from the record it lands on. Memory, scratch and program output are
 //! the only accumulated state, and those are replayed from the start.
 
+mod page;
+
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
 use millet_core::isa::{Op, Slot, decode, format_op};
-use millet_core::{BELT_MAX, Image, Tag};
+use millet_core::{BELT_MAX, Image, Tag, image::MAGIC};
 use millet_sim::{Options, Stop, run_capture};
 use ratatui::Frame;
 use ratatui::crossterm::event::{
@@ -31,12 +33,18 @@ mview — Millet trace viewer
 
 usage:
   mview [options] <image.mimg | source.mil> [trace.jsonl]
+  mview --web [--clocks <file>] <image.mimg | source.mil> [trace.jsonl]
 
 A source file is assembled on the fly.
 With no trace file mview runs the image itself. `-` reads the trace from stdin
 (`msim --trace-json prog.mimg 2>trace.jsonl` writes one there).
 
 options:
+  --web               show the run as a web page, until Ctrl-C: opens a browser if there
+                      is one ($BROWSER, or the system's) and prints the address
+  --html              print that page to stdout instead, to keep it or send it
+  --clocks <file>     for the page: what the hardware did in every clock, from the
+                      Verilog simulation (`make -C hw page PROG=x.mil` does both)
   --max-bundles <n>   cap for the built-in run (default 200000)
   -h, --help          this message
 ";
@@ -296,8 +304,8 @@ struct Rec {
     /// Metadata over the live prefix of each belt: NaR and None (PRD §8.6).
     tags_in: (u16, u16),
     tags: (u16, u16),
-    /// value, slot, bundles since it was issued.
-    drops: Vec<(u64, Slot, usize)>,
+    /// value, slot, bundles since it was issued, metadata.
+    drops: Vec<(u64, Slot, usize, Tag)>,
     /// address, width, value.
     mem: Vec<(u64, u8, u64)>,
     scr: Vec<(u8, u64, Tag)>,
@@ -335,6 +343,11 @@ fn tag_at(masks: (u16, u16), p: usize) -> Tag {
     }
 }
 
+/// The line that says which machine the trace is from.
+fn machine_line(text: &str) -> Option<&str> {
+    text.lines().find(|l| l.starts_with("{\"machine\":"))
+}
+
 fn parse_trace(text: &str) -> (Vec<Rec>, Vec<String>) {
     let mut recs = Vec::new();
     let mut errs = Vec::new();
@@ -349,6 +362,9 @@ fn parse_trace(text: &str) -> (Vec<Rec>, Vec<String>) {
                 continue;
             }
         };
+        if j.get("machine").is_some() {
+            continue;
+        }
         if j.get("bundle").is_none() {
             errs.push(format!("line {}: not a trace record", n + 1));
             continue;
@@ -372,6 +388,7 @@ fn parse_trace(text: &str) -> (Vec<Rec>, Vec<String>) {
                         d.at("v").num() as u64,
                         slot_of(d.at("slot")),
                         d.at("age").num() as usize,
+                        tag_of(d),
                     )
                 })
                 .collect(),
@@ -735,7 +752,7 @@ impl App {
         // slot F's own results for a store, a spill or slot F.
         let own = |slot: Slot| ops.iter().find(|(s, _)| *s == slot).map(|(_, op)| op);
         let consts = (0..r.drops.len()).filter(|&d| {
-            let (_, slot, age) = r.drops[d];
+            let (_, slot, age, _) = r.drops[d];
             age == 0 && own(slot).is_some_and(|op| op.is_const())
         });
         let consts: Vec<usize> = consts.collect();
@@ -810,7 +827,7 @@ impl App {
             };
             let note = match from_drop {
                 Some(d) => {
-                    let (_, slot, age) = r.drops[d];
+                    let (_, slot, age, _) = r.drops[d];
                     let op = match age {
                         0 => ops
                             .iter()
@@ -1219,6 +1236,9 @@ impl App {
 fn main() -> ExitCode {
     let mut path = None;
     let mut trace_path = None;
+    let mut web = false;
+    let mut html = false;
+    let mut clocks = None;
     let mut max_bundles = 200_000u64;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -1236,6 +1256,16 @@ fn main() -> ExitCode {
                         eprintln!("mview: --max-bundles needs a number");
                         return ExitCode::from(2);
                     }
+                }
+            }
+            "--web" => web = true,
+            "--html" => html = true,
+            "--clocks" => {
+                i += 1;
+                clocks = args.get(i).cloned();
+                if clocks.is_none() {
+                    eprintln!("mview: --clocks needs a file");
+                    return ExitCode::from(2);
                 }
             }
             a if a.starts_with("--") => {
@@ -1261,17 +1291,17 @@ fn main() -> ExitCode {
         }
     };
 
-    let (text, title) = match trace_path.as_deref() {
+    let (text, title, stop) = match trace_path.as_deref() {
         Some("-") => {
             let mut s = String::new();
             if let Err(e) = std::io::stdin().read_to_string(&mut s) {
                 eprintln!("mview: stdin: {e}");
                 return ExitCode::from(2);
             }
-            (s, format!("{path} + stdin"))
+            (s, format!("{path} + stdin"), String::new())
         }
         Some(t) => match std::fs::read_to_string(t) {
-            Ok(s) => (s, format!("{path} + {t}")),
+            Ok(s) => (s, format!("{path} + {t}"), String::new()),
             Err(e) => {
                 eprintln!("mview: {t}: {e}");
                 return ExitCode::from(2);
@@ -1294,6 +1324,7 @@ fn main() -> ExitCode {
             (
                 String::from_utf8_lossy(&run.log).into_owned(),
                 format!("{path}  [{stop}]"),
+                stop,
             )
         }
     };
@@ -1305,6 +1336,22 @@ fn main() -> ExitCode {
     if recs.is_empty() {
         eprintln!("mview: no trace records (did you pass --trace-json?)");
         return ExitCode::from(2);
+    }
+
+    if web || html {
+        let page = make_page(&path, &stop, &img, &recs, &text, clocks.as_deref());
+        return match page.and_then(|p| match web {
+            true => page::show(p),
+            false => std::io::stdout()
+                .write_all(p.as_bytes())
+                .map_err(|e| format!("stdout: {e}")),
+        }) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("mview: {e}");
+                ExitCode::from(2)
+            }
+        };
     }
 
     let mut app = App::new(img, recs, title);
@@ -1337,6 +1384,37 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn make_page(
+    path: &str,
+    stop: &str,
+    img: &Image,
+    recs: &[Rec],
+    trace: &str,
+    clocks: Option<&str>,
+) -> Result<String, String> {
+    let machine = machine_line(trace)
+        .ok_or("the trace does not say which machine it is from: make it with this msim")?;
+    let read = |p: &str| std::fs::read(p).map_err(|e| format!("{p}: {e}"));
+    let src = match String::from_utf8(read(path)?) {
+        Ok(text) if !text.as_bytes().starts_with(MAGIC) => page::Source::of_text(&text)?,
+        _ => page::Source::of_image(img),
+    };
+    let clocks = match clocks {
+        Some(p) => String::from_utf8(read(p)?).map_err(|_| format!("{p}: that is not a trace"))?,
+        None => String::new(),
+    };
+    let name = std::path::Path::new(path).file_name().unwrap_or_default();
+    page::html(
+        &name.to_string_lossy(),
+        stop,
+        img,
+        &src,
+        machine,
+        recs,
+        &clocks,
+    )
 }
 
 impl App {
@@ -1381,7 +1459,7 @@ mod tests {
         assert_eq!((r.cycle, r.frame, r.bundle), (11, 0, 2));
         assert_eq!(r.belt_in[1], 4096);
         assert_eq!(r.belt[0], 14);
-        assert_eq!(r.drops, vec![(14, Slot::F, 0)]);
+        assert_eq!(r.drops, vec![(14, Slot::F, 0, Tag::Val)]);
         assert_eq!(r.mem, vec![(4096, 8, 255)]);
         assert_eq!(r.scr, vec![(3, 9, Tag::Val)]);
         assert_eq!(r.flight, vec![(2, Slot::A0, 1)]);

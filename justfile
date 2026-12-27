@@ -27,3 +27,14 @@ run-sim +progs:
         "$root/target/release/mdb" "$p" "$port" || status=$?
     done
     exit $status
+
+# The hardware simulation runs the program and writes down every clock, and mview opens
+# that as a web page. It serves the page until Ctrl-C. `low=1` runs the program on the
+# core that has only DRAM and a small cache.
+#
+#   just page examples/fib.mil
+#
+# Show a run in the browser, clock by clock
+[no-exit-message]
+page prog low="":
+    @make -s -C "{{justfile_directory()}}/hw" page PROG="$(cd "{{invocation_directory()}}" && realpath "{{prog}}")" LOW="{{trim_start_match(low, 'low=')}}"
