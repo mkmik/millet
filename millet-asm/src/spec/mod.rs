@@ -972,8 +972,13 @@ impl Function {
                     if let ("con", l) = split_first_word(&mnem)
                         && let Some(l) = l.trim().strip_prefix('&')
                     {
+                        // It is gone if no `bri` can go there. Then all that the
+                        // program can see is that it is not 0.
                         let e = self.f.ebbs.iter().position(|x| x.name == l.trim());
-                        mnem = format!("con &{}", ebb_name(e.unwrap()));
+                        mnem = match e {
+                            Some(e) => format!("con &{}", ebb_name(self.real(r, e))),
+                            None => "con 1".into(),
+                        };
                     }
                     let mut line = format!("    {tag:<4}{mnem}");
                     if !args.is_empty() {
@@ -1110,6 +1115,30 @@ mod tests {
         assert_eq!(s.matches("con 77").count(), 1, "{s}");
         assert!(s.find("con 77") > s.find("con 19"), "{s}");
         assert!(!s.contains("spill"), "{s}");
+    }
+
+    #[test]
+    fn the_address_of_an_ebb_that_has_no_bundles() {
+        let s = "
+.func main(0) -> 0
+    con &a -> a
+    con &b -> b
+    add %a, %b -> sum
+    brt %sum, go()
+    bri %a
+.ebb go(0)
+    bri %b
+.ebb a(0)
+    br c()
+.ebb b(0)
+    br c()
+.ebb c(0)
+    halt
+";
+        spec(s, M);
+        // nothing can go there at all
+        let s = ".func main(0) -> 0\n    con &a -> x\n    sys 0, %x\n.ebb a(0)\n    halt\n";
+        assert!(spec(s, M).text.contains("con 1"));
     }
 
     #[test]

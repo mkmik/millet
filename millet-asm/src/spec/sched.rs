@@ -591,7 +591,7 @@ impl<'a> Scheduler<'a> {
         if n.done || n.waits > 0 || n.ready > self.now || !self.is_next(i) {
             return false;
         }
-        if self.is_due(i) || n.op.is("spill") || self.how.careful {
+        if self.is_due(i) || n.op.is("spill") {
             return true;
         }
         // A way out waits until everything has landed: this must not make it
@@ -604,9 +604,10 @@ impl<'a> Scheduler<'a> {
         self.how.ahead && free && self.now + n.op.lat - 1 <= self.start(x)
     }
 
-    /// It belongs before the next way out, or there is none.
+    /// It belongs before the next way out, or there is none. If it has to be
+    /// `careful`, everything goes in order.
     fn is_due(&self, i: usize) -> bool {
-        self.nodes[i].due <= self.left || self.next_exit().is_none()
+        self.how.careful || self.nodes[i].due <= self.left || self.next_exit().is_none()
     }
 
     /// Only this one may get what it needs, if it has to be `careful`.
@@ -1001,7 +1002,8 @@ impl<'a> Scheduler<'a> {
 
     fn can_flow(&self, i: usize) -> bool {
         let n = &self.nodes[i];
-        if n.waits > 0 || n.ready > self.now || !n.uses.iter().all(|&v| self.in_reach_late(v)) {
+        let is_there = |&v: &Val| self.in_reach_late(v);
+        if n.waits > 0 || n.ready > self.now || !self.is_next(i) || !n.uses.iter().all(is_there) {
             return false;
         }
         let empty = self.flying.iter().all(|f| f.land <= self.now);

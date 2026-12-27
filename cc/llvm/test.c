@@ -223,6 +223,9 @@ NOINLINE static int tick(int n) {
 	return ticks * 100 + x * 10 + same + want;
 }
 
+// two names that are only different in what is not a letter for the assembler
+volatile int é = 1, è = 20;
+
 // an address that `con` has no room for, before something is added to it
 NOINLINE static int offset(long n) { return words[n - 3000000][0]; }
 
@@ -292,7 +295,7 @@ int main(void) {
 	printf("int128 %lx %lx\n", (long)(y >> 64), (long)y);
 	printf("wide %ld\n", wide(3, 1, x, 2, x >> 3, -3, ~x));
 
-	printf("constructors %d\n", order);
+	printf("constructors %d, names %d\n", order, é + è);
 	for (int i = 0; i < 2; i++)
 		printf("%s %d\n", table[i].name, table[i].f(*table[i].arg, 3));
 	printf("%s %s %lu\n", words[order % 3], words[order % 2], (long)zero.x);
@@ -306,7 +309,7 @@ int main(void) {
 	printf("%s\n", name(1 << 30));
 	printf("hidden %ld\n", hidden(-5, 1l << 40, (u128)77 << 64));
 	printf("goto %d %d %d\n", go(123456), go(65535), label(more[0]));
-	eight v = {73, -9123, 32761, -8191, -9, 9, -1 << 30, 12345678};
+	eight v = {73, -9123, 32761, -8191, -9, 9, -(1 << 30), 12345678};
 	v = vector(v, vector(-v, v / 3));
 	for (int i = 0; i < 8; i++)
 		printf("%d ", v[i]);

@@ -275,6 +275,8 @@ SDValue MilletLowering::LowerCall(CallLoweringInfo &CLI,
   SelectionDAG &DAG = CLI.DAG;
   MachineFunction &MF = DAG.getMachineFunction();
   const SDLoc &DL = CLI.DL;
+  if (CLI.CB && CLI.CB->isMustTailCall())
+    reportFatalUsageError("a `musttail` call is not supported on millet");
   SDValue Chain = CLI.Chain, Callee = CLI.Callee;
   CLI.IsTailCall = false;
 

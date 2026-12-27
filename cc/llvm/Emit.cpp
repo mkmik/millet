@@ -28,11 +28,16 @@ using namespace llvm;
 
 namespace {
 
+// Other characters become `$` and two digits, so that no two names get the same.
 std::string label(StringRef Name) {
-  std::string S = Name.str();
-  for (char &C : S)
-    if (!isAlnum(C) && !StringRef("_.$").contains(C))
-      C = '$';
+  std::string S;
+  for (unsigned char C : Name)
+    if (isAlnum(C) || C == '_' || C == '.')
+      S += C;
+    else
+      S += (Twine('$') + Twine(hexdigit(C >> 4, true)) +
+            Twine(hexdigit(C & 15, true)))
+               .str();
   return S;
 }
 

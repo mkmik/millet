@@ -107,6 +107,9 @@ You get an error for each of these:
 - Inline assembly, unless it is empty.
 - `__attribute__((destructor))`: nothing runs after `main`.
 - `__builtin_frame_address` and `__builtin_return_address`.
+- `__attribute__((musttail))`: every call takes a frame until it returns.
+- More than 8 MB of data, or in the frame of one function: a constant has 24 bits,
+  and that is where an address comes from.
 - With `--qbe` also: writing to a `volatile` variable, and `__int128`.
 
 The FPGA has room for 1024 bundles and calls 63 deep. A program with `printf`

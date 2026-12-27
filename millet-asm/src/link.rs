@@ -45,6 +45,8 @@ const PAGE: i64 = 0x1000;
 // ponytail: only msim has memory there. To run such a program on the board, put
 // all of it into the DRAM, at 0x10000000.
 const ARENA: i64 = 0x100000;
+/// A `con` has 24 bits, one of them for the sign.
+const FAR: i64 = 1 << 23;
 
 /// A function, or data.
 struct Object {
@@ -68,8 +70,13 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
     let mut inits: Vec<(i64, usize, String)> = Vec::new();
     let mut weak: HashSet<(usize, String)> = HashSet::new();
     let mut defs: HashMap<String, i64> = HashMap::from([("__sp".into(), SP)]);
+    for (path, src) in files {
+        for (i, line) in src.lines().enumerate() {
+            define(line, &mut defs).map_err(|e| format!("{path}:{}: {e}", i + 1))?;
+        }
+    }
     for (file, (path, src)) in files.iter().enumerate() {
-        read(file, src, &mut all, &mut inits, &mut weak, &mut defs)
+        read(file, src, &mut all, &mut inits, &mut weak, &defs)
             .map_err(|e| format!("{path}:{e}"))?;
     }
     inits.sort_by_key(|i| i.0);
@@ -185,6 +192,13 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
         parse_imm(n.split("->").next()?, &defs)
     });
     let frame = frames.max().unwrap_or(0);
+    for (what, n) in [("data", heap), ("variables in one function", frame)] {
+        if n >= FAR {
+            return Err(format!(
+                "the program has {n} bytes of {what}: only {FAR} have an address that a `con` can hold"
+            ));
+        }
+    }
     let top = match heap + PAGE + frame <= RAM {
         true => RAM,
         false => round(heap + frame + ARENA, PAGE),
@@ -268,7 +282,7 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
     for (i, o) in all.iter().enumerate() {
         if live[i] && o.is_func {
             for n in index..addr[i] {
-                let _ = writeln!(out, "\n.func no.{n}(0) -> 0\n    halt");
+                let _ = writeln!(out, "\n.func $no.{n}(0) -> 0\n    halt");
             }
             index = addr[i] + 1;
             out.push('\n');
@@ -288,7 +302,7 @@ fn read(
     all: &mut Vec<Object>,
     inits: &mut Vec<(i64, usize, String)>,
     weak: &mut HashSet<(usize, String)>,
-    defs: &mut HashMap<String, i64>,
+    defs: &HashMap<String, i64>,
 ) -> Result<(), String> {
     let first = all.len();
     let mut locals: HashSet<&str> = HashSet::new();
@@ -302,27 +316,17 @@ fn read(
             ".local" => {
                 locals.insert(rest);
             }
-            ".def" => {
-                let (name, v) = split_first_word(rest);
-                let v = parse_imm(v, defs).ok_or_else(|| err("`.def` needs a number".into()))?;
-                if defs.insert(name.into(), v).is_some_and(|old| old != v) {
-                    return Err(err(format!("`{name}` has another value already")));
-                }
-            }
+            ".def" => {} // see `define`
             ".align" => {
                 let (name, n) = split_first_word(rest);
-                let n = parse_imm(n, defs).filter(|&n| n > 0);
-                aligns.insert(
-                    name,
-                    n.ok_or_else(|| err("`.align` needs a number".into()))?,
-                );
+                aligns.insert(name, number(n, 1, defs).map_err(err)?);
             }
             ".weak" => {
                 weak.insert((file, rest.into()));
             }
             ".init" => {
                 let (name, order) = split_first_word(rest);
-                let order = parse_imm(order, defs).unwrap_or(i64::MAX);
+                let order = number(order, i64::MAX, defs).map_err(err)?;
                 inits.push((order, file, name.into()));
             }
             ".func" | ".data" | ".alias" => {
@@ -337,7 +341,7 @@ fn read(
                     }
                     Some(r) => {
                         let (name, n) = split_first_word(r);
-                        (name, parse_imm(n, defs).filter(|&n| n > 0).unwrap_or(1))
+                        (name, number(n, 1, defs).map_err(err)?)
                     }
                     None => return Err(err("the linker places the data: `.data @name 8`".into())),
                 };
@@ -380,6 +384,29 @@ fn read(
         }
     }
     Ok(())
+}
+
+/// `.def name 8`
+fn define(line: &str, defs: &mut HashMap<String, i64>) -> Result<(), String> {
+    if let (".def", rest) = split_first_word(strip_comment(line).trim()) {
+        let (name, v) = split_first_word(rest.trim());
+        let v = parse_imm(v, defs).ok_or("`.def` needs a number")?;
+        if defs.insert(name.into(), v).is_some_and(|old| old != v) {
+            return Err(format!("`{name}` has another value already"));
+        }
+    }
+    Ok(())
+}
+
+/// The number at the end of a line, or `none` if there is nothing.
+fn number(s: &str, none: i64, defs: &HashMap<String, i64>) -> Result<i64, String> {
+    match s.trim() {
+        "" => Ok(none),
+        s => {
+            let n = parse_imm(s, defs).filter(|&n| n > 0);
+            n.ok_or(format!("`{s}` is not a number above 0"))
+        }
+    }
 }
 
 /// The bytes that a line of data takes.
@@ -536,14 +563,29 @@ mod tests {
     }
 
     #[test]
+    fn too_much_data() {
+        let main = |n: i64, frame: i64| {
+            let main = format!(".func main(0) -> 1\n    frame {frame} -> sp, old\n    con @d -> x");
+            run(&[&format!("{main}\n    retn %x\n.data @d 8\n    .zero {n}\n")]).map(|_| ())
+        };
+        main(8_000_000, 8_000_000).unwrap();
+        assert!(main(9_000_000, 0).unwrap_err().contains("bytes of data"));
+        assert!(main(0, 9_000_000).unwrap_err().contains("in one function"));
+    }
+
+    #[test]
     fn a_def_is_for_all_files() {
-        let main = ".def SIZE 8\n.func main(2) -> 1\n    con @d+SIZE -> x\n    con N -> n\n    add %x, %n -> x\n    retn %x\n";
+        let main = ".func main(2) -> 1\n    con @d+SIZE -> x\n    con N -> n\n    add %x, %n -> x\n    retn %x\n";
         let other = |n: i32| {
-            format!(".func unused(0) -> 1\n.def N {n}\n    halt\n.data @d SIZE\n    .zero SIZE\n")
+            format!(
+                ".func unused(0) -> 1\n.def N {n}\n    halt\n.data @d SIZE\n    .zero SIZE\n.def SIZE 8\n"
+            )
         };
         run(&[main, &other(3)]).unwrap();
         let e = run(&[main, &other(3), &other(4)]).unwrap_err();
         assert!(e.contains("2.gm:2: `N` has another value"), "{e}");
+        let e = run(&[main, &other(3).replace("@d SIZE", "@d SIZES")]).unwrap_err();
+        assert_eq!(e, "1.gm:4: `SIZES` is not a number above 0");
     }
 
     #[test]

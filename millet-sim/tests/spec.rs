@@ -10,7 +10,7 @@ use millet_sim::{Options, Stop, run_capture};
 /// The program ends with `sys 0, %x`, and `x` has to be `want`.
 fn check(src: &str, want: i32) {
     std::thread::scope(|s| {
-        for belt in [16, 12, 9, 7] {
+        for belt in [16, 12, 8, 6] {
             s.spawn(move || check_belt(src, belt, want));
         }
     });
@@ -463,9 +463,9 @@ fn an_offset_is_a_number() {
 /// on the ways out of its middle.
 #[test]
 fn random_loops() {
-    // the last two hardly fit on the shortest belt
+    // the last six hardly fit on the shortest belt
     std::thread::scope(|s| {
-        for seed in (1..=10).chain([49, 57]) {
+        for seed in (1..=10).chain([49, 57, 125, 146, 161, 212]) {
             s.spawn(move || random_loop(seed));
         }
     });
@@ -490,7 +490,10 @@ fn random_loop(seed: u64) {
     let mut body: Vec<(&str, usize, usize)> = Vec::new();
     for i in 0..ops {
         // "out": leaves the loop with `y` if the last three bits of `x` are 0
-        let op = ["add", "sub", "xor", "mul", "out"][pick(5)];
+        let ops = [
+            "add", "sub", "xor", "mul", "out", "call", "load", "pick", "remu",
+        ];
+        let op = ops[pick(if seed < 100 { 5 } else { 9 })];
         body.push((op, pick(n + i), pick(n + i)));
     }
     let on: Vec<usize> = (0..n).map(|_| pick(n + ops)).collect();
@@ -506,6 +509,10 @@ fn random_loop(seed: u64) {
                 "add" => x.wrapping_add(y),
                 "sub" => x.wrapping_sub(y),
                 "xor" => x ^ y,
+                "call" => 9,
+                "load" => 0x4000,
+                "pick" => [y, x][(x != 0) as usize],
+                "remu" => x % (y | 1),
                 _ => x.wrapping_mul(y),
             });
         }
@@ -516,7 +523,10 @@ fn random_loop(seed: u64) {
     let hash = now.iter().fold(0, |h: u64, &x| h.wrapping_mul(31) ^ x);
     let hash = out.unwrap_or(hash);
     let src = format!(
-        "{STACK}.func main(0) -> 0
+        "{STACK}.func nine(0) -> 1
+    con 9 -> x
+    retn %x
+.func main(0) -> 0
 {start}    con {rounds} -> count
     br loop({}, %count)
 .ebb loop({}, i)
@@ -536,6 +546,12 @@ fn random_loop(seed: u64) {
             match op {
                 "out" => format!(
                     "con 7 -> k{i}\n    and %v{x}, %k{i} -> v{r}\n    brf %v{r}, out{i}(%v{y})"
+                ),
+                "call" => format!("call nine -> v{r}"),
+                "load" => format!("con 0x1000 -> k{i}\n    load %k{i}, 0, 8, zero, 3 -> v{r}"),
+                "pick" => format!("pick %v{x}, %v{x}, %v{y} -> v{r}"),
+                "remu" => format!(
+                    "con 1 -> k{i}\n    or %v{y}, %k{i} -> d{i}\n    remu %v{x}, %d{i}, 4 -> v{r}"
                 ),
                 _ => format!("{op} %v{x}, %v{y} -> v{r}"),
             }
