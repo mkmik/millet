@@ -1,0 +1,97 @@
+; free_regs_names.mil — which registers are free, where it is hard to tell.
+;
+; The core reuses a register once nothing names it. This program makes that
+; hard: `conform` lists a position twice, and later only one of the two names
+; is gone; the branch in the loop follows no pattern, so many guesses are
+; wrong, and the names from before have to come back; and the calls go deep
+; enough to move values to block RAM. The results of slot A0 that nobody needs
+; are there to overwrite a register that was taken too early.
+;
+; Exits with what the deepest call returned, and x + y of every call: 32 * (n + 1001)
+; for n = 32..1, on top of the last seed, mod 256.
+
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con   32 -> n
+    a1  con   12345 -> seed
+
+    f   call  rec, %n, %seed -> r
+
+    f   sys   0
+
+.func rec(seed, n) -> 1
+    a0  con   1001 -> x
+    a1  con   40 -> i
+
+    a0  add   %n, %x -> y
+    f   conform %x, %x, %y, %seed, %n, %i
+
+.ebb loop(x, x2, y, seed, n, i)
+    a0  add   %seed, %seed -> s2
+    a1  con   1 -> one
+
+    a0  add   %s2, %s2 -> s4
+    a1  sub   %i, %one -> i1
+
+    a0  add   %s4, %seed -> s5
+
+    a0  add   %s5, %x -> s                  ; the next seed: 5 * seed + 1001
+    f   conform %x2, %y, %x2, %s, %n, %i1
+
+    a0  con   64 -> k
+
+    a0  and   %s, %k -> odd
+    f   brt   %odd, two
+
+.ebb one(_, _, x, y, x2, seed, n, i)        ; one of the two names of x goes
+    a0  con   -1
+    f   conform %y, %x2, %seed, %n, %i
+
+    a0  con   -2
+
+    a0  con   -3
+
+    a0  con   -4
+    f   conform %x2, %x2, %y, %seed, %n, %i
+
+    f   brt   %i, loop
+
+    f   br    done
+
+.ebb two(_, _, x, y, x2, seed, n, i)        ; y gets a second name, and loses the first
+    a0  con   -5
+    a1  con   -5
+    f   conform %x, %y, %y, %seed, %n, %i
+
+    a0  con   -6
+    f   conform %x, b3, %seed, %n, %i           ; b3: the second y
+
+    a0  con   -7
+    a1  con   -7
+
+    a0  con   -8
+    f   conform %x, %x, %y, %seed, %n, %i
+
+    f   brt   %i, loop
+
+.ebb done(x, x2, y, seed, n, i)
+    a0  con   1 -> one
+
+    a0  sub   %n, %one -> n1
+    f   brf   %n1, last
+
+    f   call  rec, %n1, %seed -> r
+
+    a0  add   %x2, %y -> xy                 ; from before the call
+
+    a0  add   %r, %xy -> r1
+
+    f   retn  %r1
+
+.ebb last(_, _, x, x2, y, seed)
+    a0  add   %seed, %y -> r
+
+    a0  add   %r, %x2 -> r1
+
+    f   retn  %r1

@@ -90,15 +90,15 @@ $ msim --cache 16k paths.mimg
 to the other corner 843, to the farthest field 843, 10859 pushes
 msim: 2875991 bundles, 3 calls, max depth 3, slot occupancy 63.2% (a0 2084231 a1 2006151 m 1015271 f 2161283)
 ops per bundle   2.53
-ops per clock    2.18  (effective ILP; 1.51 without spill, fill, conform, rescue, retire)
-clocks           3338364  (estimate, 1.16 per bundle)
-stalled          462373  (13.9% of the clocks)
-        255949    7.7%  memory
+ops per clock    2.23  (effective ILP; 1.54 without spill, fill, conform, rescue, retire)
+clocks           3264995  (estimate, 1.14 per bundle)
+stalled          389004  (11.9% of the clocks)
+        256001    7.8%  memory
         132180    4.0%  mispredicted branch
              2    0.0%  call and return copies
              1    0.0%  store address from the same bundle
             11    0.0%  several old results at once
-         74006    2.2%  no free register
+           585    0.0%  no free register
            224    0.0%  sys
 branches         335375, 26436 mispredicted (7.9%)
 cache            16384 bytes, 1-way, 64-byte lines; a miss takes 25 clocks
@@ -127,9 +127,9 @@ out are saving registers of deep calls, DRAM refresh, and clearing new DRAM
 pages. Code is always there at once: the core has no instruction cache.
 
 It was compared with the Verilog simulation on the 13 programs from `examples/`
-and `cc/tests` that take over 5000 clocks. It is mostly within 3%, and 11% off for
+and `cc/tests` that take over 5000 clocks. It is mostly within 3%, and 9% off for
 `recurse`, which calls so deep that the core has to save registers. The programs
-in `bench/`, with the board's cache, are mostly within 3%, too, and at most 9% off.
+in `bench/`, with the board's cache, are mostly within 3%, too, and at most 8% off.
 With all data behind a cache of two lines (`make -C hw test-low`) it is up to 11%
 too low, with `--mem-latency 29` to match the DRAM model of that test, which is
 slower than the real one. Short programs are further off, because starting the

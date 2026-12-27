@@ -113,6 +113,41 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
         end
     end
 
+    // ---- the registers in reserve ----
+    // Nothing may name one: a result that goes there would change a value that somebody still
+    // needs, and no fault or stall would tell. Worked out here from the state alone, not with the
+    // core's own `inuse`. It looks in every clock, also at bundles on a path that was guessed wrong.
+    function automatic logic named(int b, logic [5:0] t);
+        named = `C.lr_v && `C.lr_t == {2'(b), t};
+        for (int i = 0; i < 16; i++) named |= `C.mv[i] && `C.mt[i] == {2'(b), t};
+        if (b == 2) begin
+            for (int i = 1; i <= 2; i++) named |= `C.pm_v[i] && `C.pm_t[i] == t;
+            for (int i = 1; i <= 8; i++) named |= `C.ld_v[i] && `C.ld_t[i] == t;
+            // A bundle that takes several steps sends its load first and takes the register at its
+            // end. Until then f0p is still in reserve, and it is this load's: that is fine.
+            named |= `C.bg_act && `C.pend[t] && !(`C.sent && `C.mres && t == `C.f0p[2]);
+        end else begin
+            for (int i = 1; i <= 2; i++)
+                named |= b == 0 ? `C.pa_m0[i] && `C.pa_t0[i] == t : `C.pa_m1[i] && `C.pa_t1[i] == t;
+            named |= `C.dq_v[b[0]] && `C.dq_t[b[0]] == t;
+        end
+    endfunction
+    // The bank goes round: after this frame's registers come those of the oldest frame in it.
+    function automatic logic beyond(int b, logic [5:0] t);
+        logic [5:0] a = t - `C.st[b];
+        return `C.below[b] + 7'(a) >= 64;
+    endfunction
+    always @(posedge clk) if (!`C.rst && `C.ds != `C.D_BOOT)
+        for (int b = 0; b < 3; b++) begin
+            if (`C.f0v[b] && named(b, `C.f0p[b]) || `C.f1v[b] && named(b, `C.f1p[b])
+                || `C.f0v[b] && `C.f1v[b] && `C.f0p[b] == `C.f1p[b])
+                tb_core.stop($sformatf("a register in reserve is in use: bank %0d, %0d or %0d, bundle %0d",
+                                       b, `C.f0p[b], `C.f1p[b], `C.ir_pc));
+            if (`C.f0v[b] && beyond(b, `C.f0p[b]) || `C.f1v[b] && beyond(b, `C.f1p[b]))
+                tb_core.stop($sformatf("a register in reserve is an older frame's: bank %0d, %0d or %0d, bundle %0d",
+                                       b, `C.f0p[b], `C.f1p[b], `C.ir_pc));
+        end
+
     // ---- where the clocks went ----
     longint n [string];
     longint clocks = 0, bundles = 0;

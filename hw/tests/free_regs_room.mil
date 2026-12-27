@@ -1,0 +1,194 @@
+; free_regs_room.mil — one register is free, and it is the first of a pair.
+;
+; `main` takes one register of slot A0, and each of `one` to `three` 16, and `few` 4.
+; In `last` the slot's 64 registers run out. The core moves the oldest frame's to block RAM,
+; and that is `main`'s single one. So the search stands at register 0, which is
+; free now, and register 1 still holds the first value of `one`. The search may
+; take only the first of the two.
+;
+; Exits with the first and the last value of `one`: 1 + 16 = 17.
+
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con   100
+    f   call  one
+
+    f   retn
+
+.func one(0) -> 0
+    a0  con   1
+
+    a0  con   2
+
+    a0  con   3
+
+    a0  con   4
+
+    a0  con   5
+
+    a0  con   6
+
+    a0  con   7
+
+    a0  con   8
+
+    a0  con   9
+
+    a0  con   10
+
+    a0  con   11
+
+    a0  con   12
+
+    a0  con   13
+
+    a0  con   14
+
+    a0  con   15
+
+    a0  con   16
+
+    f   call  two
+
+    a0  add   b15, b0 -> sum
+
+    f   sys   0
+
+.func two(0) -> 0
+    a0  con   17
+
+    a0  con   18
+
+    a0  con   19
+
+    a0  con   20
+
+    a0  con   21
+
+    a0  con   22
+
+    a0  con   23
+
+    a0  con   24
+
+    a0  con   25
+
+    a0  con   26
+
+    a0  con   27
+
+    a0  con   28
+
+    a0  con   29
+
+    a0  con   30
+
+    a0  con   31
+
+    a0  con   32
+
+    f   call  three
+
+    f   retn
+
+.func three(0) -> 0
+    a0  con   33
+
+    a0  con   34
+
+    a0  con   35
+
+    a0  con   36
+
+    a0  con   37
+
+    a0  con   38
+
+    a0  con   39
+
+    a0  con   40
+
+    a0  con   41
+
+    a0  con   42
+
+    a0  con   43
+
+    a0  con   44
+
+    a0  con   45
+
+    a0  con   46
+
+    a0  con   47
+
+    a0  con   48
+
+    f   call  few
+
+    f   retn
+
+.func few(0) -> 0
+    a0  con   49
+
+    a0  con   50
+
+    a0  con   51
+
+    a0  con   52
+
+    f   call  last
+
+    f   retn
+
+.func last(0) -> 0
+    a0  con   53
+
+    a0  con   54
+
+    a0  con   55
+
+    a0  con   56
+
+    a0  con   57
+
+    a0  con   58
+
+    a0  con   59
+
+    a0  con   60
+
+    a0  con   61
+
+    a0  con   62
+
+    a0  con   63
+
+    a0  con   64
+
+    a0  con   65
+
+    a0  con   66
+
+    a0  con   67
+
+    a0  con   68
+
+    a0  con   69
+
+    a0  con   70
+
+    a0  con   71
+
+    a0  con   72
+
+    a0  con   73
+
+    a0  con   74
+
+    a0  con   75
+
+    a0  con   76
+
+    f   retn

@@ -74,6 +74,15 @@ position; the 64-bit values stay where they are. `conform` and `rescue`
 reorder the numbers. All of this happens in stage D, in one clock, for up to
 six drops.
 
+**Finding a free register.** A register is free when no number on the belt and
+no result in flight names it. The core does not keep a list of the free ones. It
+looks at two registers per group and clock, `p` and `p+1` with `p` even, and
+keeps up to two free ones in reserve for the next results. The numbers of the two
+differ in the last bit only, so checking both costs hardly more than checking
+one. The search goes round 16 registers of the frame, or 32 if many are in use.
+At an odd register, and at the end of a round, it looks at one only. A frame
+whose first register is odd has one such clock more in every round.
+
 **Calls.** Each frame has its own run of registers. A call puts the 16 names
 and the list of results in flight in a small memory, in one clock, and gives
 the callee the registers after the caller's. A return takes the caller's
@@ -101,7 +110,7 @@ A right guess, a jump, a call and a return cost none.
 | a division was given too few bundles, or another one starts before it is done | what is missing, up to 37 for one division |
 | a load from the DRAM was given too few bundles (see *Memory*) | what is missing, about 25 for a delay under 8 |
 | a division or a load from the DRAM is done, but every bundle writes a result of its slot | 1 |
-| no free register is found in time: some values of a slot live long, and every bundle makes a new one | 1 for each such value, every 16 bundles |
+| no free register is found in time: four or more values of a slot live long, or three in some frames, and every bundle makes a new one | about 1 for every 16 bundles, more with more such values |
 | `bri`, `calli` | 6 |
 | `sys`, and returning to a frame that was spilled | until the pipeline is empty, then a few steps |
 
@@ -223,7 +232,7 @@ off, the DRAM did not come up. The reset button works even then.
 
 | resource | used | XC7A35T |
 |---|---|---|
-| LUTs | 26.7k | 20,800 |
+| LUTs | 26.1k | 20,800 |
 | flip-flops | 7.6k | 41,600 |
 | block RAM (36 Kb) | 41.5 | 50 |
 | DSP | 14 | 90 |
@@ -246,20 +255,20 @@ The board has a 100 MHz oscillator, and the core runs at half of it, 50 MHz.
 nextpnr's result depends on the random positions it starts from: with some
 starts the same netlist is too slow, and with some routing never ends. `make
 bit` starts six at once and takes the first in which the core reaches 50 MHz
-and the DRAM controller its 78.1 MHz. The last build reached 51.5 and
-87.5 MHz, so the margin is small. That build was before the phases, and place
-and route has not been repeated since. These are nextpnr's estimates, and the
+and the DRAM controller its 78.1 MHz. With `make fit`, the core reached 47.8 to
+54.1 MHz with six starts. Three of the six were good enough for both clocks, so
+the margin is small. These are nextpnr's estimates, and the
 design has not run on a board yet. If it misbehaves there,
 `make bit CLKDIV=2` builds the core for 25 MHz.
 
 | program | bundles | operations | clocks | time at 50 MHz |
 |---|---|---|---|---|
 | `examples/fib.mil` (recursive calls) | 65,727 | 153,291 | 121,561 | 2.4 ms |
-| `examples/ilp/life.mil` | 40,910 | 118,947 | 47,013 | 0.9 ms |
-| `examples/ilp/mandel.mil` | 584,597 | 1,796,313 | 602,284 | 12.0 ms |
+| `examples/ilp/life.mil` | 40,910 | 118,947 | 44,182 | 0.9 ms |
+| `examples/ilp/mandel.mil` | 584,597 | 1,796,313 | 589,973 | 11.8 ms |
 
-`life` and `mandel` have enough to do for two ALUs, and finish 2.5 and 3.0
-operations per clock. 1.7 and 1.4 of them are the program's own. The others,
+`life` and `mandel` have enough to do for two ALUs, and finish 2.7 and 3.0
+operations per clock. 1.8 and 1.4 of them are the program's own. The others,
 `rescue`, `spill` and `fill`, keep its values within reach. The times leave out
 the serial port, which sends a character in 87 µs.
 
@@ -300,7 +309,7 @@ also needs Icarus Verilog, and `make load` and `make flash` need openFPGALoader.
 From `hw/`:
 
 ```
-make test                             # 1. core RTL vs msim, all 55 programs; the cache; the monitor's protocol
+make test                             # 1. core RTL vs msim, all 58 programs; the cache; the monitor's protocol
 make page PROG=../examples/miss.mil   #    open a web page that shows the run clock by clock (LOW=1: with the small cache)
 make fuzz                             #    the same on 300 random programs (SEED=, N=)
 make ddr                              #    the cache and the DRAM controller on a model of the DDR3 chip
@@ -336,7 +345,9 @@ The levels:
    of 256, as on the board. Half of the loads may be put off.
    Two examples are also there to show that slow operations cost nothing, so
    the test fails if `latency.mil` loses a clock to its division or `miss.mil`
-   one to the DRAM.
+   one to the DRAM, or `free_regs.mil` one because it finds no free register.
+   In every clock the testbench also checks that nothing names a register in reserve,
+   and that it is not an older frame's (`sim/trace.sv`). A mistake there would give wrong values and no other sign.
    `make fuzz` (`sim/fuzz.py`) makes the same comparison on random programs.
    They do what the assembler would refuse, or what nobody would write:
    results that land after a branch, a call or a return, operands that are not
