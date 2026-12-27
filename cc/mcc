@@ -99,8 +99,12 @@ qbe*.ssa) cat "$tmp"/user/*.ssa > "$out"; exit ;;
 esac
 
 to=lib
-# LLVM must not find out that the library's memcpy() is a memcpy()
-add "$here/lib/libc.c" -fno-builtin
+# LLVM must not find out that the library's memcpy() is a memcpy(). It copies
+# everything as numbers of 64 bits. Without LTO, LLVM has to know that a
+# function in there may not be the one that the program gets in the end.
+own='-fno-builtin -fno-strict-aliasing'
+[ $lto ] || own="$own -fPIC -fsemantic-interposition"
+add "$here/lib/libc.c" "$own"
 if [ $with = qbe ]; then
 	for i in "$tmp"/*/*.ssa; do
 		"$here/build/qbe/qbe" -t millet -o "$i.gm" "$i"

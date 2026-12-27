@@ -96,5 +96,10 @@ int main(void)
 		y ^= y << 13, y ^= y >> 7, y ^= y << 17;
 	}
 	printf("%u %lu\n", x, y);
+	uint64_t row[] = {1, 2, 3, 4, 5};
+	memmove(row, row + 1, 4 * sizeof row[0]);
+	for (i = 0; i < 5; i++)
+		printf("%lu ", (unsigned long)row[i]);
+	printf("\n");
 	return 0;
 }

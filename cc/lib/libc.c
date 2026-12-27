@@ -31,10 +31,17 @@ memmove(void *to, const void *from, size_t n)
 	unsigned char *d = to;
 	const unsigned char *s = from;
 
-	if ((uintptr_t)d - (uintptr_t)s >= n)
-		return memcpy(to, from, n);
-	while (n--)
-		d[n] = s[n];
+	if ((uintptr_t)d - (uintptr_t)s < n) {
+		while (n--)
+			d[n] = s[n];
+		return to;
+	}
+	/* not memcpy(): the end of `to` can be the start of `from` */
+	if (((uintptr_t)d | (uintptr_t)s) % 8 == 0)
+		for (; n >= 8; n -= 8, d += 8, s += 8)
+			*(uint64_t *)d = *(const uint64_t *)s;
+	for (; n; n--)
+		*d++ = *s++;
 	return to;
 }
 

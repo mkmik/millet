@@ -262,9 +262,8 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
         let _ = writeln!(out, "    call {}", label[find(*file, name).unwrap()]);
     }
     let main = find(0, "main").unwrap();
-    let params = all[main].text[0]
-        .split_once('(')
-        .and_then(|x| x.1.split_once(')'));
+    let head = strip_comment(&all[main].text[0]);
+    let params = head.split_once('(').and_then(|x| x.1.split_once(')'));
     let params = params.map_or(0, |(p, _)| match parse_imm(p, &defs) {
         Some(n) => n as usize,
         None => split_commas(p).iter().filter(|s| !s.is_empty()).count(),
@@ -277,7 +276,14 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
     for (name, _) in args[..params.min(3)].iter().rev() {
         let _ = write!(out, ", %{name}");
     }
-    out += " -> status\n    sys 0, %status\n";
+    let results = head
+        .split_once("->")
+        .and_then(|x| parse_imm(x.1.trim(), &defs));
+    out += match results {
+        Some(0) => "\n    con 0 -> status\n",
+        _ => " -> status\n",
+    };
+    out += "    sys 0, %status\n";
     let mut index = 1;
     for (i, o) in all.iter().enumerate() {
         if live[i] && o.is_func {
@@ -560,6 +566,13 @@ mod tests {
             let e = format!("`main` refers to `{what}`");
             assert_eq!(to(what), Some(e));
         }
+    }
+
+    #[test]
+    fn main_can_have_no_result() {
+        let main = |more: &str| run(&[&format!(".func main(0) -> {more}\n")]).map(|_| ());
+        main("0 ; no more\n    retn").unwrap();
+        main("1\n    con 3 -> x\n    retn %x").unwrap();
     }
 
     #[test]
