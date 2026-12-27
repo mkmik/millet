@@ -30,9 +30,9 @@ note = "So far an estimate from clocks per instruction, at 50 MHz against an ass
 
 [[feature]]
 id = "free-registers"
-title = "Looks at two registers per slot and clock when it searches for a free one"
-status = "todo"
-note = "It looks at one, round and round in 16. A value that stays on the belt costs its slot a clock each time round: 5 to 20% of the clocks in tight loops (msim --stats: no free register)"
+title = "Looks at two registers per slot and clock, an even one and the next, to find a free one"
+status = "done"
+note = "Waits are under 1% of the clocks on Embench, on average; with one per clock it was 4%. LLVM's matmult-int still waits in 10%. Going from 16 registers to 32 when 5 are in use, not 6, would make that 2%, but frames get larger (not done)"
 
 [[needs]]
 on = "/core/branch-prediction"
@@ -47,7 +47,7 @@ on = "/mem/ram"
 why = "Loads and stores"
 +++
 
-Clocks per bundle: `fib` 1.85, `life` 1.15, `mandel` 1.03. `fib` was at 1.12
+Clocks per bundle: `fib` 1.85, `life` 1.08, `mandel` 1.01. `fib` was at 1.12
 before t8y:/isa/phasing, but then it needed 2.7 times as many bundles. The aim is to be
 faster than the open486 core. The estimate says yes, but clearly only for
 `life`, and nobody has run that core to check. t8y:/tools/bench has measured times

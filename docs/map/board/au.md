@@ -11,7 +11,7 @@ refs = ["hw/README.md", "hw/Makefile"]
 id = "bitstream"
 title = "make bit: place, route and write the bitstream"
 status = "done"
-note = "Placed and routed: 50 MHz by the tool's estimate, with little to spare. The last step, writing the file, has not been run for this core. Place and route has not been repeated since t8y:/isa/phasing"
+note = "Placed and routed: 50 MHz by the tool's estimate, with little to spare. The last step, writing the file, has not been run for this core."
 
 [[feature]]
 id = "real"

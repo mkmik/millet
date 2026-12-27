@@ -207,8 +207,14 @@ impl Cache {
 }
 
 /// The registers that a frame has for the results of a slot. The core goes round
-/// and round in 16 of them, looks at one per clock, and stops when it has two
-/// that are free. If too many of the 16 are in use, it takes 32 from then on.
+/// and round in 16 of them, looks at two per clock, an even one and the next, and
+/// stops when it has two that are free. From an odd one it looks at that one alone.
+/// If too many of the 16 are in use, it takes 32 from then on.
+///
+/// Even and odd are counted from the frame's start here. The core goes by the
+/// register's real number, and a frame can start at an odd one. Then its pairs
+/// are others, and it looks at one register alone at both ends of the round. So
+/// it can lose a clock per round that is not counted here.
 #[derive(Clone, Debug, Default)]
 pub struct Registers {
     free: Vec<u8>,
@@ -227,7 +233,16 @@ impl Registers {
         self.skipped = 0;
     }
 
+    /// What the core does in one clock.
     fn look(&mut self, used: u32) {
+        let pair = self.at.is_multiple_of(2);
+        self.look_at_one(used);
+        if pair {
+            self.look_at_one(used);
+        }
+    }
+
+    fn look_at_one(&mut self, used: u32) {
         if self.free.len() == 2 {
             return;
         }
@@ -529,15 +544,25 @@ mod tests {
 
     #[test]
     fn values_that_stay_cost_a_clock_each_time_round() {
-        // a result per bundle, and four registers of the 16 are never free
+        // A result per bundle, and some registers of the 16 are never free. Two or
+        // three cost nothing. Of four, a clock finds none twice each time round, and
+        // the two in reserve make up for one of them.
         let (mut c, mut r) = (Clock::new(None), Registers::default());
-        for _ in 0..12 * 50 {
-            c.bundle();
-            let got = c.register(&mut r, 0xf0, true).unwrap();
-            assert!(got < 16 && 0xf0 >> got & 1 == 0);
+        for (used, each_round) in [(0x30_u32, 0), (0x70, 0), (0xf0, 1)] {
+            (c, r) = (Clock::new(None), Registers::default());
+            let free = 16 - u64::from(used.count_ones());
+            for _ in 0..free * 50 {
+                c.bundle();
+                let got = c.register(&mut r, used, true).unwrap();
+                assert!(got < 16 && used >> got & 1 == 0);
+            }
+            let waits = c.stalls[Stall::Register as usize];
+            // the first bundle waits, too: nothing has been found yet
+            assert!(
+                (each_round * 49..=each_round * 51 + 1).contains(&waits),
+                "{used:#x}: {waits}"
+            );
         }
-        let waits = c.stalls[Stall::Register as usize];
-        assert!((4 * 49..=4 * 51).contains(&waits), "{waits}");
         // of 32, with too many in use
         let used = 0xff;
         for _ in 0..100 {

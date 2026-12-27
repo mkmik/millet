@@ -41,6 +41,7 @@ for p in "${progs[@]}"; do
     cmp -s "$d/ref.trace" "$d/hw.trace" || why="$why trace differs at line $(cmp "$d/ref.trace" "$d/hw.trace" | sed -n 's/.*line \([0-9]*\).*/\1/p')"
     # what these examples are there to show
     [ "$name" != latency ] || ! grep -q division "$d/hw.stats" || why="$why it waits for its division"
+    [ "$name" != free_regs ] || ! grep -q "no free register" "$d/hw.stats" || why="$why it waits for a free register"
     [ "$name" != miss ] || ! grep -q DRAM "$d/hw.stats" || why="$why it waits for the DRAM"
     if [ -z "$why" ]; then
         pass=$((pass+1)); echo "ok   $name ($(wc -l < "$d/ref.trace" | tr -d ' ') bundles, $clocks, $ref)"

@@ -11,7 +11,7 @@ instructions per clock, and it fits on the same FPGA.
 ```
 make                                      # all programs, about a minute and a half
 make PROGS="crc32 copy" STATS=--stats     # two of them, and where the clocks went
-make RV=fast MHZ=53.2,52.5                # another RISC-V core, and other clocks than 50 MHz (first Millet's)
+make RV=fast MHZ=56.4,52.5                # another RISC-V core, and other clocks than 50 MHz (first Millet's)
 make dram                                 # is the simulated DRAM as slow as the real one?
 make fit                                  # how large are the two boards, and how fast could they run?
 ```
@@ -71,56 +71,57 @@ RISC-V core. Above 1, Millet is faster.
 
 | program | Millet, qbe | Millet, LLVM | RISC-V, qbe | RISC-V, clang | LLVM's speed, qbe's = 1 | Millet's speed, RISC-V's = 1: both qbe | both LLVM |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| aha-mont64 | 1,990,026 | 1,791,504 | 2,959,286 | 1,802,820 | 1.11 | 1.49 | 1.01 |
-| crc32 | 4,009,341 | 3,980,327 | 5,057,586 | 3,312,177 | 1.01 | 1.26 | 0.83 |
-| depthconv | 28,397,407 | 1,476,791 | 32,198,343 | 1,349,279 | 19.23 | 1.13 | 0.91 |
-| edn | 5,306,943 | 3,382,395 | 7,828,422 | 2,736,177 | 1.57 | 1.48 | 0.81 |
-| matmult-int | 5,303,652 | 1,098,514 | 7,072,852 | 1,177,763 | 4.83 | 1.33 | 1.07 |
-| md5sum | 2,743,909 | 2,048,507 | 3,364,692 | 1,688,194 | 1.34 | 1.23 | 0.82 |
-| nettle-aes | 3,867,231 | 2,850,740 | 7,684,164 | 2,480,070 | 1.36 | 1.99 | 0.87 |
-| sglib-combined | 5,050,095 | 3,498,112 | 6,800,849 | 2,901,619 | 1.44 | 1.35 | 0.83 |
-| slre | 4,729,039 | 3,665,060 | 7,165,549 | 2,642,663 | 1.29 | 1.52 | 0.72 |
-| statemate | 2,434,078 | 1,978,077 | 4,549,452 | 1,745,517 | 1.23 | 1.87 | 0.88 |
-| tarfind | 1,855,412 | 1,249,944 | 2,081,991 | 1,326,016 | 1.48 | 1.12 | 1.06 |
-| ud | 5,582,107 | 3,675,624 | 6,139,462 | 2,483,623 | 1.52 | 1.10 | 0.68 |
-| xgboost | 6,189,749 | 5,769,035 | 6,308,517 | 4,886,500 | 1.07 | 1.02 | 0.85 |
-| coremark | 5,044,997 | 3,880,578 | 6,915,211 | 3,166,600 | 1.30 | 1.37 | 0.82 |
-| copy | 2,122,774 | 1,657,322 | 2,871,247 | 1,198,820 | 1.28 | 1.35 | 0.72 |
-| clash | 8,335,548 | 7,880,785 | 3,216,980 | 1,605,243 | 1.06 | 0.39 | 0.20 |
-| chase | 428,080 | 428,087 | 466,009 | 375,014 | 1.00 | 1.09 | 0.88 |
-| sort | 7,134,945 | 6,852,953 | 9,695,420 | 4,777,264 | 1.04 | 1.36 | 0.70 |
-| sieve | 8,688,926 | 7,780,624 | 9,083,472 | 6,293,071 | 1.12 | 1.05 | 0.81 |
-| geometric mean, Embench | | | | | 1.77 | 1.35 | 0.87 |
-| geometric mean, the ones for memory | | | | | 1.10 | 0.96 | 0.59 |
+| aha-mont64 | 1,703,522 | 1,583,160 | 2,959,286 | 1,802,820 | 1.08 | 1.74 | 1.14 |
+| crc32 | 3,897,261 | 3,835,430 | 5,057,586 | 3,312,177 | 1.02 | 1.30 | 0.86 |
+| depthconv | 28,395,769 | 1,409,527 | 32,198,343 | 1,349,279 | 20.15 | 1.13 | 0.96 |
+| edn | 4,855,693 | 3,349,654 | 7,828,422 | 2,736,177 | 1.45 | 1.61 | 0.82 |
+| matmult-int | 4,790,000 | 971,096 | 7,072,852 | 1,177,763 | 4.93 | 1.48 | 1.21 |
+| md5sum | 2,721,207 | 2,028,861 | 3,364,692 | 1,688,194 | 1.34 | 1.24 | 0.83 |
+| nettle-aes | 3,492,669 | 2,614,876 | 7,684,164 | 2,480,070 | 1.34 | 2.20 | 0.95 |
+| sglib-combined | 5,001,099 | 3,484,668 | 6,800,849 | 2,901,619 | 1.44 | 1.36 | 0.83 |
+| slre | 4,726,124 | 3,665,060 | 7,165,549 | 2,642,663 | 1.29 | 1.52 | 0.72 |
+| statemate | 2,415,874 | 1,978,077 | 4,549,452 | 1,745,517 | 1.22 | 1.88 | 0.88 |
+| tarfind | 1,788,559 | 1,236,429 | 2,081,991 | 1,326,016 | 1.45 | 1.16 | 1.07 |
+| ud | 5,523,111 | 3,671,815 | 6,139,462 | 2,483,623 | 1.50 | 1.11 | 0.68 |
+| xgboost | 6,144,726 | 5,761,740 | 6,308,517 | 4,886,500 | 1.07 | 1.03 | 0.85 |
+| coremark | 4,855,421 | 3,786,729 | 6,915,211 | 3,166,600 | 1.28 | 1.42 | 0.84 |
+| copy | 2,061,186 | 1,633,844 | 2,871,247 | 1,198,820 | 1.26 | 1.39 | 0.73 |
+| clash | 8,276,177 | 7,877,633 | 3,216,980 | 1,605,243 | 1.05 | 0.39 | 0.20 |
+| chase | 428,080 | 428,135 | 466,009 | 375,014 | 1.00 | 1.09 | 0.88 |
+| sort | 7,007,166 | 6,293,897 | 9,695,420 | 4,777,264 | 1.11 | 1.38 | 0.76 |
+| sieve | 8,411,588 | 7,779,904 | 9,083,472 | 6,293,071 | 1.08 | 1.08 | 0.81 |
+| geometric mean, Embench | | | | | 1.75 | 1.41 | 0.90 |
+| geometric mean, the ones for memory | | | | | 1.10 | 0.97 | 0.60 |
 
 What this says:
 
-- **With qbe for both, Millet is faster**: by 35% on Embench and by 37% on
+- **With qbe for both, Millet is faster**: by 41% on Embench and by 42% on
   CoreMark. It needs 1.74 times fewer bundles than the RISC-V core needs
   instructions, because one bundle does several things. The RISC-V core wins
   some of that back: it starts slightly more than one instruction per clock, and
   Millet slightly less than one bundle.
-- **LLVM makes Millet 1.77 times as fast** on Embench. Most of that comes from two
-  programs; the other eleven become 1.30 times as fast. The inner loop of
+- **LLVM makes Millet 1.75 times as fast** on Embench. Most of that comes from two
+  programs; the other eleven become 1.28 times as fast. The inner loop of
   `matmult-int` shows what LLVM does better: qbe computes the address of every
   array element from the start, with two multiplications, and writes the sum to
   memory and reads it back in every round. LLVM writes out all 20 rounds, needs
   no multiplication for the addresses, and writes the sum once. It also puts
   small functions into their callers. `depthconv` is the extreme: LLVM sees
   which parameters never change, and most of the work disappears.
-- **With LLVM for both, Millet is 0.87 times as fast as the RISC-V core** on
+- **With LLVM for both, Millet is 0.90 times as fast as the RISC-V core** on
   Embench, and faster on three of the 13 programs. The RISC-V core gains more from
   LLVM: 2.8 times. LLVM keeps many values in use at once, because that is good on a
   machine with 32 registers. A belt holds 16, and the rest have to go to the
   scratchpad and back. The main block of `nettle-aes` shows it: it takes 62
   bundles. In 54 of them the memory slot is busy, but only 20 of those are the
   program's own loads, the others are spills and fills.
-- **4% of Millet's clocks go to the search for free registers.** The belt is made
-  of registers, and every result needs a free one. The core looks at one
-  register per slot and clock, round and round. A value that a loop needs all the
-  time sits in one of them, and the core comes by and looks at it in vain. In
-  `matmult-int` that is 20% of the clocks. Looking at two per clock would help
-  (t8y:/core/pipeline).
+- **Under 1% of Millet's clocks go to the search for free registers.** The belt is
+  made of registers, and every result needs a free one. The core looks at two
+  registers per slot and clock, round and round. A value that a loop needs all the
+  time sits in one of them, and the core comes by and looks at it in vain. When
+  it looked at one per clock, that cost 4% on Embench, and Embench took 4% more clocks.
+  `matmult-int` with LLVM still loses 10% this way (it was 20%), because it keeps more
+  values in use (t8y:/core/pipeline).
 - **The cache needs a second way.** `copy` and `clash` are the same program,
   with arrays of 125 and of 128 KB. With 128 KB, `a[i]`, `b[i]` and `c[i]` all
   belong in the same line of Millet's cache, so each of them throws out the
@@ -144,7 +145,7 @@ controller reaches its 78.1 MHz, too.
 
 | | LUTs | block RAM (of 50) | multipliers | clock, all tries | best |
 |---|---:|---:|---:|---:|---:|
-| Millet, as measured here | 26.4k | 43.5 | 14 | 47.2 to 53.2 MHz | 53.2 MHz |
+| Millet, as measured here | 26.1k | 43.5 | 14 | 43.0 to 56.4 MHz | 56.4 MHz |
 | RISC-V, `dual`: the one in the table above | 19.1k | 43 | 16 | 35.5 to 44.5 MHz, once no result | 44.5 MHz |
 | RISC-V, `fast`: about 16% more clocks, but a higher clock rate | 16.5k | 43 | 16 | 39.9 to 52.5 MHz | 52.5 MHz |
 
@@ -156,17 +157,18 @@ Millet's speed with each core at its best clock, and the DRAM as slow as before:
 
 | | `fast`, both qbe | `fast`, both LLVM | `dual`, both qbe | `dual`, both LLVM |
 |---|---:|---:|---:|---:|
-| | `RV=fast MHZ=53.2,52.5` | | `RV=dual MHZ=53.2,44.5` | |
-| Embench | 1.53 | 1.02 | 1.61 | 1.03 |
-| CoreMark | 1.59 | 1.02 | 1.64 | 0.98 |
-| the ones for memory | 0.99 | 0.65 | 1.11 | 0.68 |
+| | `RV=fast MHZ=56.4,52.5` | | `RV=dual MHZ=56.4,44.5` | |
+| Embench | 1.69 | 1.12 | 1.78 | 1.13 |
+| CoreMark | 1.75 | 1.11 | 1.81 | 1.06 |
+| the ones for memory | 1.05 | 0.69 | 1.18 | 0.72 |
 
-So on Embench and CoreMark, Millet is about as fast as either of them if each runs
+So on Embench and CoreMark, Millet is a little faster than either of them if each runs
 as fast as it can. It takes more of the FPGA for that.
 
-Take the clocks with care. One line of Millet's core has changed since `make fit`
-ran (`../hw/tests/return_call.mil` is why). Millet was written with these tools at hand, and
-VexiiRiscv was not: its authors use Vivado, which makes most designs much faster, and
+Take the clocks with care. Before Millet's core looked at two registers per clock, its best
+try was 53.2 MHz, and Embench with LLVM was 1.02 and 1.03. The change did not make the clock
+faster: the 56.4 MHz are luck. For the RISC-V cores, this table uses the times from before.
+Millet was written with these tools at hand, and VexiiRiscv was not: its authors use Vivado, which makes most designs much faster, and
 report 134 MHz for two instructions per clock without caches. We have not
 tried either core in Vivado.
 

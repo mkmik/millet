@@ -1,0 +1,41 @@
+; free_regs.mil — values that stay do not cost a clock.
+;
+; Slot A0 makes a result in every bundle of the loop, and three more of its
+; results stay on the belt for the whole run. Each result needs a register that
+; nothing names any more. The core looks at two registers per slot and clock,
+; so it goes past the three in time. `make test` fails if it does not:
+; hw.stats must not say "no free register".
+;
+; Exits with (3 + 5 + 7) * 200 mod 256 = 184.
+
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con   3 -> x
+    a1  con   200 -> n
+
+    a0  con   5 -> y
+    a1  con   0 -> sum
+
+    a0  con   7 -> z
+    f   conform %x, %y, %z, %n, %sum
+
+    a0  con   0
+
+.ebb loop(_, x, y, z, n, sum)
+    a0  add   %sum, %x -> s1
+
+    a0  add   %s1, %y -> s2
+    a1  con   1 -> one
+
+    a0  add   %s2, %z -> s3
+    a1  sub   %n, %one -> n1
+    f   conform %x, %y, %z, %n1, %s3
+
+    a0  con   0                         ; nobody needs it, but it takes a register, too
+    f   brt   %n1, loop
+
+.ebb out(_, x, y, z, n, sum)
+    f   conform %sum
+
+    f   sys   0

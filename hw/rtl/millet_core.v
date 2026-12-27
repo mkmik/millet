@@ -863,55 +863,84 @@ module millet_core #(
         end
     end
 
-    // ---- free registers: look at one per bank and clock ----
+    // ---- free registers: look at two per bank and clock ----
     // A register is free if the frame never used it, or if nothing names it:
     // not the belt, not a result in flight, not the two already found.
+    // The two are p, where the search is, and p+1 if p is even. They differ in
+    // the lowest bit only, so one comparison of the others does for both. From
+    // an odd p the search looks at that one alone, and is on an even one then.
     reg [2:0]      fresh, vok, inuse;
+    reg [2:0]      fresh2, vok2, inuse2, look2;      // the same for p+1; whether to look at it at all
     reg [2:0][3:0] skips;                            // found in use, this time round
+    // which of the two a name is, if v says it is one: {p+1, p}
+    function [1:0] names(input v, input [5:0] name, input [5:0] p);
+        names = {2{v && name[5:1] == p[5:1]}} & {name[0], name[0] == p[0]};
+    endfunction
     always @* begin
         for (int i = 0; i < 3; i = i + 1) begin
-            fresh[i] = {1'b0, ap[i]} == vh[i];
-            inuse[i] = f0v[i] && f0p[i] == vp[i] || f1v[i] && f1p[i] == vp[i];
-            for (int j = 0; j < 16; j = j + 1) if (mv[j] && mt[j] == {i[1:0], vp[i]}) inuse[i] = 1;
-            if (i == 2) for (int j = 1; j <= 2; j = j + 1) if (pm_v[j] && pm_t[j] == vp[i]) inuse[i] = 1;
-            if (i == 2) for (int j = 1; j <= 8; j = j + 1) if (ld_v[j] && ld_t[j] == vp[i]) inuse[i] = 1;
-            // a load that was put off, and pushed out by a younger one
-            if (i == 2 && bg_act && pend[vp[2]]) inuse[i] = 1;
-            if (i == 0) for (int j = 1; j <= 2; j = j + 1) if (pa_m0[j] && pa_t0[j] == vp[i]) inuse[i] = 1;
-            if (i == 1) for (int j = 1; j <= 2; j = j + 1) if (pa_m1[j] && pa_t1[j] == vp[i]) inuse[i] = 1;
-            if (i < 2 && dq_v[i & 1] && dq_t[i & 1] == vp[i]) inuse[i] = 1;
-            vok[i] = fresh[i] ? below[i] + {2'd0, ap[i]} < 7'd64 : !inuse[i];
+            {inuse2[i], inuse[i]} = names(f0v[i], f0p[i], vp[i]) | names(f1v[i], f1p[i], vp[i]);
+            for (int j = 0; j < 16; j = j + 1)
+                {inuse2[i], inuse[i]} = {inuse2[i], inuse[i]} | names(mv[j] && mt[j][7:6] == i[1:0], mt[j][5:0], vp[i]);
+            if (i == 2) begin
+                for (int j = 1; j <= 2; j = j + 1) {inuse2[i], inuse[i]} = {inuse2[i], inuse[i]} | names(pm_v[j], pm_t[j], vp[i]);
+                for (int j = 1; j <= 8; j = j + 1) {inuse2[i], inuse[i]} = {inuse2[i], inuse[i]} | names(ld_v[j], ld_t[j], vp[i]);
+                // a load that was put off, and pushed out by a younger one
+                if (bg_act && pend[vp[2]])              inuse[i]  = 1;
+                if (bg_act && pend[{vp[2][5:1], 1'b1}]) inuse2[i] = 1;
+            end
+            for (int j = 1; j <= 2; j = j + 1) begin
+                if (i == 0) {inuse2[i], inuse[i]} = {inuse2[i], inuse[i]} | names(pa_m0[j], pa_t0[j], vp[i]);
+                if (i == 1) {inuse2[i], inuse[i]} = {inuse2[i], inuse[i]} | names(pa_m1[j], pa_t1[j], vp[i]);
+            end
+            if (i < 2) {inuse2[i], inuse[i]} = {inuse2[i], inuse[i]} | names(dq_v[i & 1], dq_t[i & 1], vp[i]);
+            fresh[i]  = {1'b0, ap[i]} == vh[i];
+            fresh2[i] = fresh[i] || {1'b0, ap[i]} + 6'd1 == vh[i];
+            vok[i]    = fresh[i]  ? below[i] + {2'd0, ap[i]} < 7'd64 : !inuse[i];
+            vok2[i]   = fresh2[i] ? below[i] + {2'd0, ap[i]} < 7'd63 : !inuse2[i];
+            // Not across the end of a round of 16. And if there is no room for p+1, the search
+            // stops in front of it, so that vblock sees it in the next clock.
+            look2[i]  = !vp[i][0] && ap[i][3:0] != 4'd15 && !(fresh[i] && !vok[i]) && !(fresh2[i] && !vok2[i]);
         end
     end
     wire [2:0] vblock = fresh & ~vok;                // only a spill can help
     wire       starved = (pop & ~f0v & vblock) != 0 || fk_sys && !f1v[0] && vblock[0];
 
     // The two found and the search for more, after n of the two are used.
+    // isnew, ok: p was never used, can be taken; isnew2, ok2: p+1.
     function [FW-1:0] refill(input n, input [7:0] f0, input [7:0] f1, input [5:0] v, input [4:0] a, input [5:0] p,
-                             input [3:0] sk, input [5:0] start, input isnew, input ok, input block);
+                             input [3:0] sk, input [5:0] start, input isnew, input ok, input block,
+                             input both, input isnew2, input ok2);
         reg [7:0] g0, g1;
-        reg       wrap;
+        reg       two, done, wrap;                   // goes on by two; to the end of a round of 16; and back to the start
+        reg [3:0] sk1, sk2;
         begin
             g0 = n ? f1 : f0;
             g1 = {f1[7] && !n, f1[6:0]};
-            wrap = a == 5'd15 && v <= 6'd16 && (isnew || sk < 4'd6);
+            two  = both && (!g0[7] || !ok);          // with room for one only, p+1 is not looked at if p is free
+            sk1  = sk + {3'd0, !ok && !(&sk)};
+            sk2  = sk1 + {3'd0, !ok2 && !(&sk1)};
+            done = a[3:0] == 4'd15 || two && a[3:0] == 4'd14;
+            // round and round in 16 registers, or in 32 if many of 16 are in use
+            wrap = done && !a[4] && v <= 6'd16 && (two ? isnew2 || sk1 < 4'd6 : isnew || sk < 4'd6);
             if (g1[7]) refill = {v, a, p, sk, g0, g1};
             else begin
                 if (ok && !g0[7]) g0 = {1'b1, isnew, p};
                 else if (ok)      g1 = {1'b1, isnew, p};
-                // round and round in 16 registers, or in 32 if many of 16 are in use
-                refill = {v + {5'd0, ok && isnew},
-                          block ? a : wrap ? 5'd0 : a + 5'd1, block ? p : wrap || &a ? start : p + 6'd1,
-                          block ? sk : a[3:0] == 4'd15 ? 4'd0 : sk + {3'd0, !ok && !(&sk)}, g0, g1};
+                if (two && ok2 && !g0[7]) g0 = {1'b1, isnew2, p[5:1], 1'b1};
+                else if (two && ok2)      g1 = {1'b1, isnew2, p[5:1], 1'b1};
+                refill = {v + {5'd0, ok && isnew} + {5'd0, two && ok2 && isnew2},
+                          block ? a : wrap ? 5'd0 : two ? a + 5'd2 : a + 5'd1,
+                          block ? p : wrap || done && a[4] ? start : two ? p + 6'd2 : p + 6'd1,
+                          block ? sk : done ? 4'd0 : two ? sk2 : sk1, g0, g1};
             end
         end
     endfunction
     wire [2:0] popx = ds == D_RES ? 3'b001 : pop;    // a step's own result
     always @* for (int b = 0; b < 3; b = b + 1) begin
         fg[b] = refill(popx[b], {f0v[b], f0n[b], f0p[b]}, {f1v[b], f1n[b], f1p[b]}, vh[b], ap[b], vp[b], skips[b],
-                       st[b], fresh[b], vok[b], vblock[b]);
+                       st[b], fresh[b], vok[b], vblock[b], look2[b], fresh2[b], vok2[b]);
         fh[b] = refill(1'b0, {f0v[b], f0n[b], f0p[b]}, {f1v[b], f1n[b], f1p[b]}, vh[b], ap[b], vp[b], skips[b],
-                       st[b], fresh[b], vok[b], vblock[b]);
+                       st[b], fresh[b], vok[b], vblock[b], look2[b], fresh2[b], vok2[b]);
     end
 
     // ---- the state's next value ----
