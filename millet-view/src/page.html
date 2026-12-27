@@ -1,0 +1,1100 @@
+<!doctype html>
+<html lang="en">
+<!-- mview fills in the two traces: see page.rs. Nothing here is loaded from anywhere else. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Millet run</title>
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#e6e8ea,#101113);--card:light-dark(#ffffff,#191919);--ink:light-dark(#191919,#efefef);--dim:light-dark(#5f6266,#a2a4a6);
+  --line:light-dark(#d3d6da,#35373a);--cell:light-dark(#eceef0,#26282a);--cell2:light-dark(#c9cdd2,#4a4d51);
+  --a:light-dark(#257de0,#338ced);--m:light-dark(#f47230,#e76624);--f:light-dark(#00b894,#00a888);--bad:#dc3c3d;--sel:light-dark(#6a4ce2,#9887ef);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums;display:grid;grid-template-rows:auto auto minmax(640px,1fr) clamp(190px,100vh - 800px,250px);gap:8px;padding:10px 12px}
+h1{font-size:20px;margin:0;font-weight:650}h2{font-size:14px;margin:11px 0 4px;font-weight:650}section>h2:first-child{margin-top:0}
+small{font-size:12.5px;font-weight:400;color:var(--dim)}p{margin:0}
+header{display:flex;gap:6px 16px;align-items:baseline;flex-wrap:wrap}header p{flex:1;color:var(--dim)}
+button,select,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:5px;padding:3px 9px;min-height:28px}
+button{cursor:pointer}button:hover{border-color:var(--dim)}:focus-visible{outline:2px solid var(--sel);outline-offset:1px}
+input[type=checkbox]{min-height:0;vertical-align:-1px}#t{width:6.5em}
+canvas{display:block;width:100%;touch-action:none}
+#top,#time,main>section{background:var(--card);border:1px solid var(--line);border-radius:8px}
+#top{position:sticky;top:0;z-index:2}#over{cursor:ew-resize;border-bottom:1px solid var(--line)}
+#bar{display:flex;gap:6px 14px;align-items:flex-start;flex-wrap:wrap;padding:6px 10px}#of,#lost{padding-top:4px}
+#lost{flex:1 1 260px;color:var(--dim)}#lost b{color:var(--ink)}#lost::before{content:"\25cf  ";color:var(--cell2)}#lost.bad::before{color:var(--bad)}
+.btns{display:inline-flex}.btns button{border-radius:0;margin-left:-1px}.btns button:first-child{border-radius:5px 0 0 5px}.btns button:last-child{border-radius:0 5px 5px 0}
+#play{min-width:4.6em;font-weight:650}
+main{display:grid;grid-template-columns:minmax(250px,320px) minmax(0,1fr) minmax(300px,360px);gap:8px;min-height:0}
+main>section{padding:10px 12px;overflow:auto}main>section,#tab,#tell,#stack,#out{scrollbar-gutter:stable}
+#prog{display:flex;flex-direction:column}#src{flex:1 1 200px;overflow:auto;font:11.5px/1.5 var(--mono);border:1px solid var(--line);border-radius:5px;position:relative}
+#stack{font-size:12.5px;color:var(--dim);margin-bottom:5px;overflow-wrap:anywhere}
+.ln{white-space:pre;padding-right:8px;width:max-content;min-width:100%}.ln.op{cursor:pointer}.ln.op:hover{background:var(--cell)}
+.ln i{display:inline-block;width:3.8em;padding-left:4px;font-style:normal;color:var(--dim)}.ln s{color:var(--dim);text-decoration:none}.ln.hd{font-weight:700}
+.ln.in{background:var(--cell)}.ln.now{background:color-mix(in srgb,var(--ink) 16%,var(--card))}.ln.in i,.ln.now i{color:var(--ink);font-weight:700}.ln.sel{box-shadow:inset 3px 0 var(--sel)}
+#out{margin:0;flex:none;box-sizing:content-box;overflow:auto;font:12px/1.4 var(--mono);background:var(--cell);border-radius:5px;padding:6px 8px;white-space:pre-wrap;overflow-wrap:anywhere}
+#stages{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);grid-auto-rows:1fr;gap:5px}
+.st{display:flex;flex-direction:column;gap:3px;text-align:left;padding:5px 7px;border-radius:6px;min-height:104px;background:var(--card);line-height:1.3;justify-content:flex-start}
+.st b+small{min-height:2.6em}.st b,.un b{display:flex;justify-content:space-between;gap:6px}.st b small,.un b small{white-space:nowrap}.st.x{border-color:var(--ink)}.st.none{background:var(--cell);color:var(--dim)}.st.bad{background:repeating-linear-gradient(135deg,var(--card) 0 6px,color-mix(in srgb,var(--bad) 14%,var(--card)) 6px 9px)}
+.st.sel,.un.sel{outline:2px solid var(--sel);outline-offset:-1px}.st small{font-size:12px;overflow-wrap:anywhere}
+.chips{display:grid;grid-template-columns:repeat(2,minmax(min-content,1fr));gap:3px;overflow:hidden}
+.c{font:600 11.5px/1.5 var(--mono);font-style:normal;padding:0 4px;border-radius:3px;border-bottom:2px solid var(--k);background:color-mix(in srgb,var(--k) 20%,var(--card));color:var(--ink)}
+.c.off{opacity:.45}.c.no{border-color:var(--cell2);background:var(--cell)}.c.no::before{content:"\a0"}
+.a{--k:var(--a)}.m{--k:var(--m)}.f{--k:var(--f)}
+#units{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));grid-auto-rows:1fr;gap:5px}
+.un{border:1px solid var(--line);border-top:4px solid var(--k);border-radius:6px;padding:4px 8px 5px;min-height:84px;display:flex;flex-direction:column;gap:1px;line-height:1.35}
+.un.idle{color:var(--dim);background:var(--cell);border-top-color:var(--cell2)}.un .v{font:600 13.5px/1.35 var(--mono);overflow-wrap:anywhere}.un code{font:12px/1.4 var(--mono);color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.slow{margin-top:auto}.slow span{display:block}
+.pro{height:5px;border-radius:3px;background:var(--cell2);overflow:hidden}.pro i{display:block;height:100%;background:var(--k)}
+#belt{display:grid;grid-template-columns:repeat(auto-fill,minmax(66px,1fr));gap:3px}
+.b{border:1px solid var(--line);border-left:4px solid var(--k,var(--cell2));border-radius:4px;padding:0 5px 2px;min-height:40px;font:600 13px/1.35 var(--mono);background:var(--card);text-align:left;display:block;overflow:hidden;white-space:nowrap}
+.b small{display:flex;justify-content:space-between;font:11px/1.5 var(--mono);color:var(--dim);gap:4px}.b small span{overflow:hidden;text-overflow:ellipsis}.b small span:first-child{flex:none}.b div{display:flex;gap:2px}.b em{flex:1;overflow:hidden;text-overflow:ellipsis;font-style:normal}
+.b.new{border-style:dashed;border-left-style:solid;background:color-mix(in srgb,var(--k) 12%,var(--card))}.b.dead{background:var(--cell);border-left-color:var(--cell2)}.b.room{border:1px dashed var(--line);background:none;cursor:default}.b.out em{text-decoration:line-through;color:var(--dim)}
+u{text-decoration:none;font:700 11px/1.4 var(--mono);background:var(--ink);color:var(--card);border-radius:3px;padding:0 2px;align-self:center}.b.sel{outline:2px solid var(--sel);outline-offset:-1px}
+#flight{font-size:12.5px;color:var(--dim);min-height:1.5em;margin-top:3px}
+#mems{columns:330px;column-gap:16px}.mem{break-inside:avoid;padding-bottom:5px}.mem div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.5}.mem canvas{cursor:pointer}.key{font-size:12px;color:var(--dim);margin-top:6px}.key i{display:inline-block;width:10px;height:10px;margin:0 3px 0 6px;vertical-align:-1px}.key i:first-child{margin-left:0}
+#side{display:flex;flex-direction:column}#tab{flex:1 1 0;overflow:auto;overflow-wrap:break-word}#tell{margin:0 0 8px;padding:0;list-style:none;flex:none;height:9.2em;overflow:auto}#tell li{padding:2px 0 2px 10px;border-left:3px solid var(--k,var(--cell2));margin-bottom:3px;overflow-wrap:anywhere}#tell .bad{--k:var(--bad)}
+#tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-bottom:8px;flex-wrap:wrap}#tabs button{border:0;border-radius:4px 4px 0 0;padding:3px 7px;color:var(--dim)}#tabs [aria-selected=true]{color:var(--ink);font-weight:650;box-shadow:inset 0 -2px var(--ink)}
+.stop{display:block;width:100%;text-align:left;border:0;border-left:3px solid var(--line);border-radius:0;padding:4px 8px;margin-bottom:2px}.stop:hover{background:var(--cell)}.stop.on{border-left-color:var(--ink);background:var(--cell)}.stop span{float:right;color:var(--dim);font-size:12px}
+#tab h3{font-size:13px;margin:12px 0 4px}#tab p{margin-bottom:6px}#tab table{border-collapse:collapse;width:100%;font-size:13px}#tab td{padding:2px 6px 2px 0;border-bottom:1px solid var(--line);vertical-align:top}#tab td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.bar{height:8px;background:var(--cell);border-radius:0 4px 4px 0}.bar i{display:block;height:100%;background:var(--k,var(--cell2));border-radius:0 4px 4px 0}
+.slot{margin:0 0 5px}.slot>div:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.slot code{font:12px var(--mono)}.bits{display:flex;gap:2px;margin:1px 0}.bits span{white-space:nowrap;border-top:3px solid var(--k);background:color-mix(in srgb,var(--k) 14%,var(--card));font:10.5px/1.35 var(--mono);text-align:center;overflow:hidden;padding:1px 0}
+.bits span.no{--k:var(--cell2);background:var(--cell);color:var(--dim)}.say{margin-bottom:8px}.say ul{margin:3px 0;padding-left:16px}.say ul b{font-family:var(--mono)}
+.hexd{font:11.5px/1.55 var(--mono);white-space:pre;overflow-x:auto}.hexd mark{background:color-mix(in srgb,var(--m) 45%,var(--card));color:inherit}.hexd s{color:var(--dim);text-decoration:none}
+#time{position:relative;padding:0;overflow:hidden}#time .btns{position:absolute;right:8px;top:4px;z-index:1}#wf{position:absolute;inset:0;height:100%;cursor:grab}
+.way{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;text-align:center;font-size:12px;margin-bottom:4px;background:var(--cell);border-radius:5px;padding:3px}
+#tip{position:fixed;z-index:9;pointer-events:none;background:var(--ink);color:var(--card);border-radius:5px;padding:4px 8px;font-size:12.5px;max-width:320px;white-space:pre-line}
+@media(max-width:1080px){body{display:block;height:auto}body>*{margin-bottom:8px}main{grid-template-columns:minmax(0,1fr)}#src{max-height:300px}#time{height:250px}#side{display:block}#stages{grid-auto-flow:row;grid-template-columns:repeat(auto-fit,minmax(98px,1fr))}}
+
+</style>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <p id="on"></p>
+  <label><input type="checkbox" id="hex"> hex</label>
+</header>
+<div id="top">
+  <canvas id="over" tabindex="0" role="slider" aria-label="The whole run. Click or drag to go to a clock"></canvas>
+  <div id="bar">
+    <span class="btns">
+      <button data-go="prev" title="Previous stop of the tour ( , )">&#x2039; stop</button>
+      <button data-go="back" title="One clock back (&larr;)">&minus;1</button>
+      <button data-go="play" id="play" title="Run and pause (space)">Run</button>
+      <button data-go="step" title="One clock on (&rarr;)">+1</button>
+      <button data-go="next" title="Next stop of the tour ( . )">stop &#x203a;</button>
+    </span>
+    <label>speed <select id="speed"><option value="1">1 per second</option><option value="3" selected>3 per second</option><option value="10">10 per second</option><option value="30">30 per second</option><option value="300">300 per second</option><option value="3000">3,000 per second</option></select></label>
+    <label><span id="unit">clock</span> <input id="t" inputmode="numeric"></label> <span id="of"></span>
+    <p id="lost" role="status"></p>
+  </div>
+</div>
+<main>
+  <section id="prog">
+    <h2>Program</h2>
+    <p id="stack"></p>
+    <div id="src" tabindex="0"></div>
+    <h2>Printed so far</h2>
+    <pre id="out"></pre>
+  </section>
+  <section id="core">
+    <h2>Pipeline <small id="pcap">each bundle moves one step to the right per clock, so several are in work at once</small></h2>
+    <div id="stages"></div>
+    <h2>Units <small id="ucap"></small></h2>
+    <div id="units"></div>
+    <h2>Belt <small>new results come in on the left and push the others to the right; what leaves on the right is gone</small></h2>
+    <div id="belt"></div>
+    <p id="flight"></p>
+    <h2>Memories <small>from small and fast to large and slow; point at a cell to see what it is</small></h2>
+    <div id="mems"></div>
+    <p class="key"><i style="background:var(--m)"></i>used in this clock <i style="background:var(--m);opacity:.4"></i>used before <i style="background:var(--cell2)"></i>has something in it <i style="background:var(--cell)"></i>empty <span id="key2"></span></p>
+  </section>
+  <section id="side">
+    <h2 id="now"></h2>
+    <ul id="tell"></ul>
+    <nav id="tabs"></nav>
+    <div id="tab"></div>
+  </section>
+</main>
+<section id="time">
+  <span class="btns"><button data-go="out" title="Show more clocks ( - )">&minus;</button><button data-go="in" title="Show fewer clocks ( + )">+</button></span>
+  <canvas id="wf"></canvas>
+</section>
+<div id="tip" hidden></div>
+<script id="data" type="application/json">/*DATA*/</script>
+<script id="clocks" type="text/plain">/*CLOCKS*/</script>
+<script id="model">
+'use strict';
+// From the two traces to things that can be drawn. No DOM in here: hw/sim/check_page.js runs it too.
+//
+// Time is `t`, a clock. `n` is a bundle that ran, counted from 0, msim's "cycle". `id` is a bundle in the
+// pipeline, counted from 1 as fetched: also the ones that were thrown away.
+const DONE = 'a bundle';            // sim/trace.sv's word for a clock that was not lost
+
+function model(D, text) {
+  const R = D.recs;
+  const mach = Object.assign({stages: [['X', 'Run']]}, D.msim.machine);
+  const why = [], ev = [], rows = [];
+  for (const l of text.split('\n')) {
+    let j;
+    try { j = JSON.parse(l); } catch { continue; }           // the last line may be half written
+    if (!Array.isArray(j)) Object.assign(mach, j.machine);
+    else if (typeof j[0] === 'number') rows.push(j);
+    else if (j[0] === 'w') why[j[1]] = j[2];
+    else ev.push([rows.length - 1, ...j]);
+  }
+  const clocked = rows.length > 0;
+  // the hardware's trace can stop before the program does (make page CLOCKS=), and msim's can too
+  const done = clocked ? ev.reduce((m, e) => e[1] === 'z' ? Math.max(m, e[3] + 1) : m, 0) : R.length, cut = done !== R.length;
+  const N = R.length = Math.min(R.length, done);
+  const U = mach.slots.length, B = mach.belt, S = mach.stages.length;
+  // where a bundle computes: X, or the only stage there is
+  const X = Math.max(0, mach.stages.findIndex(s => s[0] === 'X'));
+  if (!clocked) {                                            // msim alone: a bundle takes one step
+    why[0] = DONE;
+    for (let n = 0; n < N; n++) {
+      rows.push([1, 0, n + 1, R[n][2], D.bundles[R[n][2]].reduce((m, o, i) => o ? m | 1 << i : m, 0)]);
+      ev.push([n, 'z', n + 1, n]);
+    }
+  }
+  const T = rows.length;
+  const M = {D, R, N, T, U, B, S, X, mach, clocked, cut, why, ev};
+
+  // ---- which bundle is where, clock by clock ----
+  const at = M.at = Array.from({length: S}, () => new Int32Array(T));
+  M.go = new Uint8Array(T); M.wh = new Uint8Array(T); M.un = new Uint16Array(T);
+  let ids = 0;
+  for (const r of rows) ids = Math.max(ids, r[2]);
+  M.ids = ids;
+  M.pc = new Int32Array(ids + 1);
+  M.first = Array.from({length: S}, () => new Int32Array(ids + 1).fill(-1));
+  M.last = Array.from({length: S}, () => new Int32Array(ids + 1).fill(-1));
+  rows.forEach((r, t) => {
+    M.go[t] = r[0]; M.wh[t] = r[1]; M.un[t] = r[r.length - 1];
+    if (r[2]) M.pc[r[2]] = r[3];
+    for (let s = 0; s < S; s++) {
+      const id = at[s][t] = s ? r[3 + s] : r[2];
+      if (!id) continue;
+      if (M.first[s][id] < 0) M.first[s][id] = t;
+      M.last[s][id] = t;
+    }
+  });
+  M.n = new Int32Array(ids + 1).fill(-1);                    // id -> n; -1: thrown away
+  M.id = new Int32Array(N);                                  // n -> id
+  for (const e of ev) if (e[1] === 'z' && e[3] < N) { M.n[e[2]] = e[3]; M.id[e[3]] = e[2]; }
+  M.x = n => M.id[n] ? M.first[X][M.id[n]] : T - 1;          // when it computes
+  M.lost = t => why[M.wh[t]] !== DONE;
+
+  // the last bundle that got to X by then, not counting wrong guesses
+  M.cur = new Int32Array(T);
+  for (let t = 0, c = -1; t < T; t++) { const n = M.n[at[X][t]] ?? -1; if (at[X][t] && n >= 0) c = n; M.cur[t] = c; }
+
+  // ---- the program ----
+  M.op = (n, s) => D.bundles[R[n][2]][s];
+  M.ebbAt = new Map(D.ebbs.map((e, i) => [e[0], i]));
+  const owner = list => { const o = []; let c = -1; for (let b = 0; b < D.bundles.length; b++) { const i = list.findIndex(e => e[0] === b); if (i >= 0) c = i; o.push(c); } return o; };
+  M.funcOf = owner(D.funcs); M.ebbOf = owner(D.ebbs);
+  M.params = new Map();                                      // label -> what its entry values are called
+  for (const l of D.src) {
+    const h = l.match(/^\s*\.(?:func|ebb)\s+([\w.$]+)\s*\(([^)]*)\)/);
+    if (h && !/^\s*\d*\s*$/.test(h[2])) M.params.set(h[1], h[2].split(',').map(s => s.trim()));
+  }
+  M.runs = new Map();                                        // bundle -> the times it ran
+  R.forEach((r, n) => { if (!M.runs.has(r[2])) M.runs.set(r[2], []); M.runs.get(r[2]).push(n); });
+
+  // ---- where every value on the belt came from ----
+  // from[n*B+p]: 1 + producer*U + its slot, or 0. nm[]: its name, by number.
+  M.from = new Int32Array(N * B); M.nm = new Uint16Array(N * B);
+  M.names = ['']; const nameNo = new Map([['', 0]]);
+  const name = s => { if (!nameNo.has(s)) { nameNo.set(s, M.names.length); M.names.push(s); } return nameNo.get(s); };
+  M.land = new Int32Array(N * U).fill(-1);                   // producer*U+slot -> the bundle it lands in
+  M.prev = new Int32Array(N).fill(-1); M.start = new Int32Array(N); M.parent = new Int32Array(N).fill(-1);
+  M.frames = [];                                             // [first n, last n, depth, function]
+  const st = [];
+  const isCall = o => o && (o.m === 'call' || o.m === 'calli');
+  const push = (f, v) => { f.belt.unshift(v); if (f.belt.length > B) f.belt.pop(); };
+  const drop = (f, n, d, k) => {
+    const p = f.hist[f.hist.length - 1 - d[2]];
+    if (p === undefined) return push(f, [0, 0]);
+    const o = M.op(p, d[1]);
+    M.land[p * U + d[1]] = n;
+    push(f, [1 + p * U + d[1], name(o && o.n ? o.n[Math.min(k, o.n.length - 1)] : '')]);
+  };
+  for (let n = 0; n < N; n++) {
+    const r = R[n], depth = r[1], F = U - 1;
+    while (st.length > depth + 1) st.pop();
+    let f = st[depth];
+    if (!f) {
+      f = st[depth] = {belt: [], hist: [], start: n, up: n ? n - 1 : -1, wait: null, no: M.frames.length};
+      M.frames.push([n, n, depth, M.funcOf[r[2]]]);
+      const up = depth && st[depth - 1];
+      if (up && up.args) f.belt = up.args;
+    }
+    if (f.wait) { f.wait.forEach((d, k) => drop(f, f.hist[f.hist.length - 1], d, k)); f.wait = null; }
+    const e = M.ebbAt.get(r[2]);
+    if (e !== undefined) {
+      f.belt.length = Math.min(f.belt.length, D.ebbs[e][1]);
+      (M.params.get(D.ebbs[e][2]) || []).forEach((s, i) => { if (f.belt[i]) f.belt[i] = [f.belt[i][0], name(s)]; });
+    }
+    f.belt.forEach((v, i) => { M.from[n * B + i] = v[0]; M.nm[n * B + i] = v[1]; });
+    M.prev[n] = f.hist.length ? f.hist[f.hist.length - 1] : -1;
+    M.start[n] = f.start; M.parent[n] = f.up; M.frames[f.no][1] = n;
+    f.hist.push(n);
+    const o = M.op(n, F), mine = d => d[1] === F && d[2] === 0;
+    r[7].filter(d => !mine(d)).forEach(d => drop(f, n, d, 0));
+    if (isCall(o)) {
+      f.args = [];
+      const a = o.m === 'calli' ? o.r.slice(0, -1) : o.r;
+      a.forEach(p => f.args.unshift(f.belt[p] || [0, 0]));
+      f.wait = r[7].filter(mine);
+    } else {
+      r[7].filter(mine).forEach((d, k) => drop(f, n, d, k));
+      if (o && o.keep) f.belt = o.keep.map(p => f.belt[p] || [0, 0]);
+    }
+  }
+
+  if (N) for (let d = 0; d < R[N - 1][1]; d++) M.frames[st[d].no][1] = N - 1;   // these never got their call back
+
+  // The belt before bundle n: [{v, tag, from, slot, name, live}]
+  M.belt = n => {
+    const r = R[n], out = [];
+    for (let i = 0; i < B; i++) {
+      const c = M.from[n * B + i] - 1;
+      out.push({v: r[6][i] ?? 0, tag: r[5] >> i & 1 ? 1 : r[4] >> i & 1 ? 2 : 0, live: r[3] >> i & 1,
+        from: c < 0 ? -1 : Math.floor(c / U), slot: c < 0 ? -1 : c % U, name: M.names[M.nm[n * B + i]], pos: i});
+    }
+    return out;
+  };
+  // What lands in bundle n, the newest first; not what a call or sys in it returns, unless `all`.
+  M.drops = (n, all) => {
+    const F = U - 1, hist = [n], out = [];
+    for (const d of R[n][7]) {
+      if (!all && d[1] === F && d[2] === 0) continue;
+      while (hist.length <= d[2]) hist.push(M.prev[hist[hist.length - 1]]);
+      const p = hist[d[2]], o = p >= 0 && M.op(p, d[1]);
+      out.unshift({v: d[0], tag: d[3], live: 1, from: p, slot: d[1], name: o && o.n ? o.n[0] : '', pos: -1, age: d[2]});
+    }
+    return out;
+  };
+  // The belt that the operation in slot s of bundle n reads (docs/ISA.md, "Phases").
+  M.sees = (n, s) => {
+    const o = M.op(n, s);
+    let own = o && o.p ? M.drops(n) : [];
+    if (o && o.p === 1) own = own.filter(d => { const q = d.age === 0 && M.op(n, d.slot); return q && q.p === 0; });
+    return own.concat(M.belt(n)).slice(0, B);
+  };
+  M.reads = (n, s) => { const o = M.op(n, s); if (!o) return []; const b = M.sees(n, s); return o.r.map(p => b[p]); };
+  // What it made: {v, tag, n: the bundle it landed in}, or null
+  M.result = (n, s) => {
+    const l = M.land[n * U + s];
+    if (l < 0) return null;
+    const d = M.drops(l, true).find(d => d.from === n && d.slot === s);
+    return d && {v: d.v, tag: d.tag, n: l};
+  };
+
+  // ---- everything that changes state, in order of time ----
+  const memAt = new Map();                                   // id -> its access: ["m", ...]
+  M.mem = memAt; M.br = new Map(); M.regs = new Map();
+  M.spans = [];                                              // slow things: [from, to, what, id or line]
+  const open = new Map();
+  let div = null;
+  for (const e of ev) {
+    const [t, k, a] = e;
+    if (k === 'm' && !memAt.has(a)) memAt.set(a, e);
+    else if (k === 'b') M.br.set(a, e);
+    else if (k === 'n') M.regs.set(a, e);
+    else if (k === 'v') div = [t, T - 1, 'div', a];
+    else if (k === 'V' && div) { div[1] = t; M.spans.push(div); div = null; }
+    else if (k === 'e' && !e[3]) open.set('l' + a, t);
+    else if (k === 'r') { M.spans.push([open.get('l' + a) ?? t, t, 'load', a]); }
+    else if (k === 'q') open.set('q', [t, a]);
+    else if (k === 'l' && open.has('q')) { const q = open.get('q'); M.spans.push([q[0], t, 'line', a]); open.delete('q'); }
+  }
+  if (div) M.spans.push(div);
+  const big = v => BigInt(v);
+  M.addr = (n, s) => { const o = M.op(n, s), a = M.reads(n, s)[0]; return !a || a.tag ? null : BigInt.asUintN(64, big(a.v) + big(o.o)); };
+  const own = [];
+  for (let n = 0; n < N; n++) {
+    const r = R[n], id = M.id[n], x = M.x(n), y = memAt.get(id);
+    if (M.start[n] === n) own.push([x, 'F', r[1]]);
+    for (const s of r[8]) own.push([y ? y[0] : x, 'S', big(s[0]), s[1], big(s[2])]);
+    for (const s of r[9]) own.push([x, 'P', r[1], s[0], s[1], s[2]]);
+    for (let i = 0; i < U; i++) {
+      const o = M.op(n, i);
+      if (o && o.m === 'fill') own.push([x, 'G', r[1], o.s]);
+      if (!clocked && o && o.b) { const a = M.addr(n, i); if (a !== null) own.push([x, 'm', id, o.m === 'store' ? 1 : 0, a, o.b, 5]); }
+    }
+    if (r[11]) own.push([M.last[S - 1][id] >= 0 ? M.last[S - 1][id] : x, 'O', r[11]]);
+  }
+  // what the program does comes after what the clock did, as it was written down
+  M.all = ev.concat(own).map((e, i) => [e, i]).sort((a, b) => a[0][0] - b[0][0] || a[1] - b[1]).map(p => p[0]);
+  M.state = () => new State(M);
+  return M;
+}
+
+// Memory, cache and all that at one point in time. Going back starts from the beginning.
+// ponytail: that is O(run) for a step back, 0.1 s for fib's 120,000 clocks; keep a copy every so often if runs get longer.
+class State {
+  constructor(M) { this.M = M; this.reset(); }
+  reset() {
+    this.t = -1; this.i = 0;
+    this.mem = new Map(); this.touch = new Map();            // page -> bytes; 64-byte line -> [clock, stored]
+    for (const [a, hex] of this.M.D.data) for (let i = 0; i < hex.length; i += 2) this.put(BigInt(a) + BigInt(i / 2), parseInt(hex.substr(i, 2), 16));
+    const n = this.M.mach.cache ? this.M.mach.cache.lines : 0;
+    this.tag = new Array(n).fill(null); this.dirty = new Uint8Array(n); this.used = new Int32Array(n).fill(-99);
+    this.queue = []; this.fetch = null; this.div = null; this.off = new Set();
+    this.k = [0, 0]; this.scr = [new Map()]; this.scrAt = new Map(); this.out = ''; this.acc = null; this.br = null;
+  }
+  put(a, v) {
+    const k = a >> 12n;
+    if (!this.mem.has(k)) this.mem.set(k, new Uint8Array(4096));
+    this.mem.get(k)[Number(a & 4095n)] = v;
+  }
+  get(a) { const p = this.mem.get(a >> 12n); return p ? p[Number(a & 4095n)] : null; }
+  seek(t) {
+    if (t < this.t) this.reset();
+    const E = this.M.all;
+    while (this.i < E.length && E[this.i][0] <= t) this.apply(E[this.i++]);
+    this.t = t;
+    return this;
+  }
+  apply(e) {
+    const [t, k] = e, line = this.M.mach.cache ? this.M.mach.cache.line : 64;
+    switch (k) {
+      case 'm': {
+        const a = BigInt(e[4]);
+        this.acc = {t, id: e[2], st: e[3], a, w: e[5], where: e[6]};
+        if (e[6] !== 4) this.touch.set(a >> 6n, [t, e[3]]);
+        if (e[6] === 1) this.used[Number(a / BigInt(line)) % this.tag.length] = t;
+        break;
+      }
+      case 'e': this.queue.push({t, id: e[2], st: e[3], a: e[4]}); if (!e[3]) this.off.add(e[2]); break;
+      case 'o': { const q = this.queue.shift(); if (q) this.used[Math.floor(q.a / line) % this.tag.length] = t; break; }
+      case 'q': this.fetch = {t, a: e[2], i: e[3], back: e[4], old: this.tag[e[3]]}; break;
+      case 'l': this.tag[e[3]] = e[2]; this.dirty[e[3]] = e[4]; this.used[e[3]] = t; this.fetch = null; break;
+      case 'd': this.dirty[e[2]] = 1; break;
+      case 'r': this.off.delete(e[2]); break;
+      case 'v': this.div = {t, id: e[2]}; break;
+      case 'V': this.div = null; break;
+      case 'b': this.br = {t, id: e[2], taken: e[3], pred: e[4], ctr: e[5]}; break;
+      case 'k': this.k = e.slice(2); break;
+      case 'F': this.scr[e[2]] = new Map(); break;
+      case 'P': this.scr[e[2]].set(e[3], [e[4], e[5]]); this.scrAt.set(e[3], t); break;
+      case 'G': this.scrAt.set(e[3], t); break;
+      case 'S': for (let i = 0; i < e[3]; i++) this.put(BigInt.asUintN(64, e[2] + BigInt(i)), Number(e[4] >> BigInt(8 * i) & 255n)); break;
+      case 'O': this.out += e[2]; break;
+    }
+  }
+}
+
+</script>
+<script>
+'use strict';
+{
+const $ = i => document.getElementById(i);
+const D = JSON.parse($('data').textContent), M = model(D, $('clocks').textContent), S = M.state();
+const {T, U, B, X, mach} = M, F = U - 1;
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const plural = (n, s) => `${n.toLocaleString('en')} ${s}${n === 1 ? '' : 's'}`;
+const pct = (a, b) => b ? `${(100 * a / b).toFixed(a && a / b < .1 ? 1 : 0)}%` : '0%';
+const unit = M.clocked ? 'clock' : 'bundle';
+let t = 0, sel = 0, tab = 'Tour', hex = false, play = false, zoom = 24, view = null, busy = 0;
+
+// ---- boxes that keep still ----
+// Changes only what is different, so a box stays where it is, and stays pointed at and focused, while its text changes.
+const has = new WeakMap(), tpl = document.createElement('template');
+function put(el, html) {
+  if (has.get(el) === html) return;
+  has.set(el, html); tpl.innerHTML = html; same(el, tpl.content);
+}
+function same(old, now) {
+  let a = old.firstChild;
+  for (const b of [...now.childNodes]) {
+    if (!a) { old.append(b); continue; }
+    const next = a.nextSibling;
+    if (a.nodeName !== b.nodeName) a.replaceWith(b);
+    else if (a.nodeType !== 1) { if (a.data !== b.data) a.data = b.data; }
+    else {
+      for (const {name, value} of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+      for (const {name} of [...a.attributes]) if (name !== 'style' && !b.hasAttribute(name)) a.removeAttribute(name);   // a style can be from hold()
+      if (a.nodeName === 'INPUT' && a.value !== b.value) a.value = b.value;
+      same(a, b);
+    }
+    a = next;
+  }
+  while (a) { const next = a.nextSibling; a.remove(); a = next; }
+}
+// A box that once needed some height keeps it, so what is below it does not go up and down.
+const HOLD = '#lost,#stack,#stages,#units,#flight,#tab.still>*';
+function hold() {
+  const l = [...document.querySelectorAll(HOLD)], h = l.map(e => Math.ceil(e.getBoundingClientRect().height));
+  l.forEach((e, i) => { if (!(parseFloat(e.style.minHeight) >= h[i])) e.style.minHeight = h[i] + 'px'; });
+}
+// Finds these heights before anybody looks, at the clocks that show most of what can happen. `all`: not only those in the tab.
+let form = '';
+function measure(all) {
+  form = tab + hex;
+  if (all) for (const e of document.querySelectorAll(HOLD)) e.style.minHeight = '';
+  const was = [t, sel]; sel = 0;
+  for (t of samples) { S.seek(t); if (all) { drawStages(); drawUnits(); drawBelt(); drawTell(); drawCode(); } drawTab(); hold(); }
+  [t, sel] = was;
+}
+
+// ---- words ----
+const kind = s => mach.slots[s][0];                        // a: ALU, m: memory, f: flow
+const count = {};
+const unitName = mach.slots.map(s => { const k = s[0], many = mach.slots.filter(x => x[0] === k).length > 1; count[k] = (count[k] ?? -1) + 1; return ({a: 'ALU', m: 'Memory unit', f: 'Flow unit'}[k] || s) + (many ? ' ' + count[k] : ''); });
+const num = v => { const b = BigInt.asIntN(64, BigInt(v)); return hex ? '0x' + BigInt.asUintN(64, b).toString(16) : String(b).replace('-', '\u2212'); };
+const show = v => !v ? '?' : v.tag === 1 ? 'None' : v.tag === 2 ? 'NaR' : num(v.v);
+const at16 = a => '0x' + BigInt(a).toString(16);
+const SIGN = {add: '+', sub: '\u2212', and: 'and', or: 'or', xor: 'xor', shl: '\u226a', shr: '\u226b', sar: '\u226b', mul: '\u00d7', div: '\u00f7', divu: '\u00f7', rem: 'mod', remu: 'mod'};
+const CMP = {eq: '=', ne: '\u2260', lt: '<', le: '\u2264', ltu: '<', leu: '\u2264'};
+// What an operation does, with the numbers it does it to.
+function does(n, s) {
+  const o = M.op(n, s), a = M.reads(n, s), v = a.map(show), r = M.result(n, s), w = r ? show(r) : '', to = w && ` \u2192 ${w}`;
+  if (SIGN[o.m]) return `${v[0]} ${SIGN[o.m]} ${v[1]}${w && ` = ${w}`}`;
+  if (CMP[o.m]) return `${v[0]} ${CMP[o.m]} ${v[1]}?${w && (r.tag ? to : r.v ? ' yes, 1' : ' no, 0')}`;
+  const yes = a[0] && !a[0].tag && BigInt(a[0].v) !== 0n;
+  switch (o.m) {
+    case 'con': return `the number ${num(o.i)}`;
+    case 'none': return 'a None: \u201cno value here\u201d';
+    case 'pick': return `${v[0]} is ${yes ? 'not 0: take the first' : '0: take the second'}${to}`;
+    case 'isnar': case 'isnone': return `is ${v[0]} a ${o.m === 'isnar' ? 'NaR' : 'None'}?${r ? r.v ? ' yes, 1' : ' no, 0' : ''}`;
+    case 'retire': return `${plural(o.i, 'older result')} should land here`;
+    case 'load': { const x = M.addr(n, s); return x === null ? `read at ${v[0]}${to}` : `read ${plural(o.b, 'byte')} at ${at16(x)}${to}`; }
+    case 'store': { const x = M.addr(n, s); return a.some(q => q && q.tag === 1) ? 'write nothing: there is no value' : `write ${v[1]} to ${plural(o.b, 'byte')} at ${x === null ? v[0] : at16(x)}`; }
+    case 'spill': return `put ${v[0]} into scratch slot ${o.s}`;
+    case 'fill': return `get scratch slot ${o.s}${to}`;
+    case 'br': return `go to ${o.to}`;
+    case 'brt': case 'brf': return `${v[0]} is ${yes ? 'not 0' : '0'}: ${yes === (o.m === 'brt') ? `go to ${o.to}` : 'go on'}`;
+    case 'bri': return `go to block number ${v[0]}`;
+    case 'call': return `call ${o.to}(${v.join(', ')})`;
+    case 'calli': return `call function number ${v[v.length - 1]}`;
+    case 'retn': return `return ${v.join(', ') || 'to the caller'}`;
+    case 'conform': return `keep ${plural(o.keep.length, 'value')}, in a new order`;
+    case 'rescue': return `keep ${plural(o.keep.length, 'value')}, forget the rest`;
+    case 'sys': return {0: `end the program, code ${v[0]}`, 1: `print ${v[2]} bytes from ${a[1] ? at16(a[1].v) : '?'}`, 2: `read input to ${a[1] ? at16(a[1].v) : '?'}`, 3: 'read one character', 4: `print character ${v[0]}`}[o.c] || `system call ${o.c}`;
+    default: return o.t;
+  }
+}
+const STAGE = {F: 'reads the next bundle', D: 'finds out where its inputs are', R: 'gets the input values', X: 'computes', Y: 'loads, stores, checks guesses', Z: 'keeps the results'};
+// The reasons in hw/sim/trace.sv for a clock in which no bundle started: short, and explained.
+const WHY = {
+  'start and stop': ['starting or stopping', 'The program is just starting, or has ended.'],
+  'fetch: nothing there yet': ['nothing to start', 'Fetch was sent to another place, and the first bundle from there is still on its way.'],
+  'fetch: redirect': ['fetch starts again', 'Fetch had read the wrong bundles and now reads from the right place.'],
+  'mispredicted branch': ['wrong guess', 'A branch went the other way than Fetch had guessed. The bundles behind it are thrown away.'],
+  'a load from the DRAM': ['waits for the DRAM', 'This bundle needs a value that is still on its way from the DRAM.'],
+  'missing results (retire)': ['no old results yet', 'The passes of this loop overlap. The first ones have no results from earlier passes, so Nones take their places, one per clock.'],
+  'several old results at once, or a division': ['several results at once', 'More than one old result lands in this bundle. Each takes a clock of its own.'],
+  'spill': ['makes room for a call', 'The registers are full. The values of the function that waits longest move to the spill memory.'],
+  'calli': ['looks up the function', 'The program calls a function by number, so the core has to look up where it starts.'],
+  'slow return': ['slow return', 'The caller\u2019s values are not in the registers any more, or something it started is not finished.'],
+  'sys': ['system call', 'A system call waits until everything before it is done, and then runs step by step.'],
+  'copies that do not fit the bundle': ['copies values', 'A call or return hands values over through the ALUs. This bundle uses them itself, so the copies take a clock more.'],
+  'an address or a copy of what lands in the bundle': ['needs its own result', 'The bundle hands on a result that it computes itself. That is ready one clock later.'],
+  'a division': ['waits for the divider', 'There is one divider, and it is still busy.'],
+  'a late result needs its slot': ['makes room for a late result', 'A slow result is ready, but every bundle writes to the same registers. One clock is left free for it.'],
+  'no free register': ['no free register', 'The next free register has not been found yet.'],
+  'return right after a call': ['return after a call', 'The function returns at once. The core needs a moment to have the caller\u2019s belt back.'],
+  'the DRAM: a load that is due too soon, or a full queue': ['the whole core stops', 'The program gave this load too little time to wait in the background, or too many wait already. Nothing moves until the DRAM answers.'],
+};
+const whyOf = c => WHY[M.why[M.wh[c]]] || [M.why[M.wh[c]], ''];
+const WHERE = ['in the block RAM', 'the cache has it', 'goes into the queue', 'the core waits for it', 'there is no memory here', ''];
+const MEM = mach.stages.findIndex(s => s[0] === 'Y');        // where loads and stores happen
+const ended = id => id > M.id[M.N - 1];
+const faulty = id => !M.cut && id === M.id[M.N - 1] + 1 && /^fault/.test(D.stop);
+const after = id => M.cut ? 'The trace ends before this bundle is done.' : faulty(id) ? `The program stops here: ${D.stop.replace(/^fault: /, '')}.` : 'The program ends before this bundle, so it is not needed.';
+const label = b => { const f = M.ebbOf[b] ?? -1; return f < 0 ? '' : D.ebbs[f][2]; };
+
+// ---- the tour: what happens for the first time ----
+const tour = (() => {
+  const out = [], add = (c, h, p) => { if (c >= 0 && c < T) out.push([c, h, p]); };
+  const f = p => { for (let c = 0; c < T; c++) if (p(c)) return c; return -1; };
+  const firstN = p => { for (let n = 0; n < M.N; n++) if (p(n)) return n; return -1; };
+  const e = (k, p = () => true) => M.ev.find(q => q[1] === k && p(q));
+  const x = n => n < 0 ? -1 : M.x(n);
+  add(M.id[0] ? M.first[X][M.id[0]] : 0, 'The first bundle computes', `A bundle is a group of up to ${U} operations that start together, one for each unit. The program says which; the hardware does not have to find out.`);
+  if (M.S > 1) add(f(c => M.at.every(s => M.n[s[c]] >= 0 && s[c])), `${M.S} bundles at once`, 'Every stage of the pipeline has work. Each bundle still needs all the stages, but one is finished in every clock.');
+  const bits = c => { let k = 0; for (let s = 0; s < U; s++) k += M.un[c] >> s & 1; return k; };
+  let best = -1, most = 1;
+  for (let c = 0; c < T; c++) if (M.n[M.at[X][c]] >= 0 && bits(c) > most) { most = bits(c); best = c; }
+  add(best, `${most} operations in one clock`, `The most this program gets out of its ${U} units.`);
+  add(x(firstN(n => M.belt(n)[B - 1].live && M.drops(n).length)), 'A value falls off the belt', `The belt has ${B} places. A new result pushes the oldest value off the end. If the program still needs it, it has to save it first.`);
+  const brOk = e('b', q => q[3] === q[4] && q[3]), brBad = e('b', q => q[3] !== q[4]);
+  if (brOk) add(brOk[0], 'A branch is guessed right', 'Fetch does not wait to know where a branch goes. It guesses, from what the branch did before. The guess was right, so no clock is lost.');
+  if (brBad) add(brBad[0], 'A wrong guess', 'The branch goes the other way. The bundles that were fetched behind it are thrown away, and Fetch starts again at the right place.');
+  add(x(firstN(n => /^calli?$/.test((M.op(n, F) || {}).m))), 'A function call', 'The function gets a fresh belt with only its arguments on it. The caller\u2019s belt comes back when it returns.');
+  let deep = 0;
+  M.R.forEach((r, n) => { if (r[1] > M.R[deep][1]) deep = n; });
+  if (M.R[deep][1] > 1) add(x(deep), `${M.R[deep][1]} calls deep`, 'The deepest point of the program. Each of the functions above it waits for the one it called.');
+  const ram = e('m', q => q[6] === 0 && !q[3]), miss = e('q'), hit = e('m', q => q[6] === 1), line = e('l'), back = e('q', q => q[4]), stop = f(c => !M.go[c]);
+  if (ram) add(ram[0], 'A load from the block RAM', 'The block RAM is inside the chip. It always answers in time, so nothing has to wait.');
+  if (miss) add(miss[0], 'The cache does not have it', 'The DRAM is outside the chip and slow. The cache asks it for a whole line of 64 bytes, because a program often needs the neighbours next.');
+  if (line) { const q = M.spans.find(s => s[2] === 'line'); add(line[0], 'The line arrives', `It took ${plural(q[1] - q[0], 'clock')}. From now on the cache answers for these 64 bytes itself.`); }
+  if (hit) add(hit[0], 'The cache has it', 'This line came in with an earlier access. The answer is there at once.');
+  if (back) add(back[0], 'A changed line goes back', 'Two lines want the same place in the cache. The old one was changed, so it is written to the DRAM first.');
+  add(stop, 'The whole core stops', WHY['the DRAM: a load that is due too soon, or a full queue'][1]);
+  const dv = M.spans.find(s => s[2] === 'div');
+  if (dv) { add(dv[0], 'A division starts', 'Dividing takes many clocks. It goes on beside the pipeline, while other bundles run.'); add(dv[1], 'The division is done', `After ${plural(dv[1] - dv[0], 'clock')}. The program said when it needs the result, so nobody had to ask.`); }
+  const seen = new Set(['mispredicted branch', 'start and stop', 'fetch: redirect', 'fetch: nothing there yet', 'the DRAM: a load that is due too soon, or a full queue', DONE]);
+  for (let c = 0; c < T; c++) { const w = M.why[M.wh[c]]; if (!seen.has(w)) { seen.add(w); add(c, 'A lost clock: ' + whyOf(c)[0], whyOf(c)[1]); } }
+  const tagged = k => x(firstN(n => M.drops(n, true).some(d => d.tag === k)));
+  add(tagged(1), 'A None', 'A None stands for a value that does not exist. Storing one does nothing. So the same code can run also when there is nothing to do yet.');
+  add(tagged(2), 'A NaR', 'An operation failed: a division by 0, or a load from where there is no memory. The program goes on, and stops only if it really uses this result.');
+  const o = M.all.find(q => q[1] === 'O');
+  if (o) add(o[0], 'The program prints', 'What it printed is at the bottom left.');
+  add(T - 1, M.cut ? 'The trace ends here' : 'The end', `${M.cut ? 'The program goes on. So far: ' : ''}${plural(M.N, 'bundle')} in ${plural(T, unit)}${D.stop && !M.cut ? ` (${D.stop})` : ''}. \u201cTotals\u201d says where the time went.`);
+  return out.sort((a, b) => a[0] - b[0]);
+})();
+
+// The stops of the tour, the last clocks, and the first run of every bundle: see measure().
+const samples = [...new Set([...tour.map(m => m[0]), ...Array.from({length: Math.min(T, 8)}, (_, i) => T - 1 - i), ...[...M.runs.values()].map(l => M.x(l[0]))])].sort((a, b) => a - b);
+
+// ---- colours for the canvases ----
+let C = {};
+function colours() {
+  const p = document.body.appendChild(document.createElement('i'));
+  for (const k of ['bg', 'card', 'ink', 'dim', 'line', 'cell', 'cell2', 'a', 'm', 'f', 'bad', 'sel']) { p.style.color = `var(--${k})`; C[k] = getComputedStyle(p).color; }
+  p.remove();
+}
+function fit(c, h) {
+  const r = window.devicePixelRatio || 1, w = c.clientWidth;
+  if (h) c.style.height = h + 'px';
+  const hh = c.clientHeight;
+  if (c.width !== Math.round(w * r) || c.height !== Math.round(hh * r)) { c.width = Math.round(w * r); c.height = Math.round(hh * r); }
+  const g = c.getContext('2d');
+  g.setTransform(r, 0, 0, r, 0, 0);
+  g.clearRect(0, 0, w, hh);
+  return [g, w, hh];
+}
+const cut = (g, s, w) => { if (g.measureText(s).width <= w) return s; while (s && g.measureText(s + '\u2026').width > w) s = s.slice(0, -1); return s && s + '\u2026'; };
+const FONT = '12px system-ui,sans-serif', MONO = '11px ui-monospace,Menlo,Consolas,monospace';
+
+// ---- the whole run ----
+let base = null;
+const maxDepth = Math.max(...M.frames.map(f => f[2])) + 1;
+const callsH = Math.min(46, maxDepth * 15 + 1);
+function drawOver() {
+  const c = $('over'), [g, w, h] = fit(c, callsH + 44), r = window.devicePixelRatio || 1;
+  if (!base || base.width !== c.width || base.ink !== C.ink) {
+    base = document.createElement('canvas'); base.width = c.width; base.height = c.height; base.ink = C.ink;
+    const b = base.getContext('2d'), fh = callsH, rh = Math.min(15, fh / maxDepth), x = c => c / T * w;
+    b.scale(r, r); b.font = '11px system-ui,sans-serif'; b.textBaseline = 'middle';
+    const until = [];
+    for (const [n0, n1, d, fn] of M.frames) {
+      const a = x(M.x(n0)), z = Math.max(a + .5, x(M.x(n1) + 1));
+      if (z <= (until[d] ?? -1) + .4) continue;            // nothing new at this size
+      until[d] = z;
+      b.fillStyle = fn % 2 ? C.cell2 : C.cell; b.fillRect(a, 2 + d * rh, z - a, rh - (rh > 4 ? 1 : 0));
+      if (z - a > 26 && rh >= 11) { b.fillStyle = C.ink; b.fillText(cut(b, D.funcs[fn][3], z - a - 6), a + 3, 2 + (d + .5) * rh); }
+    }
+    // how many of the units worked, and which clocks were lost
+    const y1 = h - 7, uh = y1 - fh - 6;
+    for (let p = 0; p < w; p++) {
+      const c0 = Math.floor(p / w * T), c1 = Math.max(c0 + 1, Math.floor((p + 1) / w * T)), k = {}; let lost = 0;
+      for (let c = c0; c < c1; c++) { lost += M.lost(c); if (M.n[M.at[X][c]] >= 0) for (let s = 0; s < U; s++) if (M.un[c] >> s & 1) k[kind(s)] = (k[kind(s)] || 0) + 1; }
+      let y = y1;
+      for (const s of ['a', 'm', 'f']) { const q = (k[s] || 0) / (c1 - c0) / U * uh; b.fillStyle = C[s]; b.fillRect(p, y - q, 1, q); y -= q; }
+      b.globalAlpha = lost / (c1 - c0); b.fillStyle = C.bad; b.fillRect(p, y1 + 2, 1, 4); b.globalAlpha = 1;
+    }
+  }
+  g.drawImage(base, 0, 0, w, h);
+  const vis = ($('wf').clientWidth - GUT) / zoom, x0 = (t - vis * MID) / T * w, x1 = (t + vis * (1 - MID)) / T * w;
+  g.fillStyle = C.ink; g.globalAlpha = .1; g.fillRect(x0, 0, x1 - x0, h); g.globalAlpha = 1;
+  g.fillRect(Math.min(w - 2, t / T * w), 0, 2, h);
+  g.fillStyle = C.sel;
+  for (const [c] of tour) { const q = c / T * w; g.beginPath(); g.moveTo(q - 3.5, h); g.lineTo(q + 3.5, h); g.lineTo(q, h - 6); g.fill(); }
+  c.setAttribute('aria-valuenow', t); c.setAttribute('aria-valuemax', T - 1); c.setAttribute('aria-valuemin', 0);
+}
+
+// ---- around this clock ----
+const GUT = 104, MID = .5;
+let rows = [];                                               // what a click on the timeline hits: [y, height, id]
+function drawTime() {
+  const [g, w, h] = fit($('wf')), mid = GUT + (w - GUT) * MID, x = c => mid + (c - t) * zoom;
+  const c0 = Math.max(0, Math.floor(t - (mid - GUT) / zoom)), c1 = Math.min(T - 1, Math.ceil(t + (w - mid) / zoom));
+  g.textBaseline = 'middle';
+  let y = 0;
+  const name = (s, lh) => { g.font = FONT; g.fillStyle = C.dim; g.fillText(s, 10, y + lh / 2); };
+  const clip = f => { g.save(); g.beginPath(); g.rect(GUT, 0, w - GUT, h); g.clip(); f(); g.restore(); };
+  // clocks
+  name(unit, 18);
+  clip(() => {
+    const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000].find(s => s * zoom > 46) || 100000;
+    g.fillStyle = C.dim; g.font = FONT; g.textAlign = 'center';
+    for (let c = Math.ceil(c0 / step) * step; c <= c1; c += step) g.fillText(c.toLocaleString('en'), x(c) + zoom / 2, 9);
+    g.textAlign = 'left';
+  });
+  y = 18;
+  const lane = (title, lh, paint) => { name(title, lh); clip(() => paint(y, lh)); y += lh; };
+  const runs = (get, paint) => { for (let c = c0; c <= c1;) { const v = get(c); let e = c + 1; while (e <= c1 && get(e) === v) e++; paint(v, x(c), x(e)); c = e; } };
+  lane('function', 15, (y, lh) => runs(c => M.cur[c] < 0 ? -1 : M.funcOf[M.R[M.cur[c]][2]], (f, a, z) => {
+    if (f < 0) return;
+    g.fillStyle = f % 2 ? C.cell2 : C.cell; g.fillRect(a, y, z - a - (z - a > 3 ? 1 : 0), lh - 2);
+    if (z - a > 24) { g.fillStyle = C.ink; g.font = '11px system-ui,sans-serif'; const s = Math.max(a, GUT); g.fillText(cut(g, D.funcs[f][3], z - s - 6), s + 3, y + lh / 2 - 1); }
+  }));
+  const wide = zoom >= 1;
+  for (let s = 0; s < U; s++) lane(unitName[s], 14, (y, lh) => {
+    g.fillStyle = C.cell; g.fillRect(GUT, y, w - GUT, lh - 2); g.fillStyle = C[kind(s)];
+    const on = c => M.n[M.at[X][c]] >= 0 && M.un[c] >> s & 1;
+    if (wide) for (let c = c0; c <= c1; c++) { if (on(c)) g.fillRect(x(c), y, Math.max(1, zoom - (zoom > 4 ? 1 : 0)), lh - 2); }
+    else for (let p = GUT; p < w; p++) {
+      const a = Math.floor(t + (p - mid) / zoom), z = Math.min(T, Math.ceil(t + (p + 1 - mid) / zoom)); let k = 0;
+      for (let c = Math.max(0, a); c < z; c++) k += on(c) ? 1 : 0;
+      if (k) { g.globalAlpha = Math.max(.08, k / (z - a)); g.fillRect(p, y, 1, lh - 2); g.globalAlpha = 1; }
+    }
+  });
+  for (const [what, title, col] of [['div', 'divider', 'a'], ['line', 'DRAM', 'm']]) if (M.spans.some(s => s[2] === what)) lane(title, 11, (y, lh) => {
+    g.fillStyle = C[col];
+    for (const s of M.spans) if (s[2] === what && s[1] >= c0 && s[0] <= c1) g.fillRect(x(s[0]), y + 2, Math.max(1, (s[1] - s[0] + 1) * zoom - 1), lh - 5);
+  });
+  if (M.clocked) lane('lost clocks', 15, (y, lh) => runs(c => M.lost(c) ? M.wh[c] : -1, (f, a, z) => {
+    if (f < 0) return;
+    g.fillStyle = C.bad; g.globalAlpha = .28; g.fillRect(a, y, Math.max(1, z - a - (zoom > 4 ? 1 : 0)), lh - 2); g.globalAlpha = 1;
+    if (z - a > 40) { g.fillStyle = C.ink; g.font = '11px system-ui,sans-serif'; const s = Math.max(a, GUT); g.fillText(cut(g, (WHY[M.why[f]] || [M.why[f]])[0], z - s - 6), s + 3, y + lh / 2 - 1); }
+  }));
+  // one row per bundle, one letter per stage
+  rows = [];
+  if (zoom >= 9 && h - y > 30) {
+    const top = y + 2, rh = 15, cy = top + Math.floor((h - top) / rh / 2) * rh;
+    let mine = M.at[X][t];
+    for (let c = t; !mine && c >= 0; c--) mine = M.at[X][c];
+    name('bundles', 18);
+    clip(() => {
+      g.beginPath(); g.rect(GUT, top, w - GUT, h - top); g.clip();
+      const up = Math.ceil((cy - top) / rh) + 1;
+      for (let id = Math.max(1, mine - up); id <= Math.min(M.ids, mine + up); id++) {
+        const ry = cy + (id - mine) * rh, n = M.n[id], ops = D.bundles[M.pc[id]] || [];
+        let a = 1e9, z = -1;
+        for (let s = 0; s < M.S; s++) {
+          const p = M.first[s][id], q = M.last[s][id];
+          if (p < 0) continue;
+          a = Math.min(a, p); z = Math.max(z, q);
+          const m = M.mem.get(id), isX = s === X && n >= 0;
+          g.fillStyle = n < 0 ? C.card : isX ? C.cell : m && s === MEM ? C.m : C.cell2;
+          g.fillRect(x(p), ry, (q - p + 1) * zoom - 1, rh - 2);
+          if (n < 0) { g.strokeStyle = C.bad; g.globalAlpha = .7; g.strokeRect(x(p) + .5, ry + .5, (q - p + 1) * zoom - 2, rh - 3); g.globalAlpha = 1; }
+          if (isX) for (let c = p; c <= q; c++) for (let i = 0; i < U; i++) if (M.un[c] >> i & 1) { g.fillStyle = C[kind(i)]; g.fillRect(x(c) + 1 + i * (zoom - 3) / U, ry + 1, (zoom - 3) / U - 1, rh - 4); }
+          if (!isX || zoom < 14) { g.fillStyle = n < 0 ? C.dim : C.ink; g.font = '600 10px system-ui,sans-serif'; g.textAlign = 'center'; for (let c = p; c <= q; c++) g.fillText(mach.stages[s][0], x(c) + zoom / 2 - .5, ry + rh / 2 - .5); g.textAlign = 'left'; }
+        }
+        if (z < 0) continue;
+        // what goes on behind it, in the background
+        const slow = back.get(id);
+        if (slow) for (const s of slow) { g.fillStyle = C[s[2] === 'div' ? 'a' : 'm']; g.fillRect(x(z + 1), ry + rh / 2 - 2, Math.max(0, (s[1] - z) * zoom - 1), 3); }
+        if (id === sel) { g.strokeStyle = C.sel; g.lineWidth = 2; g.strokeRect(x(a) - 1, ry - 1, (z - a + 1) * zoom + 1, rh); g.lineWidth = 1; }
+        const txt = (n < 0 ? ended(id) ? M.cut ? '' : faulty(id) ? '(the program stops here) ' : '(not needed) ' : '(thrown away) ' : '') + (ops.map((o, i) => o ? `${mach.slots[i]} ${o.t}` : '').filter(Boolean).join('  \u00b7  ') || 'nop');
+        g.font = MONO; g.fillStyle = id === mine ? C.ink : C.dim;
+        const end = Math.max(z, ...(slow || []).map(s => s[1])), rx = x(end + 1) + 6;
+        if (x(a) - GUT > 150 && (id > mine || w - rx < 200)) { const s = cut(g, txt, x(a) - GUT - 14); g.textAlign = 'right'; g.fillText(s, x(a) - 6, ry + rh / 2 - 1); g.textAlign = 'left'; }
+        else g.fillText(cut(g, txt, w - rx - 4), rx, ry + rh / 2 - 1);
+        rows.push([ry, rh, id]);
+      }
+    });
+  }
+  if (zoom < 9 && h - y > 20) { g.font = FONT; g.fillStyle = C.dim; g.fillText('Zoom in to see each bundle: + or the wheel', 10, y + 12); }
+  g.strokeStyle = C.ink; g.globalAlpha = .75; g.strokeRect(mid - .5, .5, Math.max(1, zoom - 1), h - 1); g.globalAlpha = 1;
+}
+const back = new Map();
+for (const s of M.spans) if (s[2] !== 'line') back.set(s[3], (back.get(s[3]) || []).concat([s]));
+
+// ---- the program's text ----
+const lineOf = b => D.at[b];
+{
+  const at = new Map();                                      // line -> bundle
+  D.bundles.forEach((ops, b) => { at.set(D.at[b], b); ops.forEach(o => { if (o && o.l !== undefined) at.set(o.l, b); }); });
+  $('src').innerHTML = D.src.map((l, i) => {
+    const b = at.get(i), q = l.match(/^((?:[^;"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)')*)(;.*)?$/) || [0, l, ''];
+    const runs = b !== undefined && D.at[b] === i ? (M.runs.get(b) || []).length : 0;
+    return `<div class="ln${b === undefined ? /^\.(func|ebb)/.test(l) ? ' hd' : '' : ' op'}"${b === undefined ? '' : ` data-b="${b}" title="bundle ${b}, ran ${plural((M.runs.get(b) || []).length, 'time')}. Click: go to the next time"`}><i></i>${esc(b === undefined ? q[1] : q[1].trimStart())}<s>${esc(q[2] || '')}</s></div>`;
+  }).join('');
+}
+const linesOf = new Map();
+for (const e of $('src').children) if (e.dataset.b) { const b = +e.dataset.b; if (!linesOf.has(b)) linesOf.set(b, []); linesOf.get(b).push(e); }
+let lit = [];
+function drawCode() {
+  for (const e of lit) { e.classList.remove('in', 'now', 'sel'); e.firstChild.textContent = ''; }
+  lit = [];
+  const badge = new Map();
+  for (let s = 0; s < M.S; s++) { const id = M.at[s][t]; if (id) badge.set(M.pc[id], (badge.get(M.pc[id]) || '') + mach.stages[s][0]); }
+  const n = M.cur[t], b = n < 0 ? -1 : M.R[n][2];
+  for (const [p, l] of badge) (linesOf.get(p) || []).forEach((e, i) => { e.classList.add('in'); if (!i) e.firstChild.textContent = M.S > 1 ? l : '\u25b6'; lit.push(e); });
+  for (const e of linesOf.get(b) || []) { e.classList.add('now'); lit.push(e); }
+  if (sel) for (const e of linesOf.get(M.pc[sel]) || []) { e.classList.add('sel'); lit.push(e); }
+  const e = (linesOf.get(n < 0 ? M.R[0][2] : b) || [])[0], box = $('src');
+  if (e && (e.offsetTop < box.scrollTop + 20 || e.offsetTop > box.scrollTop + box.clientHeight - 60)) box.scrollTop = e.offsetTop - box.clientHeight / 3;
+  // who called whom, with what
+  const chain = [];
+  for (let k = n; k >= 0; k = M.parent[k]) {
+    const s = M.start[k], fn = D.funcs[M.funcOf[M.R[s][2]]], names = M.params.get(fn[3]) || [], v = M.belt(s);
+    chain.unshift(`${fn[3]}(${Array.from({length: fn[1]}, (_, i) => (names[i] ? names[i] + '=' : '') + show(v[i])).join(', ')})`);
+    k = s;
+  }
+  const more = chain.length - 6;
+  $('stack').textContent = (more > 0 ? [chain[0], `\u2026 ${more} more \u2026`, ...chain.slice(-5)] : chain).join(' \u203a ');
+  if ($('out').textContent !== S.out) { $('out').textContent = S.out; $('out').scrollTop = 1e6; }
+}
+$('out').style.height = `${Math.max(2, Math.min(6, M.all.reduce((k, e) => k + (e[1] === 'O' ? e[2].split('\n').length - 1 : 0), 0))) * 1.4 + 1}em`;   // room for all it will print
+
+// ---- the pipeline ----
+const chips = (pc, on) => mach.slots.map((name, i) => { const o = (D.bundles[pc] || [])[i]; return o ? `<i class="c ${kind(i)}${on >= 0 && !(on >> i & 1) ? ' off' : ''}">${esc(o.m)}</i>` : `<i class="c no" data-tip="slot ${name}: nothing to do"></i>`; }).join('');
+function drawStages() {
+  put($('stages'), mach.stages.map(([l, name], s) => {
+    const id = M.at[s][t], head = `<b>${esc(name)}<small${id ? ` data-tip="bundle ${M.pc[id]} of the program">#${M.pc[id]}` : '>empty'}</small></b><small>${STAGE[l] || ''}</small>`;
+    if (!id) return `<div class="st none">${head}</div>`;
+    const n = M.n[id], m = M.mem.get(id), b = M.br.get(id), op = (D.bundles[M.pc[id]] || [])[F];
+    let note = '';
+    if (n < 0) note = !ended(id) ? 'wrong guess' : M.cut ? 'the trace ends first' : faulty(id) ? 'the program stops here' : 'not needed: the program ends';
+    else if (l === 'F' && op && /^br[tf]$/.test(op.m)) note = `guess: ${M.pc[id + 1] === op.g ? `goes to ${op.to}` : 'goes on'}`;
+    else if (l === 'D' && M.lost(t)) note = `waits: ${whyOf(t)[0]}`;
+    else if (m && s === MEM && m[0] <= t) note = `${m[3] ? 'store' : 'load'}: ${WHERE[m[6]]}`;
+    else if (b && b[0] === t) note = b[3] === b[4] ? 'the guess was right' : 'the guess was wrong';
+    return `<button class="st${n < 0 ? ' bad' : ''}${s === X ? ' x' : ''}${id === sel ? ' sel' : ''}" data-id="${id}">${head}<span class="chips" data-key="b${id}">${chips(M.pc[id], s === X ? M.un[t] : -1)}</span><small>${esc(note)}</small></button>`;
+  }).join(''));
+}
+
+// ---- the units ----
+const worked = mach.slots.map((_, s) => { let k = 0; for (let c = 0; c < T; c++) if (M.n[M.at[X][c]] >= 0 && M.un[c] >> s & 1) k++; return k; });
+$('ucap').textContent = `they all work at the same time; this machine has ${U}. The %: how much of the run each one works`;
+function drawUnits() {
+  const id = M.at[X][t], n = id ? M.n[id] : -1;
+  put($('units'), mach.slots.map((_, s) => {
+    const o = n >= 0 && M.op(n, s), on = n >= 0 && M.un[t] >> s & 1, copy = n >= 0 && s < 2 && M.un[t] >> (8 + s) & 1;
+    const say = (op, v) => `<code data-tip="${esc(op)}">${esc(op) || '&nbsp;'}</code>${v}`;
+    let body = say('', '<span class="v">idle</span>'), idle = true, slow = '';
+    if (on) { body = say(o.t, `<span class="v">${esc(does(n, s))}</span>`); idle = false; }
+    else if (copy) { body = say('', '<span class="v">copies a value for the call or return</span>'); idle = false; }
+    else if (o && o.m === 'retire') body = say(o.t, `<span>${esc(does(n, s))}</span>`);
+    else if (o) body = say(o.t, `<span>${M.go[t] ? 'in this bundle\u2019s other step' : 'stands still'}</span>`);
+    const dv = S.div && M.n[S.div.id] >= 0 && M.op(M.n[S.div.id], s);
+    if (dv && /^(div|rem)/.test(dv.m)) {
+      const sp = M.spans.find(q => q[2] === 'div' && q[0] === S.div.t), a = t - S.div.t, z = sp[1] - sp[0];
+      slow += `<span>still dividing: ${esc(does(M.n[S.div.id], s))}</span><div class="pro"><i style="width:${100 * a / z}%"></i></div>`; idle = false;
+    }
+    const off = [...S.off].filter(i => M.n[i] >= 0 && (M.op(M.n[i], s) || {}).m === 'load').length;
+    if (off) { slow += `<span>${plural(off, 'load')} in the background</span>`; idle = false; }
+    return `<div class="un ${kind(s)}${idle ? ' idle' : ''}${id && id === sel ? ' sel' : ''}"><b>${unitName[s]}<small data-tip="it works in ${pct(worked[s], T)} of the whole run">${pct(worked[s], T)}</small></b>${body}${slow && `<div class="slow">${slow}</div>`}</div>`;
+  }).join(''));
+}
+
+// ---- the belt ----
+const landing = M.R.reduce((k, r) => Math.max(k, r[7].length), 0);   // the most values that land at once: they have places of their own, so b0 never moves
+const room = k => '<button class="b room" tabindex="-1" data-tip="room for new results"></button>'.repeat(k);
+function drawBelt() {
+  const n = M.cur[t];
+  if (n < 0) { put($('belt'), room(landing) + Array.from({length: B}, (_, i) => `<button class="b dead"><small><span>b${i}</span></small></button>`).join('')); put($('flight'), 'Nothing has run yet, so the belt is empty.'); return; }
+  const old = M.belt(n), fresh = M.drops(n, true), who = new Map();
+  for (let s = 0; s < U; s++) if (M.op(n, s)) for (const v of M.reads(n, s)) if (v) { const k = v.pos < 0 ? `d${v.from}.${v.slot}` : v.pos; who.set(k, (who.get(k) || new Set()).add(mach.slots[s])); }
+  const keys = new Map(), key = v => { if (!v.live || v.from < 0) return ''; const k = `v${v.from}.${v.slot}`, c = keys.get(k) || 0; keys.set(k, c + 1); return ` data-key="${k}.${c}"`; };
+  const cell = (v, k, cls, name) => {
+    const made = v.from >= 0 && M.op(v.from, v.slot);
+    const tip = !v.live ? 'nothing here' : `${show(v)}${v.tag ? '' : `  (${at16(BigInt.asUintN(64, BigInt(v.v)))})`}\n${made ? `made by: ${made.t}\nin ${label(M.R[v.from][2])}, ${unit} ${M.x(v.from)}` : ''}`;
+    return `<button class="b ${v.live && v.slot >= 0 ? kind(v.slot) : ''} ${cls}${v.live && v.from >= 0 && M.id[v.from] === sel ? ' sel' : ''}" data-id="${v.live && v.from >= 0 ? M.id[v.from] : ''}" data-tip="${esc(tip)}"${key(v)}><small><span>${name}</span><span>${esc(v.name || '')}</span></small><div><em>${v.live ? esc(show(v)) : ''}</em>${[...(who.get(k) || [])].map(s => `<u>${s}</u>`).join('')}</div></button>`;
+  };
+  const o = M.op(n, F), call = o && /^calli?$/.test(o.m);
+  put($('belt'), room(landing - fresh.length) + fresh.map(v => cell(v, `d${v.from}.${v.slot}`, 'new', call && v.slot === F && !v.age ? 'later' : 'new')).join('')
+    + old.map((v, i) => cell(v, i, !v.live ? 'dead' : i + fresh.length >= B ? 'out' : '', 'b' + i)).join(''));
+  const fl = unitName.map((name, s) => { const l = M.R[n][10].filter(q => q[1] === s).map(q => q[0]); return l.length ? `${name} in ${l.slice(0, -1).join(', ')}${l.length > 1 ? ' and ' : ''}${plural(l[l.length - 1], 'bundle')}` : ''; }).filter(Boolean);
+  put($('flight'), `<u>${mach.slots[0]}</u> means: this slot reads it now. On the way: ${esc(fl.join('; ')) || 'nothing'}.`);
+}
+
+// ---- memories: a cell is 64 bytes, or one value; a row is 64 cells ----
+const pagesOf = (from, to) => {
+  const set = new Set();
+  for (const [a, h] of D.data) for (let i = 0n; i < BigInt(h.length / 2); i += 4096n) set.add(BigInt(a) + i >> 12n);
+  for (const e of M.all) if (e[1] === 'm' && e[6] !== 4) set.add(BigInt(e[4]) >> 12n);
+  return [...set].filter(p => p >= from >> 12n && p < to >> 12n).sort((a, b) => a < b ? -1 : 1);
+};
+const KB = n => n >= 1 << 20 ? `${n >> 20} MB` : n >= 1024 ? `${n >> 10} KB` : `${n} bytes`;
+const lineSize = mach.cache ? mach.cache.line : 64;
+const strips = [];
+{
+  const add = (name, sub, n, cell, tip, click) => strips.push({name, sub, n, cell, tip, click});
+  const lines = pages => i => (pages()[i >> 6] << 12n) + BigInt((i & 63) * 64);
+  const memory = (name, sub, n, pages) => add(name, sub, n, i => {
+    const a = lines(pages)(i), u = S.touch.get(a >> 6n);
+    return {last: u ? u[0] : null, has: S.mem.has(a >> 12n), mark: mach.cache && S.tag[Number(a / 64n) % S.tag.length] === Number(a)};
+  }, i => { const a = lines(pages)(i), u = S.touch.get(a >> 6n); return `${at16(a)}, 64 bytes\n${u ? `last ${u[1] ? 'written' : 'read'} in ${unit} ${u[0]}` : 'not used so far'}${mach.cache && S.tag[Number(a / 64n) % S.tag.length] === Number(a) ? '\nthe cache has it' : ''}`; },
+  i => { view = lines(pages)(i); tab = 'Memory'; draw(); });
+  const few = (pages, most) => () => { if (pages.length <= most) return pages; const at = S.acc ? pages.indexOf(S.acc.a >> 12n) : 0, from = Math.min(pages.length - most, Math.max(0, Math.floor(at / most) * most)); return pages.slice(from, from + most); };
+  if (mach.banks) add('Registers', () => `${mach.banks.length} \u00d7 ${mach.banks[0]} values. The belt only holds their names`, mach.banks.reduce((a, b) => a + b), i => {
+    const r = names(); return {has: r.has(i), kind: kind(i / mach.banks[0] | 0)};
+  }, i => `register ${i % mach.banks[0]} of ${unitName[i / mach.banks[0] | 0]}\n${names().has(i) ? `on the belt as b${names().get(i)}` : 'not on this belt'}`);
+  add('Scratchpad', () => `${mach.scratch} values. Each call has its own`, mach.scratch, i => ({has: (S.scr[depth()] || new Map()).has(i), last: S.scrAt.has(i) && t - S.scrAt.get(i) < 1 ? S.scrAt.get(i) : null}),
+    i => { const v = (S.scr[depth()] || new Map()).get(i); return `scratch slot ${i}\n${v ? show({v: v[0], tag: v[1]}) : 'empty'}`; });
+  if (mach.ram) memory('Block RAM', () => `${KB(mach.ram)}, inside the chip. Always answers in time`, mach.ram / 64, () => Array.from({length: mach.ram >> 12}, (_, i) => BigInt(i)));
+  if (mach.cache) {
+    const L = mach.cache.lines, held = i => S.tag[i];
+    add('Cache', () => S.fetch ? `asks the DRAM for ${at16(S.fetch.a)}: ${plural(t - S.fetch.t, 'clock')} so far` : `${KB(L * lineSize)}: ${L} lines of ${lineSize} bytes, copies from the DRAM`, L,
+      i => ({has: held(i) !== null, last: S.used[i] >= 0 ? S.used[i] : null, mark: S.dirty[i] && held(i) !== null, ring: S.fetch && S.fetch.i === i}),
+      i => `place ${i}\n${held(i) === null ? 'empty' : `has ${at16(held(i))}${S.dirty[i] ? '\nchanged: the DRAM has the old bytes' : ''}`}${S.fetch && S.fetch.i === i ? `\nwaits for ${at16(S.fetch.a)}` : ''}`,
+      i => { if (held(i) !== null) { view = BigInt(held(i)); tab = 'Memory'; draw(); } });
+    add('Queue', () => S.queue.length ? `${plural(S.queue.length, 'access').replace('accesss', 'accesses')} waiting for the cache` : `room for ${mach.queue} accesses that wait`, mach.queue, i => ({has: i < S.queue.length, last: i < S.queue.length && S.queue[i].t === t ? t : null}),
+      i => S.queue[i] ? `${S.queue[i].st ? 'store to' : 'load from'} ${at16(S.queue[i].a)}\nhere for ${plural(t - S.queue[i].t, 'clock')}` : 'free');
+    const pg = pagesOf(BigInt(mach.dram[0]), BigInt(mach.dram[0]) + BigInt(mach.dram[1]));
+    memory('DRAM', () => `${KB(mach.dram[1])}, outside the chip. ${pg.length ? `The program uses ${KB(pg.length * 4096)}` : 'This program does not use it'}`, Math.min(6, pg.length) * 64, few(pg, 6));
+  } else { const pg = pagesOf(0n, 1n << 64n); memory('Memory', () => `msim has no cache and no DRAM: every access takes the same time. ${KB(pg.length * 4096)} in use`, Math.min(8, pg.length) * 64, few(pg, 8)); }
+  $('key2').innerHTML = mach.cache ? '&nbsp; Underlined: in the DRAM, the cache has a copy; in the cache, it was changed and the DRAM has old bytes.' : '';
+  $('mems').innerHTML = strips.map((s, i) => `<div class="mem"><div><b>${s.name}</b> <small></small></div><canvas data-i="${i}"></canvas></div>`).join('');
+}
+const depth = () => M.cur[t] < 0 ? 0 : M.R[M.cur[t]][1];
+const bankSize = mach.banks ? mach.banks[0] : 64;
+const nameAt = (id, p) => { const e = M.regs.get(id); return e ? Number(BigInt('0x' + e[3]) >> BigInt(9 * p) & 511n) : 0; };
+let namesFor = -1, namesMap = null;
+function names() {                                           // register -> belt position, for the bundle that computes
+  const n = M.cur[t];
+  if (n === namesFor) return namesMap;
+  namesFor = n; namesMap = new Map();
+  if (n >= 0) for (let p = B - 1; p >= 0; p--) { const e = nameAt(M.id[n], p); if (e >> 8 && M.R[n][3] >> p & 1) namesMap.set((e >> 6 & 3) * bankSize + (e & 63), p); }
+  return namesMap;
+}
+const CELL = i => ({x: i % 64, y: i / 64 | 0});
+let px = 8;
+function drawMems() {
+  const cs = $('mems').querySelectorAll('canvas');
+  const r = window.devicePixelRatio || 1; px = Math.max(4, Math.min(11, Math.floor((cs[0].clientWidth || 512) / 64 * r) / r));
+  strips.forEach((s, i) => {
+    cs[i].previousSibling.lastChild.textContent = s.sub();
+    const rh = i === strips.findIndex(q => q.name === 'Registers') || s.n <= 64 ? px + 2 : px, [g] = fit(cs[i], Math.ceil(s.n / 64) * rh || 1);
+    for (let k = 0; k < s.n; k++) {
+      const c = s.cell(k), {x, y} = CELL(k), age = c.last === null || c.last === undefined ? -1 : t - c.last;
+      g.fillStyle = age < 0 ? c.has ? c.kind ? C[c.kind] : C.cell2 : C.cell : C.m;
+      g.globalAlpha = age < 1 ? 1 : Math.max(.3, .8 - age / 40);
+      g.fillRect(x * px, y * rh, px - 1, rh - 1);
+      g.globalAlpha = 1;
+      if (c.mark) { g.fillStyle = C.ink; g.fillRect(x * px, y * rh + rh - 3, px - 1, 2); }
+      if (c.ring) { g.strokeStyle = C.ink; g.strokeRect(x * px + .5, y * rh + .5, px - 2, rh - 2); }
+    }
+    s.rh = rh;
+  });
+}
+
+// ---- in words ----
+function drawTell() {
+  const out = [], id = M.at[X][t], n = id ? M.n[id] : -1, li = (k, h) => out.push(`<li class="${k}">${h}</li>`);
+  if (!M.go[t]) li('bad', '<b>The whole core</b> stands still. Only the cache and the DRAM work.');
+  else if (n >= 0) {
+    for (let s = 0; s < U; s++) if (M.un[t] >> s & 1) li(kind(s), `<b>${unitName[s]}</b> ${esc(does(n, s))}`);
+    if (!(M.un[t] & (1 << U) - 1)) li('', M.un[t] >> 8 ? 'The ALUs copy the values that a call or return hands over.' : 'The bundle that computes has nothing to do: it only lets time pass.');
+  } else if (id) li('bad', ended(id) ? esc(after(id)) : 'Execute has a bundle that was fetched by a wrong guess. Its results will not be used.');
+  else li('', 'Nothing to compute: no bundle has arrived here.');
+  let lo = 0, hi = M.all.length;
+  while (lo < hi) { const q = lo + hi >> 1; if (M.all[q][0] < t) lo = q + 1; else hi = q; }
+  for (; lo < M.all.length && M.all[lo][0] === t; lo++) {
+    const e = M.all[lo], good = M.n[e[2]] >= 0;
+    if (e[1] === 'm' && good && M.clocked) li('m', `<b>${e[3] ? 'Store' : 'Load'}</b> at ${at16(e[4])}: ${['the block RAM answers at once', 'the cache has it', 'it goes into the queue, and the core goes on', 'the core stops until it is there', 'there is no memory here, so the result is a NaR'][e[6]]}`);
+    else if (e[1] === 'q') li('m', `<b>Cache</b> does not have ${at16(e[2])} and asks the DRAM${e[4] ? '. The line it replaces was changed, so that one goes back' : ''}`);
+    else if (e[1] === 'l') li('m', `<b>DRAM</b> has delivered the 64 bytes at ${at16(e[2])}`);
+    else if (e[1] === 'r' && good) li('m', `<b>A load from the background</b> is done: ${esc(M.D.bundles[M.pc[e[2]]].filter(o => o && o.m === 'load').map(o => o.t).join())}`);
+    else if (e[1] === 'b' && good) li('f', `<b>Branch</b> ${e[3] ? 'taken' : 'not taken'}: ${e[3] === e[4] ? 'as Fetch had guessed' : 'Fetch had guessed the opposite'}`);
+    else if (e[1] === 'v') li('a', '<b>Divider</b> starts');
+    else if (e[1] === 'V') li('a', '<b>Divider</b> is done');
+    else if (e[1] === 'O') li('f', `<b>Printed</b> ${esc(JSON.stringify(e[2]))}`);
+  }
+  const l = $('lost');
+  if (M.lost(t)) { const w = whyOf(t); l.className = 'bad'; put(l, `<b>Lost clock: ${esc(w[0])}.</b> ${esc(w[1])}`); if (M.go[t]) li('bad', `<b>Decode</b> starts no bundle: ${esc(w[0])}`); }
+  else { l.className = ''; put(l, M.clocked ? 'Decode sends a bundle on.' : 'msim counts bundles, not clocks: no pipeline, no waiting.'); }
+  put($('tell'), out.join(''));
+}
+
+// ---- the tabs ----
+const TABS = {
+  Tour: () => { let on = -1; tour.forEach((m, i) => { if (m[0] <= t) on = i; }); return tour.map(([c, h, p], i) => `<button class="stop${i === on ? ' on' : ''}" data-t="${c}"><span>${c.toLocaleString('en')}</span><b>${esc(h)}</b><br><small>${esc(p)}</small></button>`).join(''); },
+  Bundle: () => {
+    const id = sel || M.at[X][t] || M.id[Math.max(0, M.cur[t])];
+    if (!id) return '<p>Nothing has run yet.</p>';
+    const pc = M.pc[id], n = M.n[id], runs = M.runs.get(pc) || [], k = runs.indexOf(n), ops = D.bundles[pc] || [];
+    let h = `<p><b>Bundle ${pc}</b> ${label(pc) ? `in ${esc(label(pc))}` : 'is after the end of the program'}${n >= 0 ? `, run ${(k + 1).toLocaleString('en')} of ${runs.length.toLocaleString('en')}` : ''}. ${sel ? '<button data-go="unsel">stop following</button>' : ''}</p>`;
+    let note = n >= 0 ? '' : ended(id) ? esc(after(id)) : 'It was fetched because of a wrong guess and thrown away. So it has no values.';
+    if (M.S > 1) {
+      h += `<h3>When it was in each stage</h3><div class="way">${mach.stages.map(([, name], s) => `<span>${esc(name)}<br><b>${M.first[s][id] < 0 ? '\u2013' : M.first[s][id].toLocaleString('en')}</b></span>`).join('')}</div>`;
+      const wait = []; for (let c = M.first[1][id]; c >= 0 && c <= M.last[1][id]; c++) if (M.lost(c)) wait.push(whyOf(c)[0]);
+      note += wait.length ? ` It waited ${plural(wait.length, 'clock')} in ${esc(mach.stages[1][1])}: ${esc([...new Set(wait)].join(', '))}.` : note ? '' : 'It did not have to wait.';
+    }
+    h += `<p>${note}</p><h3>The ${32 * U} bits, and what they say</h3>`;
+    let say = '';
+    h += mach.slots.map((slot, s) => {
+      const o = ops[s];
+      if (!o) return `<div class="slot ${kind(s)}"><div><b>${unitName[s]}</b> <small>nothing to do</small></div><div class="bits"><span class="no" style="flex:32" data-tip="slot ${slot}: all 32 bits are 0">${'0'.repeat(32)}<br>&nbsp;</span></div></div>`;
+      const bin = (o.w >>> 0).toString(2).padStart(32, '0');
+      const parts = []; let p = 31;
+      for (const [name, hi, w] of o.f) { if (hi < p) parts.push(['', p, p - hi]); parts.push([name, hi, w]); p = hi - w; }
+      if (p >= 0) parts.push(['', p, p + 1]);
+      const val = (name, bits) => { const v = parseInt(bits, 2); return name === 'operation' ? o.m : name === 'size' ? `${o.b} B` : name === 'offset' ? o.o : name === 'the number' ? o.i : name === 'target' && o.to || name === 'function' && o.to ? o.to : name === 'which to keep' ? 'b' + o.keep.join(' b') : /how many|lands|scratch|service|results|signed/.test(name) ? v : 'b' + v; };
+      const bitsOf = (hi, w) => bin.slice(31 - hi, 31 - hi + w);
+      const row = `<div class="slot ${kind(s)}"><div><b>${unitName[s]}</b> <code>${esc(o.t)}</code></div><div class="bits">${parts.map(([name, hi, w]) => `<span class="${name ? '' : 'no'}" style="flex:${w}" data-tip="${esc(name || 'not used')}: ${bitsOf(hi, w)}">${bitsOf(hi, w).slice(0, w > 12 ? 12 : w)}${w > 12 ? '\u2026' : ''}<br>${name ? esc(val(name, bitsOf(hi, w))) : '&nbsp;'}</span>`).join('')}</div></div>`;
+      const ls = o.f.filter(q => q[0] !== 'operation').map(([name, hi, w]) => `${name} ${esc(val(name, bitsOf(hi, w)))}`);
+      say += `<div class="say"><b>${unitName[s]}</b>: ${esc(o.m)}${ls.length ? `<br><small>${ls.join(' \u00b7 ')}</small>` : ''}`;
+      if (n >= 0) {
+        const a = M.reads(n, s), r = M.result(n, s), e = M.regs.get(id);
+        const reg = v => { if (!mach.banks || !v) return ''; if (v.pos < 0) return v.age === 0 ? ', from this same bundle' : ', it just landed'; const q = nameAt(id, v.pos); return q >> 8 ? `, in register ${q & 63} of ${unitName[q >> 6 & 3]}` : ''; };
+        say += `<ul>${a.map((v, i) => v ? `<li><b>b${o.r[i]}</b>${v.name ? ` (${esc(v.name)})` : ''} is <b>${esc(show(v))}</b>${v.from >= 0 && v.from !== n ? `, made by <code>${esc(M.op(v.from, v.slot).t)}</code>` : ''}${reg(v)}</li>` : '').join('')}<li>${esc(does(n, s))}</li>${r ? `<li>${r.n === n ? 'The result lands at the end of this bundle' : `The result lands ${plural(runsBetween(n, r.n), 'bundle')} later`}${e && s < 3 && mach.banks ? `, in register ${e[4 + s]} of ${unitName[s]}` : ''}</li>` : o.d ? '<li>The result never lands: the function returns before</li>' : ''}</ul>`;
+      }
+      say += '</div>';
+      return row;
+    }).join('');
+    return `${h}<div><h3>What each one does</h3>${say || '<p>Nothing. The bundle only lets time pass.</p>'}<p><small>Click a bundle anywhere to follow it.</small></p></div>`;
+  },
+  Memory: () => {
+    const a = view ?? (S.acc ? S.acc.a & ~63n : D.data.length ? BigInt(D.data[0][0]) & ~63n : 0n), acc = S.acc;
+    let rowsH = '';
+    for (let r = 0n; r < 16n; r++) {
+      const p = a + r * 8n; let hx = '', tx = '';
+      for (let i = 0n; i < 8n; i++) {
+        const v = S.get(p + i), on = acc && p + i >= acc.a && p + i < acc.a + BigInt(acc.w), c = v === null ? '\u00b7\u00b7' : v.toString(16).padStart(2, '0');
+        hx += (on ? `<mark>${c}</mark>` : c) + ' '; tx += v === null ? ' ' : v >= 32 && v < 127 ? esc(String.fromCharCode(v)) : '\u00b7';
+      }
+      rowsH += `<s>${at16(p).padStart(10)}</s>  ${hx} <s>${tx}</s>\n`;
+    }
+    const i = mach.cache ? Number(a / BigInt(lineSize)) % S.tag.length : 0, inD = mach.dram && a >= BigInt(mach.dram[0]) && a < BigInt(mach.dram[0]) + BigInt(mach.dram[1]);
+    return `<p><span class="btns"><button data-view="-128">\u2212128</button><button data-view="128">+128</button></span> <label>address <input id="addr" value="${at16(a)}" size="11"></label> ${view !== null ? '<button data-view="0">follow the program</button>' : ''}</p><div class="hexd">${rowsH}</div>
+      <p>${acc ? `Last access: ${acc.st ? 'a store of' : 'a load of'} ${plural(acc.w, 'byte')} at ${at16(acc.a)}, ${unit} ${acc.t.toLocaleString('en')}.` : 'No load or store so far.'}</p>
+      <p>${inD ? `The first 64 bytes can only be in place ${i} of the cache. ${S.tag[i] === Number(a & ~63n) ? `They are there${S.dirty[i] ? ', and changed: the DRAM still has the old bytes' : ''}.` : S.tag[i] === null ? 'It is empty.' : `Now it holds ${at16(S.tag[i])}.`}` : ''}</p><p><small>These are the bytes as the program sees them. \u00b7\u00b7 means: no memory here, nothing was stored on this page.</small></p>`;
+  },
+  Totals: () => totals ||= (() => {
+    const by = {}; for (let c = 0; c < T; c++) by[M.why[M.wh[c]]] = (by[M.why[M.wh[c]]] || 0) + 1;
+    const bar = (n, all, k) => `<div class="bar" style="--k:var(--${k})"><i style="width:${100 * n / all}%"></i></div>`;
+    const row = (name, n, all, k, tip = '') => `<tr><td data-tip="${esc(tip)}">${esc(name)}</td><td class="n">${n.toLocaleString('en')}</td><td class="n">${pct(n, all)}</td><td style="width:30%">${bar(n, all, k)}</td></tr>`;
+    const list = Object.entries(by).sort((a, b) => b[1] - a[1]);
+    const fn = D.funcs.map(() => 0); for (let c = 0; c < T; c++) if (M.cur[c] >= 0) fn[M.funcOf[M.R[M.cur[c]][2]]]++;
+    const br = [...M.br].filter(([id]) => M.n[id] >= 0).map(e => e[1]), bad = br.filter(e => e[3] !== e[4]).length;
+    const mm = [...M.mem].filter(([id]) => M.n[id] >= 0).map(e => e[1][6]), wh = [0, 1, 2, 3, 4].map(k => mm.filter(x => x === k).length), ln = M.spans.filter(s => s[2] === 'line');
+    let ops = 0; for (const k of worked) ops += k;
+    return `<p><b>${plural(ops, 'operation')}</b> in ${plural(M.N, 'bundle')} and ${plural(T, unit)}: ${(ops / T).toFixed(2)} operations per ${unit}, of ${U} possible.</p>`
+      + (M.clocked ? `<h3>Where the clocks went</h3><table>${list.map(([w, n]) => row(w === DONE ? 'a bundle started' : (WHY[w] || [w])[0], n, T, w === DONE ? 'cell2' : 'bad', (WHY[w] || ['', ''])[1])).join('')}</table>` : '')
+      + `<h3>How much each unit worked</h3><table>${worked.map((k, s) => row(unitName[s], k, T, kind(s))).join('')}</table>`
+      + `<h3>In which function</h3><table>${fn.map((k, i) => [k, i]).filter(q => q[0]).sort((a, b) => b[0] - a[0]).slice(0, 12).map(([k, i]) => row(D.funcs[i][3], k, T, 'cell2')).join('')}</table>`
+      + (br.length ? `<h3>Guesses at branches</h3><p>${plural(br.length, 'guess').replace('guesss', 'guesses')}, ${bad.toLocaleString('en')} wrong (${pct(bad, br.length)}).</p>` : '')
+      + (mm.length ? `<h3>Loads and stores</h3><table>${['block RAM', 'found in the cache', 'put off, in the background', 'the core waited', 'no memory there'].map((s, i) => wh[i] ? row(s, wh[i], mm.length, 'm') : '').join('')}</table>${ln.length ? `<p>${plural(ln.length, 'line')} came from the DRAM, after ${(ln.reduce((a, s) => a + s[1] - s[0], 0) / ln.length).toFixed(0)} clocks on average.</p>` : ''}` : '');
+  })(),
+  Machine: () => {
+    const row = (a, b, c) => `<tr><td>${a}</td><td><b>${esc(b)}</b><br><small>${c}</small></td></tr>`, m = mach;
+    return `<p>This is the machine the run was made on. It is written at the top of the trace, and everything on this page is drawn from it.</p><table>`
+      + row('Slots', m.slots.join(' '), 'operations that can start together, one per unit')
+      + row('Belt', `${B} positions`, 'how many results a program can still reach')
+      + row('Scratchpad', `${m.scratch} values`, 'where a function saves what would fall off the belt')
+      + (M.clocked ? row('Pipeline', m.stages.map(s => s[1]).join(', '), 'the steps every bundle goes through')
+        + (m.banks ? row('Registers', m.banks.join(' + '), 'one group for each slot that makes results') : '')
+        + (m.frames ? row('Calls', `${m.frames} deep`, `up to ${m.spill} values of functions that wait can move to the spill memory`) : '')
+        + (m.predictor ? row('Guesses', `${m.predictor} counters`, `picked by the bundle and by how the last ${m.history} branches went`) : '')
+        + row('Block RAM', m.ram ? KB(m.ram) : 'none', m.ram ? 'from address 0' : 'this machine has only the DRAM')
+        + (m.cache ? row('Cache', `${KB(m.cache.lines * m.cache.line)}`, `${m.cache.lines} lines of ${m.cache.line} bytes; every address has one place it can be in`) : '')
+        + (m.dram ? row('DRAM', KB(m.dram[1]), `from address ${at16(m.dram[0])}; up to ${m.queue} accesses can wait for it`) : '')
+        : row('Pipeline', 'none', 'msim runs one bundle after the other. A trace of the hardware (<code>just page</code>) also has the clocks, the cache and the DRAM.'))
+      + '</table>';
+  },
+};
+let totals = null;
+const runsBetween = (n, l) => { let k = 0; while (l > n && l >= 0) { l = M.prev[l]; k++; } return k; };
+$('tabs').innerHTML = Object.keys(TABS).map(k => `<button role="tab" data-tab="${k}">${k}</button>`).join('');
+let shown = '';
+function drawTab() {
+  if (tab !== shown) { shown = tab; $('tab').textContent = ''; $('tab').scrollTop = 0; has.delete($('tab')); $('tab').className = tab === 'Bundle' || tab === 'Memory' ? 'still' : ''; }
+  for (const b of $('tabs').children) b.setAttribute('aria-selected', b.dataset.tab === tab);
+  if (document.activeElement && document.activeElement.id === 'addr') return;
+  put($('tab'), TABS[tab]());
+  if (tab === 'Tour') { const e = $('tab').querySelector('.on'), box = $('tab'); if (e && (e.offsetTop + e.offsetHeight > box.offsetTop + box.scrollTop + box.clientHeight || e.offsetTop < box.offsetTop + box.scrollTop)) box.scrollTop = e.offsetTop - box.offsetTop - box.clientHeight / 2; }
+}
+
+// ---- all of it ----
+// One clock on or back: what is on the page before and after moves to its new place, so the eye can follow it.
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+function slide(paint) {
+  const all = () => $('core').querySelectorAll('[data-key]'), old = new Map();
+  for (const e of all()) old.set(e.dataset.key, e.getBoundingClientRect());
+  for (const e of all()) for (const a of e.getAnimations()) a.cancel();   // the box may show something else after this
+  paint();
+  for (const e of all()) {
+    const a = old.get(e.dataset.key), b = e.getBoundingClientRect(), x = a ? a.left - b.left : 0, y = a ? a.top - b.top : 0;
+    if (y && e.className[0] === 'b') continue;               // on to the belt's other row: too far to follow
+    if (!a || x || y) e.animate([{transform: a ? `translate(${x}px,${y}px)` : 'translateY(-8px)', opacity: a ? 1 : .4}, {transform: 'none', opacity: 1}], {duration: 240, easing: 'ease-out'});
+  }
+}
+function draw() {
+  if (form !== tab + hex) measure(false);
+  S.seek(t);
+  if (document.activeElement !== $('t')) $('t').value = t;
+  drawStages(); drawUnits(); drawBelt(); drawMems(); drawTell(); drawTab(); drawCode(); hold(); drawOver(); drawTime();
+}
+const go = c => { const was = t; t = Math.max(0, Math.min(T - 1, Math.round(c))); if (Math.abs(t - was) === 1 && !calm.matches && !(play && $('speed').value > 3)) slide(draw); else draw(); clearTimeout(busy); busy = setTimeout(() => history.replaceState(null, '', `#t=${t}${sel ? `&id=${sel}` : ''}`), 300); };
+const follow = id => { sel = id === sel ? 0 : id; if (sel) tab = 'Bundle'; go(t); };
+const nextRun = (b, d) => { const l = M.runs.get(b); if (!l) return; const n = d > 0 ? l.find(k => M.x(k) > t) ?? l[0] : l.filter(k => M.x(k) < t).pop() ?? l[l.length - 1]; sel = M.id[n]; go(M.x(n)); };
+let then = 0, owed = 0;
+function frame(now) {
+  if (!play) return;
+  owed += Math.min(.25, (now - then) / 1000) * $('speed').value; then = now;
+  const k = Math.floor(owed); owed -= k;
+  if (k) go(t + k);
+  if (t >= T - 1) setPlay(false); else requestAnimationFrame(frame);
+}
+function setPlay(on) { play = on; $('play').textContent = on ? 'Pause' : 'Run'; if (on) { if (t >= T - 1) t = 0; then = performance.now(); owed = 0; requestAnimationFrame(frame); } }
+const setZoom = z => { zoom = Math.max(Math.min(24, ($('wf').clientWidth - GUT) / T), Math.min(40, z)); draw(); };
+const ACT = {
+  back: () => go(t - 1), step: () => go(t + 1), play: () => setPlay(!play), in: () => setZoom(zoom * 1.5), out: () => setZoom(zoom / 1.5), unsel: () => follow(sel),
+  next: () => { const m = tour.find(m => m[0] > t); if (m) { tab = 'Tour'; go(m[0]); } }, prev: () => { const m = tour.filter(m => m[0] < t).pop(); if (m) { tab = 'Tour'; go(m[0]); } },
+};
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-go],[data-t],[data-tab],[data-id],[data-view],[data-b]');
+  if (!b) return;
+  const d = b.dataset;
+  if (d.go) ACT[d.go]();
+  else if (d.t) { setPlay(false); go(+d.t); }
+  else if (d.tab) { tab = d.tab; if (tab !== 'Memory') view = null; draw(); }
+  else if (d.id) follow(+d.id);
+  else if (d.view) { view = d.view === '0' ? null : (view ?? (S.acc ? S.acc.a & ~63n : 0n)) + BigInt(d.view); if (view !== null && view < 0n) view = 0n; draw(); }
+  else if (d.b) nextRun(+d.b, 1);
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'hex') { hex = e.target.checked; measure(true); draw(); }
+  if (e.target.id === 't') { const v = parseInt(e.target.value.replace(/\D/g, ''), 10); e.target.blur(); go(isNaN(v) ? t : v); }
+  if (e.target.id === 'addr') { let a = view; try { a = BigInt(e.target.value.trim()) & ~7n; } catch {} e.target.blur(); if (a !== null && a >= 0n) view = a; has.delete($('tab')); draw(); }
+});
+document.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|SELECT)$/.test(e.target.tagName) && e.target.type !== 'checkbox') return;
+  const k = {ArrowLeft: () => go(t - 1), ArrowRight: () => go(t + 1), PageUp: () => go(t - 100), PageDown: () => go(t + 100), Home: () => go(0), End: () => go(T - 1), ' ': ACT.play, ',': ACT.prev, '.': ACT.next, '+': ACT.in, '=': ACT.in, '-': ACT.out,
+    Escape: () => { sel = 0; view = null; go(t); }, n: () => M.cur[t] >= 0 && nextRun(M.R[M.cur[t]][2], 1), p: () => M.cur[t] >= 0 && nextRun(M.R[M.cur[t]][2], -1)}[e.key];
+  if (!k || e.key === ' ' && e.target.tagName === 'BUTTON') return;
+  e.preventDefault(); if (e.key !== ' ') setPlay(false); k();
+});
+// dragging: over the run it goes there; over the timeline it moves the time under the frame
+const drag = (el, start, move, end) => el.addEventListener('pointerdown', e => {
+  setPlay(false); el.setPointerCapture(e.pointerId); const s = start(e); let far = false;
+  const mv = q => { if (Math.abs(q.clientX - e.clientX) > 3) far = true; if (far || !end) move(q, s, e); };
+  const up = q => { el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); if (!far && end) end(q); };
+  el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  if (!end) move(e, s, e);
+});
+drag($('over'), () => 0, e => go((e.clientX - $('over').getBoundingClientRect().left) / $('over').clientWidth * T));
+const clockAt = e => { const r = $('wf').getBoundingClientRect(); return Math.floor(t + (e.clientX - r.left - GUT - (r.width - GUT) * MID) / zoom); };
+const rowAt = e => { const y = e.clientY - $('wf').getBoundingClientRect().top, r = rows.find(r => y >= r[0] && y < r[0] + r[1]); return r ? r[2] : 0; };
+drag($('wf'), () => t, (e, s, e0) => go(s - (e.clientX - e0.clientX) / zoom), e => { const c = clockAt(e), id = rowAt(e); if (id && M.first[0][id] <= c && c <= M.last[M.S - 1][id] + 1) { if (id !== sel) follow(id); } go(c); });
+$('wf').addEventListener('wheel', e => { e.preventDefault(); Math.abs(e.deltaX) > Math.abs(e.deltaY) ? go(t + e.deltaX / zoom || t) : setZoom(zoom * Math.exp(-e.deltaY / 300)); }, {passive: false});
+// hovering
+const tip = (e, s) => { const b = $('tip'); b.hidden = !s; if (!s) return; b.textContent = s; b.style.left = Math.min(innerWidth - b.offsetWidth - 8, e.clientX + 12) + 'px'; b.style.top = (e.clientY + 18 + b.offsetHeight > innerHeight ? e.clientY - b.offsetHeight - 10 : e.clientY + 18) + 'px'; };
+const stripAt = e => { const s = strips[e.target.dataset.i], r = e.target.getBoundingClientRect(), x = Math.floor((e.clientX - r.left) / px), k = x + 64 * Math.floor((e.clientY - r.top) / s.rh); return x >= 0 && x < 64 && k >= 0 && k < s.n ? [s, k] : null; };
+document.addEventListener('pointermove', e => {
+  const el = e.target;
+  if (el.dataset && el.dataset.i) { const q = stripAt(e); tip(e, q && q[0].tip(q[1])); }
+  else if (el.id === 'over') { const c = Math.max(0, Math.min(T - 1, Math.floor((e.clientX - el.getBoundingClientRect().left) / el.clientWidth * T))), m = tour.find(m => Math.abs(m[0] - c) / T * el.clientWidth < 4), n = M.cur[c]; tip(e, `${unit} ${c.toLocaleString('en')}${n >= 0 ? `, in ${D.funcs[M.funcOf[M.R[n][2]]][3]}` : ''}${m ? `\n${m[1]}` : ''}`); }
+  else if (el.id === 'wf') { const c = clockAt(e), id = rowAt(e); if (c < 0 || c >= T) return tip(e, ''); const s = id ? M.at.findIndex(a => a[c] === id) : -1; tip(e, `${unit} ${c.toLocaleString('en')}${s >= 0 ? `: bundle ${M.pc[id]} in ${mach.stages[s][1]}` : ''}${M.lost(c) ? `\nlost: ${whyOf(c)[0]}` : ''}`); }
+  else { const q = el.closest && el.closest('[data-tip]'); tip(e, q && q.dataset.tip); }
+});
+document.addEventListener('click', e => { if (e.target.dataset && e.target.dataset.i) { const q = stripAt(e); if (q && q[0].click) q[0].click(q[1]); } });
+document.addEventListener('pointerleave', () => { $('tip').hidden = true; });
+
+// ---- start ----
+$('title').textContent = D.title; document.title = `${D.title} on Millet`;
+const kinds = {a: 'ALU', m: 'memory unit', f: 'flow unit'};
+$('on').textContent = `${Object.entries(count).map(([k, n]) => plural(n + 1, kinds[k] || k)).join(', ')}, a belt of ${B}`
+  + (M.clocked ? `, ${mach.stages.length} pipeline stages, ${mach.ram ? KB(mach.ram) + ' block RAM, ' : ''}${mach.cache ? `${KB(mach.cache.lines * mach.cache.line)} cache, ` : ''}${KB(mach.dram[1])} DRAM` : ' \u2014 run on msim, which counts bundles, not clocks');
+$('unit').textContent = unit; $('now').textContent = `In this ${unit}`; if (M.S < 2) $('pcap').textContent = 'none here: msim runs one bundle after the other'; $('of').textContent = `of ${(T - 1).toLocaleString('en')}`;
+const at = new URLSearchParams(location.hash.slice(1));
+t = Math.min(T - 1, +at.get('t') || (tour[1] || tour[0])[0]); sel = +at.get('id') || 0; tab = TABS[at.get('tab')] ? at.get('tab') : sel ? 'Bundle' : 'Tour';
+if (+at.get('zoom')) zoom = +at.get('zoom');
+colours(); measure(true); setZoom(zoom);
+let sized = 0, wide = innerWidth;
+new ResizeObserver(() => { setZoom(zoom); clearTimeout(sized); if (wide !== innerWidth) sized = setTimeout(() => { wide = innerWidth; measure(true); draw(); }, 150); }).observe(document.body);
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { colours(); base = null; draw(); });
+}
+
+</script>

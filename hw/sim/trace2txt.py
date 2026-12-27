@@ -9,6 +9,8 @@ def lines(src):
         if not line.startswith('{"cycle"'):
             continue  # fd 2 output shares stderr with the trace
         r = json.loads(line)
+        if r.get("stopped"):
+            continue  # the program ended inside this call; the RTL does not write it
         yield " ".join(map(str, [r["cycle"], r["frame"], r["bundle"], r["live_in"], r["live_out"],
                                  r.get("nar", 0), r.get("none", 0), *r["belt"]]))
 

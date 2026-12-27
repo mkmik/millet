@@ -9,6 +9,8 @@
 // +stats prints where the clocks went: for every clock in which no bundle
 // went from D to execution, why not. With +marks it does so for the part of
 // the program between the marks (tb_core.sv).
+//
+// +clocks=<file> writes down every clock: see the end of this file.
 `define C tb_core.dut
 module trace(input logic clk, fclk, go);        // the core's clock; the one it is made from, and whether it runs
     typedef struct packed {
@@ -153,5 +155,92 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
     final if ($test$plusargs("stats")) begin
         $display("%0d clocks, %0d bundles: %.3f", clocks, bundles, real'(clocks) / real'(bundles));
         foreach (n[w]) $display("%10d  %5.1f%%  %s", n[w], 100.0 * real'(n[w]) / real'(clocks), w);
+    end
+
+    // ---- +clocks=<file>: what the core did in every clock ----
+    // For `mview --clocks`. JSON, a line each. First {"machine": ...}, what this
+    // core is made of, read from its parameters. Then for every clock
+    //   [go, why, F, its address, D, R, X, Y, Z, units]
+    // F to Z: which bundle is in that stage. Bundles are numbered from 1 as they
+    // are fetched, also the ones that will be thrown away; 0: none. `units`: a
+    // bit per slot whose operation is done in X in this clock, and 256 and 512 for
+    // values that a call or return copies through A0 and A1. `why`: see below, by number.
+    // After it, what else happened in that clock:
+    //   ["w", i, text]                a new number for `why`
+    //   ["n", id, names, a0, a1, m]   D sent it on: the belt it saw, 9 bits per position
+    //                                 {valid, bank, register}, and the registers for its results
+    //   ["m", id, store, address, bytes, where]   an access in Y. where: 0 block RAM, 1 the cache
+    //                                 had it, 2 put off, 3 the core waits for it, 4 no memory there
+    //   ["e", id, store, address]     it goes into the cache's queue
+    //   ["o"]                         the first in the queue is done
+    //   ["q", line, place, changed]   the cache asks the DRAM for a line; what was there goes back
+    //   ["l", line, place, changed]   the line is here
+    //   ["d", place]                  a line now differs from the DRAM
+    //   ["r", id]                     the result of a load that was put off is in its register
+    //   ["v", id]  ["V"]              a division starts; it is done
+    //   ["b", id, taken, predicted, counter]   a conditional branch in Y
+    //   ["k", depth, oldest frame in the registers, used registers of each bank]
+    //   ["z", id, cycle]              it is done for good: msim's bundle number `cycle`
+    `define Q tb_core.cache
+    int          cf = 0;
+    int          nid = 0, fid = 0, did = 0, rid = 0, xid = 0, yid = 0, zid = 0;
+    logic [9:0]  rm = 0, xm = 0;
+    int          off [$];                       // loads that were put off
+    int          whys [string];
+    logic [32:0] kq = '1, k;
+    logic [15:0][8:0] nm;
+    initial begin
+        string fn;
+        if ($value$plusargs("clocks=%s", fn)) begin
+            cf = $fopen(fn, "w");
+            $fwrite(cf, "{\"machine\":{\"model\":\"millet_core\",");
+            $fwrite(cf, "\"stages\":[[\"F\",\"Fetch\"],[\"D\",\"Decode\"],[\"R\",\"Read\"],[\"X\",\"Execute\"],[\"Y\",\"Memory\"],[\"Z\",\"Write\"]],");
+            $fwrite(cf, "\"ram\":%0d,\"dram\":[%0d,%0d],", `C.DRAM == 0 ? 0 : 1 << `C.MEM_AW, 64'(`C.DRAM) << 28, 1 << 28);
+            $fwrite(cf, "\"cache\":{\"lines\":%0d,\"line\":64},\"queue\":%0d,", 1 << `Q.LW, 1 << `Q.QD);
+            $fwrite(cf, "\"banks\":[64,64,64],\"frames\":%0d,\"spill\":%0d,", (1 << `C.DEPTH_AW) - 1, 1 << `C.BK_AW);
+            $fwrite(cf, "\"predictor\":%0d,\"history\":%0d}}\n", 1 << `C.CODE_AW, `C.HIST);
+        end
+    end
+    always_comb begin
+        k = {`C.depth, `C.lo, 7'(`C.below[2] + 7'(`C.ah[2])), 7'(`C.below[1] + 7'(`C.ah[1])), 7'(`C.below[0] + 7'(`C.ah[0]))};
+        for (int i = 0; i < 16; i++) nm[i] = {`C.ev[i], `C.mt[i]};
+    end
+    always @(posedge fclk) if (cf != 0 && !`C.rst) begin
+        automatic string w = go ? why : "the DRAM: a load that is due too soon, or a full queue";
+        automatic bit    is_new = !whys.exists(w);
+        if (is_new) whys[w] = whys.num();
+        $fwrite(cf, "[%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d]\n", go, whys[w], `C.f_v ? fid : 0, `C.f_pc, `C.ir_v ? did : 0,
+                `C.r_v ? rid : 0, `C.x_v ? xid : 0, `C.y_v ? yid : 0, `C.z_v ? zid : 0, go && `C.x_v ? xm : 10'd0);
+        if (is_new) $fwrite(cf, "[\"w\",%0d,\"%s\"]\n", whys[w], w);
+        // the cache, on a clock that does not stop
+        if (`Q.enq) begin
+            $fwrite(cf, "[\"e\",%0d,%0d,%0d]\n", `C.dr_ask ? did : yid, `Q.st, {8'(`C.DRAM), `Q.ea});
+            if (`Q.enq_l) off.push_back(yid);
+        end
+        if (`Q.b_ok || `Q.b_go) $fwrite(cf, "[\"o\"]\n");
+        if (`Q.s == `Q.CHECK && !`Q.dead && !`Q.busy && !`Q.b_ask && !`Q.chit && (`Q.b_st || `Q.pg_q[`Q.cpg[4:0]]))
+            $fwrite(cf, "[\"q\",%0d,%0d,%0d]\n", {8'(`C.DRAM), `Q.cur, 6'd0}, `Q.ci, `Q.tag_q[`Q.TW] && `Q.dirty[`Q.ci]);
+        if (`Q.fill_last) $fwrite(cf, "[\"l\",%0d,%0d,%0d]\n", {8'(`C.DRAM), `Q.cur, 6'd0}, `Q.ci, `Q.b_st && !`Q.dead);
+        if (`Q.set_d && !`Q.dirty[`Q.dirty_wa]) $fwrite(cf, "[\"d\",%0d]\n", `Q.dirty_wa);
+        if (`Q.r_v && `Q.r_ack && off.size() != 0) $fwrite(cf, "[\"r\",%0d]\n", off.pop_front());
+        // an access starts in the first clock it is in Y
+        if (`C.y_ok && !`C.held && (`C.y_st || `C.y_ld && !`C.y_mp))
+            $fwrite(cf, "[\"m\",%0d,%0d,\"%0d\",%0d,%0d]\n", yid, `C.y_st, `C.y_ea, 1 << `C.y_w,
+                    `C.y_dr ? (`Q.fast ? 1 : `C.dr_bg && `Q.room ? 2 : 3) : `C.y_in && (`C.y_st || `C.y_bak) ? 0 : 4);
+        if (go) begin
+            if (`C.snd && !`C.flush)
+                $fwrite(cf, "[\"n\",%0d,\"%036h\",%0d,%0d,%0d]\n", did, nm, `C.f0p[0], `C.f0p[1], `C.f0p[2]);
+            if (`C.go0 || `C.go1) $fwrite(cf, "[\"v\",%0d]\n", yid);
+            if (`C.dv_run && (`C.dv_end && !`C.dv2_v || `C.dv_kill)) $fwrite(cf, "[\"V\"]\n");
+            if (`C.y_cond && !`C.flush) $fwrite(cf, "[\"b\",%0d,%0d,%0d,%0d]\n", yid, `C.y_taken, `C.y_pred, `C.y_ctr);
+            if (k != kq) $fwrite(cf, "[\"k\",%0d,%0d,%0d,%0d,%0d]\n", k[32:27], k[26:21], k[6:0], k[13:7], k[20:14]);
+            kq = k;
+            if (z.own || z.call) $fwrite(cf, "[\"z\",%0d,%0d]\n", zid, cyc);
+            zid = yid; yid = xid; xid = rid; rid = did;
+            xm = rm;
+            rm = {`C.i_mv1, `C.i_mv0, 4'd0, `C.fin && `C.wf != 0, `C.snd && `C.mres || `C.fin && (`C.mst || `C.msp), `C.i_a1, `C.i_a0};
+            if (`C.ir_take) did = fid;
+            if (`C.f_go) begin nid++; fid = nid; end
+        end
     end
 endmodule

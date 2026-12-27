@@ -13,6 +13,11 @@ title = "Runs every program, with --trace and --trace-json"
 status = "done"
 
 [[feature]]
+id = "machine"
+title = "The JSON trace starts with the machine it is from: slots, belt, scratchpad"
+status = "done"
+
+[[feature]]
 id = "stats"
 title = "--stats: bundles, calls, how full the slots are"
 status = "done"

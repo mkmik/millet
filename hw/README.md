@@ -106,7 +106,8 @@ A right guess, a jump, a call and a return cost none.
 | `sys`, and returning to a frame that was spilled | until the pipeline is empty, then a few steps |
 
 `make test` prints how many clocks each program took, and
-`build/tests/<program>/hw.stats` says what they went to.
+`build/tests/<program>/hw.stats` says what they went to. `make page` shows it,
+clock by clock.
 
 **Division** does two bits per clock beside the pipeline, one at a time, and
 skips leading zeros. The quotient and remainder of the same two numbers, in
@@ -298,7 +299,8 @@ also needs Icarus Verilog, and `make load` and `make flash` need openFPGALoader.
 From `hw/`:
 
 ```
-make test                             # 1. core RTL vs msim, all 53 programs; the cache; the monitor's protocol
+make test                             # 1. core RTL vs msim, all 54 programs; the cache; the monitor's protocol
+make page PROG=../examples/miss.mil   #    open a web page that shows the run clock by clock (LOW=1: with the small cache)
 make fuzz                             #    the same on 300 random programs (SEED=, N=)
 make ddr                              #    the cache and the DRAM controller on a model of the DDR3 chip
 make top  PROG=../examples/fib.mil    # 2. the whole board design: load through the monitor, run, in RTL
@@ -342,6 +344,12 @@ The levels:
    addresses through the DRAM.
    `hw/tests/` holds the inline programs from `millet-sim/tests/semantics.rs`
    plus ALU, memory, I/O and call-frame programs written for this.
+   `make page` lets the core write down what it does in every clock
+   (`+clocks=`, described in `sim/trace.sv`), and `mview` shows it as a web page
+   (`sim/run_page.sh`).
+   The page works out by itself where each value came from, what is in memory and
+   which lines the cache has. `make test-page` checks that against both traces, for a
+   few programs on both cores. It needs Node.js.
    `make ddr` checks what that model leaves out: the same accesses, far fewer,
    go through the cache and the real controller to Micron's model of a DDR3
    chip.

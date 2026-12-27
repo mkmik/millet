@@ -313,6 +313,8 @@ pub struct Machine<'a> {
     /// Bytes this bundle wrote to fd 1, for the JSON trace.
     // ponytail: fd 1 only; fd 2 shares the terminal with the trace anyway.
     out_log: Vec<u8>,
+    /// Bytes this bundle's `sys` read into memory, the same way.
+    in_log: Vec<(u64, u8, u64)>,
 }
 
 impl<'a> Machine<'a> {
@@ -337,6 +339,7 @@ impl<'a> Machine<'a> {
             out,
             log,
             out_log: Vec::new(),
+            in_log: Vec::new(),
         };
         for seg in &img.data {
             m.store_bytes(seg.addr, &seg.bytes);
@@ -382,6 +385,17 @@ impl<'a> Machine<'a> {
             return Stop::Fault("entry function must take 0 arguments".into());
         }
         let pc = self.img.ebbs[f.ebb as usize].bundle as usize;
+        // Which member the trace is from: a reader does not have to guess it.
+        if self.opts.trace_json {
+            let slots: Vec<String> = Slot::ALL.map(|s| format!("\"{}\"", s.tag())).into();
+            let _ = writeln!(
+                self.log,
+                "{{\"machine\":{{\"slots\":[{}],\"belt\":{},\"scratch\":{}}}}}",
+                slots.join(","),
+                self.cfg.belt,
+                self.cfg.scratch
+            );
+        }
         self.frames.push(Frame::new(&self.cfg, pc));
         let stop = match self.run_frame() {
             Ok(_) => Stop::Exit(0),
@@ -464,6 +478,7 @@ impl<'a> Machine<'a> {
         // callee has run, so `stats.bundles` is no longer this bundle's cycle.
         let cycle = self.stats.bundles - 1;
         self.out_log.clear();
+        self.in_log.clear();
         if self.opts.trace {
             let ebb = img
                 .ebb_containing(pc as u32)
@@ -725,6 +740,7 @@ impl<'a> Machine<'a> {
         let mut branch_to: Option<usize> = None;
         let mut branch_indirect = false;
         let mut returning: Option<Vec<Value>> = None;
+        let mut stopped: Option<Stop> = None; // the program ended inside the call
         let fop = ops[Slot::F.index()].clone();
         let mut fid = 0;
         if let Some(op) = &fop {
@@ -854,15 +870,20 @@ impl<'a> Machine<'a> {
                     self.frames.push(callee);
                     self.stats.calls += 1;
                     self.stats.max_depth = self.stats.max_depth.max(self.frames.len() - 1);
-                    let res = self.run_frame()?;
-                    if self.opts.trace {
+                    let res = self.run_frame().unwrap_or_else(|s| {
+                        self.out_log.clear();
+                        self.in_log.clear();
+                        stopped = Some(s);
+                        Vec::new()
+                    });
+                    if self.opts.trace && stopped.is_none() {
                         let _ = writeln!(
                             self.log,
                             "[{:>6}] frame {depth} bundle {pc} (resumed)",
                             self.stats.bundles - 1
                         );
                     }
-                    if res.len() != nres {
+                    if res.len() != nres && stopped.is_none() {
                         return Err(Stop::Fault(format!(
                             "callee returned {} values, declared {nres}",
                             res.len()
@@ -960,7 +981,7 @@ impl<'a> Machine<'a> {
             _ => {}
         }
 
-        if self.opts.trace {
+        if self.opts.trace && stopped.is_none() {
             let f = &self.frames[depth];
             // Only the live prefix is interesting; everything past it is zero.
             let top = (0..f.belt.len()).rev().find(|i| f.live & (1 << i) != 0);
@@ -1031,6 +1052,7 @@ impl<'a> Machine<'a> {
                 "mem",
                 stores
                     .iter()
+                    .chain(&self.in_log)
                     .map(|(a, w, v)| format!("{{\"a\":{a},\"w\":{w},\"v\":{v}}}"))
                     .collect(),
             ));
@@ -1058,8 +1080,15 @@ impl<'a> Machine<'a> {
             if !self.out_log.is_empty() {
                 rec.push_str(&format!(",\"out\":{}", json_string(&self.out_log)));
             }
+            // A call that never came back: the bundle is only half done.
+            if stopped.is_some() {
+                rec.push_str(",\"stopped\":true");
+            }
             rec.push('}');
             let _ = writeln!(self.log, "{rec}");
+        }
+        if let Some(s) = stopped {
+            return Err(s);
         }
 
         if let Some(res) = returning {
@@ -1196,6 +1225,10 @@ impl<'a> Machine<'a> {
                 let mut buf = vec![0u8; c.min(1 << 20) as usize];
                 let n = std::io::stdin().read(&mut buf).unwrap_or(0);
                 self.store_bytes(b, &buf[..n]);
+                if self.opts.trace_json {
+                    let at = |(i, v): (usize, &u8)| (b.wrapping_add(i as u64), 1, *v as u64);
+                    self.in_log.extend(buf[..n].iter().enumerate().map(at));
+                }
                 Ok(Some(n as u64))
             }
             // getc: one byte from stdin through the belt, all ones at the end

@@ -2,9 +2,12 @@
 #
 #   make test               core RTL vs msim on every program: stdout, status, belt trace;
 #                           once more with all their data in the DRAM (test-low);
+#                           the pages of some of them against their traces (test-page, needs node);
 #                           random accesses to the DRAM's cache, at two sizes;
 #                           and the monitor's protocol, on msim. Runs in parallel with -j4.
 #   make top    PROG=x.mil  board-level RTL: load x through the monitor, run it, compare with msim
+#   make page   PROG=x.mil  open the run of x as a web page, clock by clock, until Ctrl-C
+#                           (LOW=1: on the core of test-low; CLOCKS=: how many at most)
 #   make fuzz               core RTL vs msim on random programs (SEED=, N=), both ways too
 #   make ddr                dcache.v and the DRAM controller on a model of the DDR3 chip (needs iverilog)
 #   make reload             board-level RTL: two programs in a row, the second sees fresh memory
@@ -47,7 +50,7 @@ IMAGE  := regymm/openxc7@sha256:35c910739e3a4b40850b85de31ebc8954985a66e982009f0
 DOCKER := docker run --rm --platform linux/amd64 -v $(ROOT):$(ROOT) -w $(CURDIR) $(IMAGE)
 DB     := /nextpnr-xilinx/xilinx/external/prjxray-db/artix7
 
-.PHONY: all test test-core test-low test-mon test-cache fuzz fuzz-core fuzz-low top reload ddr pty synth gls gls-all gls-quick fit bit load flash run chipdb tools clean
+.PHONY: all test test-core test-low test-page page test-mon test-cache fuzz fuzz-core fuzz-low top reload ddr pty synth gls gls-all gls-quick fit bit load flash run chipdb tools clean
 all: test top reload gls bit
 
 tools:
@@ -75,7 +78,7 @@ $(B)/obj_top/Vtb_top: $(TOP) $(SIMTOP)
 	mkdir -p $(B)
 	verilator $(VFLAGS) --top-module tb_top $^ --Mdir $(B)/obj_top -o Vtb_top
 
-test: test-core test-low test-mon test-cache
+test: test-core test-low test-page test-mon test-cache
 test-core: tools $(B)/obj_core/Vtb_core
 	sim/run_tests.sh $(B)/obj_core/Vtb_core
 	@$(BIN)/mhex sim/dram_end.mil $(B)/end      # msim has memory there
@@ -84,6 +87,18 @@ test-core: tools $(B)/obj_core/Vtb_core
 test-low: tools $(B)/obj_low/Vtb_core
 	LOW=1 WORK=$(CURDIR)/$(B)/tests_low sim/run_tests.sh $(B)/obj_low/Vtb_core \
 	  $(filter-out tests/dram%.mil tests/reload%.mil %/miss.mil,$(wildcard ../examples/*.mil tests/*.mil))
+CLOCKS ?= 200000
+PAGESIM := $(B)/obj_$(if $(LOW),low,core)/Vtb_core
+page: tools $(PAGESIM)
+	@LOW=$(LOW) sim/run_page.sh $(PAGESIM) $(PROG) $(CLOCKS) --web
+
+# The page works out by itself where every value came from and what is in memory and in the cache.
+PAGES     := $(addprefix $(ROOT)/examples/,latency.mil miss.mil memcpy_pipelined.mil speculate.mil dispatch.mil) tests/exit_deep.mil
+LOWPAGES  := $(filter-out %/miss.mil %/speculate.mil,$(PAGES))
+test-page: tools $(B)/obj_core/Vtb_core $(B)/obj_low/Vtb_core
+	@for p in $(PAGES); do sim/run_page.sh $(B)/obj_core/Vtb_core $$p $(CLOCKS) --html | node sim/check_page.js || exit 1; done
+	@for p in $(LOWPAGES); do LOW=1 sim/run_page.sh $(B)/obj_low/Vtb_core $$p $(CLOCKS) --html | node sim/check_page.js || exit 1; done
+
 test-mon: tools
 	python3 sim/test_mon.py $(BIN)/msim mon.mil
 
