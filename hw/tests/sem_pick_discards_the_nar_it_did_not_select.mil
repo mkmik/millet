@@ -6,7 +6,7 @@
     a1  con 7
                                 ; b0=7 b1=addr
 
-    m   load b1, 0, 8, zero, 3
+    m   load b2, 0, 8, zero, 3  ; the con below is b0 already
     a0  con 0                   ; a false guard
                                 ; b0=cond b1=7 b2=addr
 

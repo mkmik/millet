@@ -373,7 +373,7 @@ impl Op {
         }
     }
 
-    /// Belt positions read by this op at bundle entry.
+    /// Belt positions read by this op; `is_writer` says on which belt.
     pub fn belt_reads(&self) -> Vec<u8> {
         match self {
             Op::Alu { a, b, .. } | Op::Div { a, b, .. } => vec![*a, *b],
@@ -405,6 +405,18 @@ impl Op {
             },
             _ => vec![],
         }
+    }
+
+    /// `con` and `none` run in the first phase of their bundle: its ALU ops and
+    /// its load see the result (PRD §5.3).
+    pub fn is_const(&self) -> bool {
+        matches!(self, Op::Con { .. } | Op::NoneVal)
+    }
+
+    /// Runs in the last phase: its operands are positions on the belt after
+    /// what the ALU and memory slots drop at the end of the bundle.
+    pub fn is_writer(&self) -> bool {
+        !self.allowed_in(Slot::A0) && !matches!(self, Op::Load { .. } | Op::Fill { .. })
     }
 
     pub fn is_reshape(&self) -> bool {

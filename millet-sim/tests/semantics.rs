@@ -194,6 +194,103 @@ fn conform_is_first_listed_to_b0() {
     );
 }
 
+/// PRD §5.3 — a bundle's constants are on the belt when its ALU ops and its
+/// load read it, and nothing else that it drops is.
+#[test]
+fn alu_ops_and_loads_see_the_constants_of_their_bundle() {
+    assert_eq!(
+        exit_code(
+            "
+.data 0x1000
+.u64 10, 20
+
+.func main(0) -> 0
+    a0  con 1
+    a1  con 0x1008
+    m   load b0, 0, 8, zero, 3  ; 20: a1's constant is on top
+
+    a0  con 0x1000
+    m   load b0, 0, 8, zero, 3  ; 10
+
+    a0  add b1, b2              ; 0x2008: b0 is the None, not the load that lands
+    a1  none
+
+    a0  add b0, b0              ; the second load lands
+                                ; belt: 0 10 None 0x2008 20 0x1000 0x1008 1
+    a1  isnone b0
+
+    a0  pick b0, b2, b1         ; 10
+    a1  or b5, b5               ; 20
+
+    a0  add b0, b1
+
+    a0  add b0, b11             ; 30 + 1
+
+    f   sys 0
+"
+        ),
+        31
+    );
+}
+
+/// PRD §5.3 — stores, spills and slot F read the belt after everything has
+/// dropped that lands at the end of their bundle, their own ALU ops' results
+/// and older ones.
+#[test]
+fn stores_spills_and_slot_f_see_what_lands_in_their_bundle() {
+    assert_eq!(
+        exit_code(
+            "
+.func main(0) -> 0
+    a0  con 5
+    a1  mul b0, b0              ; reads the constant: 25
+
+    a0  con 0x1000
+
+    a0  add b0, b1              ; the product lands: belt 0x1005 25 0x1000 5
+    m   store b2, 0, 8, b1
+
+    a0  add b1, b3              ; 30
+    m   spill s0, b0
+    f   call inc, b0 -> r       ; 31
+
+    m   fill s0
+
+    m   load b3, 0, 8, zero, 3  ; 25, from 0x1000
+
+    a0  con 31
+    a1  eq b0, b1               ; b0 the constant, b1 the call's result
+    f   brt b0, good
+
+.ebb bad(0)
+    f   halt
+
+.ebb good(2)
+    a0  con &on
+    f   bri b0
+
+.ebb on(2)
+    a0  con @two
+    f   calli b0, b0 -> 2
+
+    a0  sub b1, b0              ; 1
+    f   sys 0
+
+.func inc(1) -> 1
+    a0  con 1
+    a1  add b0, b1
+    f   retn b0
+
+.func two(1) -> 2
+    a0  con 2
+    a1  con 1
+    f   retn b1, b0
+"
+        ),
+        1
+    );
+}
+
 /// PRD §3.1 — a load issued three bundles ago retires *before* an ALU result
 /// computed in the current bundle.
 #[test]
@@ -546,7 +643,7 @@ fn pick_discards_the_nar_it_did_not_select() {
     a1  con 7
                                 ; b0=7 b1=addr
 
-    m   load b1, 0, 8, zero, 3
+    m   load b2, 0, 8, zero, 3  ; the con below is b0 already
     a0  con 0                   ; a false guard
                                 ; b0=cond b1=7 b2=addr
 
@@ -574,7 +671,7 @@ fn none_beats_nar_and_suppresses_the_store() {
 .func main(0) -> 0
     a0  con 0x7f0000
 
-    m   load b0, 0, 8, zero, 3
+    m   load b1, 0, 8, zero, 3  ; the None below is b0 already
     a0  none
                                 ; b0=None b1=addr
 

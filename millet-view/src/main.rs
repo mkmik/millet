@@ -729,12 +729,31 @@ impl App {
         let r = self.rec();
         let ops = ops_at(&self.img, r.bundle);
 
-        // Which slots read which entry position (all reads see the entry belt).
+        // Which slots read which value: one on the entry belt, or one of
+        // `r.drops`. An op's positions count what dropped before it reads (PRD
+        // §5.3): the constants of its bundle for an ALU op or a load, all but
+        // slot F's own results for a store, a spill or slot F.
+        let own = |slot: Slot| ops.iter().find(|(s, _)| *s == slot).map(|(_, op)| op);
+        let consts = (0..r.drops.len()).filter(|&d| {
+            let (_, slot, age) = r.drops[d];
+            age == 0 && own(slot).is_some_and(|op| op.is_const())
+        });
+        let consts: Vec<usize> = consts.collect();
+        let not_f = |&d: &usize| (r.drops[d].1, r.drops[d].2) != (Slot::F, 0);
+        let landed: Vec<usize> = (0..r.drops.len()).filter(not_f).collect();
         let mut reads: Vec<Vec<&str>> = vec![Vec::new(); BELT_MAX];
+        let mut fresh: Vec<Vec<&str>> = vec![Vec::new(); r.drops.len()];
         for (slot, op) in &ops {
+            let first = if op.is_writer() { &landed } else { &consts };
             for p in op.belt_reads() {
-                if (p as usize) < BELT_MAX && !reads[p as usize].contains(&slot.tag()) {
-                    reads[p as usize].push(slot.tag());
+                let p = p as usize;
+                let by = match first.iter().rev().nth(p) {
+                    Some(&d) => &mut fresh[d],
+                    None if p < BELT_MAX => &mut reads[p - first.len()],
+                    None => continue,
+                };
+                if !by.contains(&slot.tag()) {
+                    by.push(slot.tag());
                 }
             }
         }
@@ -770,15 +789,27 @@ impl App {
                 false => Cell::from(format!("\u{2190}{}", reads[p].join(","))).style(read_mark()),
             };
             // Drops land at the bottom of the belt in issue order: the last one
-            // dropped is b0.
-            let from_drop = (r.drops.len() > p).then(|| r.drops.len() - 1 - p);
+            // dropped is b0, unless a reshape put it somewhere else.
+            let src = if reshape.is_empty() {
+                Some(p)
+            } else {
+                reshape.get(p).copied().flatten()
+            };
+            let from_drop = src.and_then(|p| (r.drops.len() > p).then(|| r.drops.len() - 1 - p));
             let exit = match (r.live_out & (1 << p) != 0, from_drop) {
                 (true, Some(_)) => cell(val_out(p), new_val()),
                 (true, None) => cell(val_out(p), Style::new()),
                 (false, _) => cell("\u{00b7}".into(), dim()),
             };
-            let note = match (from_drop, reshape.get(p)) {
-                (Some(d), _) => {
+            let picked = match reshape.get(p) {
+                Some(Some(src)) if r.drops.is_empty() => format!("\u{2190} b{src}"),
+                // Reshape reads the post-drop belt, which is the entry belt
+                // only when nothing landed this bundle.
+                Some(Some(src)) => format!("\u{2190} b{src}  (post-drop)"),
+                _ => String::new(),
+            };
+            let note = match from_drop {
+                Some(d) => {
                     let (_, slot, age) = r.drops[d];
                     let op = match age {
                         0 => ops
@@ -792,16 +823,14 @@ impl App {
                         0 => String::new(),
                         _ => format!("  (-{age})"),
                     };
-                    Cell::from(format!("{} {op}{when}", slot.tag())).style(new_val())
+                    let by = match fresh[d].is_empty() {
+                        true => String::new(),
+                        false => format!("  \u{2192} {}", fresh[d].join(",")),
+                    };
+                    let note = format!("{} {op}{when}{by}  {picked}", slot.tag());
+                    Cell::from(note).style(new_val())
                 }
-                // Reshape reads the post-drop belt, which is the entry belt
-                // only when nothing landed this bundle.
-                (None, Some(Some(src))) => Cell::from(match r.drops.is_empty() {
-                    true => format!("\u{2190} b{src}"),
-                    false => format!("\u{2190} b{src}  (post-drop)"),
-                })
-                .style(read_mark()),
-                _ => Cell::default(),
+                None => Cell::from(picked).style(read_mark()),
             };
             Row::new(vec![
                 Cell::from(format!("b{p}")).style(dim()),
@@ -1476,10 +1505,10 @@ mod tests {
         // Clicking a bundle jumps to the next time it runs.
         let row = rows
             .iter()
-            .position(|l| l.contains("10  f   brt"))
+            .position(|l| l.contains("7  f   brt"))
             .expect("the loop branch is on screen");
         app.mouse(click(app.hit.code.x + 4, row as u16));
-        assert_eq!(app.rec().bundle, 10);
+        assert_eq!(app.rec().bundle, 7);
 
         // The wheel steps, except over the memory dump, where it scrolls.
         let before = app.i;
@@ -1496,16 +1525,17 @@ mod tests {
     #[test]
     fn a_real_program_draws_every_pane() {
         let mut app = arraysum();
-        app.i = app.recs.iter().position(|r| r.bundle == 9).unwrap();
+        app.i = app.recs.iter().position(|r| r.bundle == 6).unwrap();
         let s = screen(&mut app, 118, 34);
         if std::env::var_os("MVIEW_DUMP").is_some() {
             println!("{s}");
         }
         for want in [
-            "bundle 9 in as_loop",  // the title tracks the record
-            "f   rescue 0x0013",    // the code pane found the bundle
+            "bundle 6 in as_loop",  // the title tracks the record
+            "f   rescue 0x0015",    // the code pane found the bundle
             "\u{2190} b4",          // rescue provenance on the exit belt
-            "#1 sum  bundle 9",     // the call stack was reconstructed
+            "a0 add b0, b5",        // ... and what it kept of this bundle's own
+            "#1 sum  bundle 6",     // the call stack was reconstructed
             "0x00001000  0a 00 00", // .data seeded the memory pane
         ] {
             assert!(s.contains(want), "the screen is missing `{want}`:\n{s}");

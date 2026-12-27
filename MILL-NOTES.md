@@ -382,6 +382,53 @@ realizing operation. Millet follows both halves.
 
 ---
 
+## Q4: Phasing — how the ops of one instruction use each other's results
+
+### 4a. The five phases (read in the slides of the Execution talk)
+
+From [execution.02.pptx](https://millcomputing.com/pptx/execution.02.pptx):
+
+- Slide 17 lists the phases in order: **reader** (constants, scratchpad
+  reads), **op** (computation), **call**, **pick**, **writer** (stores,
+  branches, scratchpad writes). "Each op can see results that retired in the
+  prior phases."
+- Slides 18 and 22: the ops of one instruction issue over three cycles, and
+  neighbouring instructions overlap. So the clock does not get longer.
+- Slide 19: ops of the reader phase have no belt inputs, ops of the writer
+  phase have no belt results.
+- Slide 23: `pick` has no functional unit. It is done in the crossbar that
+  brings results to the next op, so it takes no time.
+- Slide 24: a call happens after the phases before it, and the phases after it
+  run when the call has returned. So a store sees what its instruction's call
+  returned.
+- Slides 27 to 29: in long basic blocks phasing gains nothing over a VLIW. The
+  gain is next to control flow, which comes every 6 to 10 ops. "With phasing,
+  F(a+b) is one cycle, but a+F(b) is two."
+- Slides 43 to 45: `if (--i > 0)` is one instruction: subtract, test, branch.
+- Slide 48: several branches and the compares they need fit in one instruction.
+
+### 4b. Only seen in search results
+
+The wiki page is gone and the forum could not be read, so these come from the
+text a search index shows: reader ops have latency 1; the physical belt has
+twice the nominal length "to allow for phasing, but each phase can only see a
+nominal window"; and the overlap goes on across branches, along the predicted
+path.
+
+### 4c. Not found
+
+Whether the *address* of a store can come from its own instruction, and what
+phasing adds to the cost of a wrong branch guess.
+
+### 4d. What Millet does
+
+Reader, op and writer phase, for everything but `fill` (`docs/ISA.md`,
+"Phases"). `pick` is an ordinary ALU op, and a store does not see what its
+bundle's call returns. The address of a store can come from its own bundle; the
+core takes a clock more for it. A wrong guess costs 5 clocks, and cost 4 before.
+
+---
+
 ## Summary: conform/rescue and branches vs. in-flight drops
 
 - `conform`/`rescue` (now: branch-carried argument lists, `rescue` retained;
@@ -425,6 +472,8 @@ scratchpad pages, which are 404 and reachable only through a search index
 
 ## Sources
 
+- [Execution talk, slides](https://millcomputing.com/pptx/execution.02.pptx) — §4
+- [Phasing](https://millcomputing.com/wiki/Phasing) wiki page — 404; §4b quotes it and the Execution thread through a search index
 - [The Belt thread](https://millcomputing.com/forum/d/250-the-belt) (posts #402, #1574–1596, #3229, #3536)
 - [Execution thread](https://millcomputing.com/forum/d/634-execution) (posts #970–982, #1680)
 - [Control flow divergence and The Belt](https://millcomputing.com/forum/d/3314-control-flow-divergence-and-the-belt) (posts #3316–3336)

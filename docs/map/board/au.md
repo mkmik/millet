@@ -11,7 +11,7 @@ refs = ["hw/README.md", "hw/Makefile"]
 id = "bitstream"
 title = "make bit: place, route and write the bitstream"
 status = "done"
-note = "Placed and routed: 50 MHz by the tool's estimate, with little to spare. The last step, writing the file, has not been run for this core"
+note = "Placed and routed: 50 MHz by the tool's estimate, with little to spare. The last step, writing the file, has not been run for this core. Place and route has not been repeated since t8y:/isa/phasing"
 
 [[feature]]
 id = "real"
@@ -29,5 +29,5 @@ on = "/board/monitor"
 why = "How programs get there"
 +++
 
-The core uses 20.8k LUTs, all that the chip is sold with. It fits because the
+The design uses 26.7k LUTs, and the chip is sold with 20.8k. It fits because the
 chip is the same silicon as the larger XC7A50T, and nextpnr uses all of it.

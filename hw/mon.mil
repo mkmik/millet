@@ -122,16 +122,15 @@
     f   brf %ok, p_ret
 
     a0  con '$'
-
     f   sys 4
+
     a0  con '#'
-
     f   sys 4
-    a0  con '0'
 
+    a0  con '0'
     f   sys 4
-    a0  con '0'
 
+    a0  con '0'
     f   sys 4
 
 .ebb p_ret(0)
@@ -166,58 +165,45 @@
     f   brf %done, p_e01
 
     a0  con '$'
-
     f   sys 4
 
     a0  con 'O'
-
     f   sys 4
 
     a0  con 'K'
-
     f   sys 4
 
     a0  con '#'
-
     f   sys 4
 
     a0  con '9'
-
     f   sys 4
 
     a0  con 'a'
-
     f   sys 4
 
     f   retn
 
 .ebb p_e01(0)
     a0  con '$'
-
     f   sys 4
 
     a0  con 'E'
-
     f   sys 4
 
     a0  con '0'
-
     f   sys 4
 
     a0  con '1'
-
     f   sys 4
 
     a0  con '#'
-
     f   sys 4
 
     a0  con 'a'
-
     f   sys 4
 
     a0  con '6'
-
     f   sys 4
 
     f   retn
@@ -498,8 +484,8 @@
 ; put(c, sum) -> sum + c, having sent c
 .func put(c, sum) -> 1
     f   sys 4
-    a0  add %sum, %c -> s2
 
+    a0  add %sum, %c -> s2
     f   retn %s2
 
 ; puthex(b, sum) -> sum: b's low byte as two hex digits
@@ -540,10 +526,9 @@
 .func sendmem(addr, n) -> 0
     a0  add %addr, %n -> end
     a1  con '$' -> dollar
-
     f   sys 4
-    a0  con 0 -> sum
 
+    a0  con 0 -> sum
     f   conform %addr, %end, %sum
 
 .ebb sm_loop(p, end, sum)
@@ -609,8 +594,8 @@
     m   spill s0, %st
     a0  con 24 -> k24
     a1  con '$' -> dollar
-
     f   sys 4
+
     a0  shr %st, %k24 -> kind
     a1  con 16 -> k16
 

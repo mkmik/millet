@@ -158,6 +158,7 @@
     a0  nop
 
     a0  nop
+
                                         ; the bundle q1 lands in: A1 can start another
     a1  divu %m7, %two, 10 -> q2
 
@@ -175,10 +176,12 @@
     a0  nop
 
     a0  nop
+
                                         ; r2 has landed
     a0  div %m7, %zero, 4 -> dz         ; NaR
 
     a0  nop
+
                                         ; q2 has landed
     a1  remu %m7, %zero, 5 -> dz2       ; NaR
 

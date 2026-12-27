@@ -15,5 +15,4 @@
 
     a0  pick b0, b1, b2             ; cond ? 91 : 37
                                 ; belt: b0=max ...
-
     f   sys 0

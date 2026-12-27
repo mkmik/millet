@@ -100,5 +100,4 @@
 
                                 ; the sum is complete, and the quotient has just landed
     a1  add   %sum, %q -> sum
-
     f   sys   0

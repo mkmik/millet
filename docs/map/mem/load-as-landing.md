@@ -42,6 +42,12 @@ can read in a bundle is what memory holds when that bundle starts. So a load
 sees every store from before its landing, also a store in the bundle it lands
 in.
 
+**To settle when this is built:** since t8y:/isa/phasing, a store or a branch
+can use a loaded value already in the bundle it lands in. That store may write
+the loaded value itself, so the load cannot also see that store. The first
+sentence of the rule still works. "Also a store in the bundle it lands in" does
+not: the load would see the stores up to the bundle before.
+
 Today Millet does the opposite. A load sees only the stores from before it
 started, and one made during its delay is missed. The assembler warns when it
 can tell (E8).

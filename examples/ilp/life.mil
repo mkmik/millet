@@ -334,29 +334,24 @@
 .ebb twice(g)
     a0  con BOARD_B -> b
     a1  con BOARD_A -> a
-
     f   call gen, %b, %a                ; A -> B
 
     a0  con BOARD_A -> a2
     a1  con BOARD_B -> b2
-
     f   call gen, %a2, %b2              ; B -> A
 
     a0  con 2 -> two
-
-    a0  sub %g, %two -> g2
+    a1  sub %g, %two -> g2
     f   conform %g2
 
     f   brt %g2, twice
 
 .ebb shown(g)
     a0  con BOARD_A -> a
-
     f   call show, %a
 
     a0  con 0 -> z
     a1  con 0 -> z_a0
-
     f   sys 0
 
 ; gen(src, dst): the next generation of the board at src, written to dst.
@@ -364,13 +359,13 @@
 ; the two being computed, s1 the first dst row, s2 iterations left.
 .func gen(src, dst) -> 0
     a0  con 8 -> eight
-    a1  con ITERS -> n
+    a1  add %dst, %eight -> d1
     m   spill s0, %src
 
-    a0  add %dst, %eight -> d1
-    m   spill s2, %n
-
+    a0  con ITERS -> n
     m   spill s1, %d1
+
+    m   spill s2, %n
 
 .ebb it(0)
     m   fill s0 -> p
@@ -385,46 +380,46 @@
 
     m   load %p, 16, 8, zero, 3 -> z
 
-    a0  con 16 -> sixteen
-    m   load %p, 24, 8, zero, 3 -> w
-
-    a0  add %p, %sixteen -> p2
     m   spill s3, %y
 
     m   spill s6, %z
 
-    a0  con 1 -> one
-    m   spill s0, %p2
+    a0  con 16 -> sixteen
+    a1  add %p, %sixteen -> p2
+    m   load %p, 24, 8, zero, 3 -> w
 
     ; row y, between x and z
-    a0  shl %x, %one -> al0
-    a1  shr %x, %one -> ar0
+    a0  con 1 -> one
+    a1  shl %x, %one -> al0
+    m   spill s0, %p2
+
+    a0  shr %x, %one -> ar0
+    a1  xor %al0, %x -> xa0
     m   spill s5, %w
 
-    a0  xor %al0, %x -> xa0
-    a1  and %al0, %x -> ta0
+    a0  and %al0, %x -> ta0
+    a1  xor %xa0, %ar0 -> sa0           ; sa + 2 ca = the three cells above
 
-    a0  xor %xa0, %ar0 -> sa0           ; sa + 2 ca = the three cells above
-    a1  and %xa0, %ar0 -> ua0
+    a0  and %xa0, %ar0 -> ua0
 
     a0  or %ta0, %ua0 -> ca0
     a1  shl %z, %one -> bl0
-    m   fill s3 -> y_f0
+    m   spill s4, %ca0
 
     a0  shr %z, %one -> bh0
     a1  xor %bl0, %z -> xb0
-    m   spill s4, %ca0
+    m   fill s3 -> y_f0
 
     a0  and %bl0, %z -> tb0
     a1  xor %xb0, %bh0 -> sb0           ; sb + 2 cb = the three below
 
     a0  and %xb0, %bh0 -> ub0
-    a1  con 1 -> one_c0
 
     a0  or %tb0, %ub0 -> cb0
     a1  shl %y_f0, %one -> cl0
 
-    a0  shr %y_f0, %one_c0 -> cr0
+    a0  con 1 -> one_c0
+    a1  shr %y_f0, %one_c0 -> cr0
     m   fill s4 -> ca0_f0
 
     a0  xor %cl0, %cr0 -> sc0           ; sc + 2 cc = the two beside
@@ -450,38 +445,38 @@
     a1  con -1 -> m10
 
     a0  xor %pairs0, %m10 -> np0
-    a1  con 1 -> one_c0_c0
 
     a0  and %par0, %np0 -> two0         ; exactly one of the carries: 2 or 3 neighbours
     a1  or %ones0, %y_f0_f0 -> o0
 
-    ; row z, between y and w
-    a0  and %two0, %o0 -> next0         ; 3, or 2 and alive
-    a1  shl %y_f0_f0, %one_c0_c0 -> al1
-    m   fill s5 -> w_f0
-
-    a0  shr %y_f0_f0, %one_c0_c0 -> ar1
-    a1  xor %al1, %y_f0_f0 -> xa1
+    a0  con 1 -> one_c0_c0
+    a1  and %two0, %o0 -> next0         ; 3, or 2 and alive
     m   spill s8, %next0
 
-    a0  and %al1, %y_f0_f0 -> ta1
-    a1  xor %xa1, %ar1 -> sa1           ; sa + 2 ca = the three cells above
+    ; row z, between y and w
+    a0  shl %y_f0_f0, %one_c0_c0 -> al1
+    a1  shr %y_f0_f0, %one_c0_c0 -> ar1
+    m   fill s5 -> w_f0
 
-    a0  and %xa1, %ar1 -> ua1
+    a0  xor %al1, %y_f0_f0 -> xa1
+    a1  and %al1, %y_f0_f0 -> ta1
+
+    a0  xor %xa1, %ar1 -> sa1           ; sa + 2 ca = the three cells above
+    a1  and %xa1, %ar1 -> ua1
 
     a0  or %ta1, %ua1 -> ca1
     a1  shl %w_f0, %one_c0_c0 -> bl1
-    m   fill s6 -> z_f0
+    m   spill s7, %ca1
 
     a0  shr %w_f0, %one_c0_c0 -> bh1
     a1  xor %bl1, %w_f0 -> xb1
-    m   spill s7, %ca1
+    m   fill s6 -> z_f0
 
     a0  and %bl1, %w_f0 -> tb1
     a1  xor %xb1, %bh1 -> sb1           ; sb + 2 cb = the three below
 
-    a0  con 1 -> one_c0_c0_c0
-    a1  and %xb1, %bh1 -> ub1
+    a0  and %xb1, %bh1 -> ub1
+    a1  con 1 -> one_c0_c0_c0
 
     a0  or %tb1, %ub1 -> cb1
     a1  shl %z_f0, %one_c0_c0_c0 -> cl1
@@ -518,13 +513,11 @@
     m   fill s8 -> next0_f0
 
     a0  and %two1, %o1 -> next1         ; 3, or 2 and alive
-    a1  con 16 -> sixteen_c0
     m   fill s1 -> q
 
     a0  nop
 
-    a0  nop
-
+    a0  con 16 -> sixteen_c0
     m   store %q, 0, 8, %next0_f0
 
     a0  add %q, %sixteen_c0 -> q2
@@ -540,7 +533,6 @@
     a0  nop
 
     a0  sub %n, %one_c0_c0_c0_c0 -> n2
-
     m   spill s2, %n2
     f   brt %n2, it
 
@@ -550,15 +542,15 @@
 ; show(board): prints rows 1..N, eight cells per table load.
 .func show(board) -> 0
     a0  con 8 -> eight
+    a1  add %board, %eight -> r
 
-    a0  add %board, %eight -> r
-    a1  con N -> n
+    a0  con N -> n
     f   conform %r, %n
 
 .ebb srow(r, n)
-    m   spill s5, %n
+    m   spill s2, %n
 
-    m   spill s4, %r
+    m   spill s1, %r
 
     a0  con 0 -> sh0
     a1  con 255 -> ff
@@ -569,10 +561,10 @@
 
     a0  con 8 -> sh1
     a1  con LINE -> ln
+    m   spill s0, %v
 
     a0  shr %v, %sh0 -> by0
     a1  shr %v, %sh1 -> by1
-    m   spill s0, %v
 
     a0  and %by0, %ff -> c0
     a1  and %by1, %ff -> c1
@@ -582,136 +574,115 @@
 
     a0  add %tab, %o0 -> at0
     a1  add %tab, %o1 -> at1
+    m   fill s0 -> v_f0
 
     a0  con 16 -> sh2
-    a1  con 24 -> sh3
+    a1  shr %v, %sh2 -> by2
     m   load %at0, 0, 8, zero, 3 -> ch0
 
     a0  con 255 -> ff_c0
-    a1  shr %v, %sh2 -> by2
-
-    a0  con 3 -> three_c0
-    a1  shr %v, %sh3 -> by3
-
-    a0  and %by2, %ff_c0 -> c2
-    a1  and %by3, %ff_c0 -> c3
-    m   store %ln, 0, 8, %ch0
-
-    a0  con TABLE -> tab_c0
-    a1  shl %c2, %three_c0 -> o2
-    m   fill s0 -> v_f0
-
-    a0  shl %c3, %three_c0 -> o3
-    a1  add %tab_c0, %o2 -> at2
-    m   load %at1, 0, 8, zero, 3 -> ch1
-
-    a0  add %tab_c0, %o3 -> at3
-    a1  con 32 -> sh4
+    a1  and %by2, %ff_c0 -> c2
 
     a0  con LINE -> ln_c0
-    a1  con 40 -> sh5
-    m   spill s1, %at3
+    a1  con 3 -> three_c0
 
-    a0  con 255 -> ff_c0_c0
-    a1  shr %v_f0, %sh4 -> by4
+    a0  con 24 -> sh3
+    a1  shl %c2, %three_c0 -> o2
+    m   store %ln_c0, 0, 8, %ch0
 
-    a0  con 3 -> three_c0_c0
-    a1  shr %v_f0, %sh5 -> by5
+    a0  con TABLE -> tab_c0
+    a1  shr %v_f0, %sh3 -> by3
+    m   load %at1, 0, 8, zero, 3 -> ch1
+
+    a0  add %tab_c0, %o2 -> at2
+    a1  and %by3, %ff_c0 -> c3
+
+    a0  shl %c3, %three_c0 -> o3
+    a1  con 32 -> sh4
     m   store %ln_c0, 8, 8, %ch1
 
-    a0  and %by4, %ff_c0_c0 -> c4
-    a1  and %by5, %ff_c0_c0 -> c5
-    m   load %at2, 0, 8, zero, 3 -> ch2
-
-    a0  con TABLE -> tab_c0_c0
-    a1  shl %c4, %three_c0_c0 -> o4
+    a0  add %tab_c0, %o3 -> at3
+    a1  shr %v_f0, %sh4 -> by4
     m   fill s0 -> v_f0_f0
 
-    a0  shl %c5, %three_c0_c0 -> o5
+    a0  con 255 -> ff_c0_c0
+    a1  and %by4, %ff_c0_c0 -> c4
+    m   load %at2, 0, 8, zero, 3 -> ch2
+
+    a0  con 40 -> sh5
+    a1  shl %c4, %three_c0 -> o4
+
+    a0  con LINE -> ln_c0_c0
+    a1  shr %v_f0_f0, %sh5 -> by5
+    m   store %ln_c0_c0, 16, 8, %ch2
+
+    a0  con TABLE -> tab_c0_c0
     a1  add %tab_c0_c0, %o4 -> at4
-    m   fill s1 -> at3_f0
+
+    a0  and %by5, %ff_c0_c0 -> c5
+    a1  con 3 -> three_c0_c0
+    m   load %at3, 0, 8, zero, 3 -> ch3
+
+    a0  shl %c5, %three_c0_c0 -> o5
+    a1  con 48 -> sh6
+    m   fill s0 -> v_f0_f0_f0
 
     a0  add %tab_c0_c0, %o5 -> at5
-    a1  con 48 -> sh6
-    m   spill s2, %at4
-
-    a0  con LINE -> ln_c0_c1
-    a1  con 255 -> ff_c0_c0_c0
-    m   spill s3, %at5
-
-    a0  con 56 -> sh7
     a1  shr %v_f0_f0, %sh6 -> by6
-    m   store %ln_c0_c1, 16, 8, %ch2
-
-    a0  shr %v_f0_f0, %sh7 -> by7
-    a1  con 3 -> three_c0_c0_c0
-    m   load %at3_f0, 0, 8, zero, 3 -> ch3
-
-    a0  and %by6, %ff_c0_c0_c0 -> c6
-    a1  con TABLE -> tab_c0_c0_c0
-
-    a0  and %by7, %ff_c0_c0_c0 -> c7
-    a1  con LINE -> ln_c0_c0
-    m   fill s2 -> at4_f0
-
-    a0  shl %c6, %three_c0_c0_c0 -> o6
-    a1  shl %c7, %three_c0_c0_c0 -> o7
-
-    a0  add %tab_c0_c0_c0, %o6 -> at6
-    a1  add %tab_c0_c0_c0, %o7 -> at7
     m   store %ln_c0_c0, 24, 8, %ch3
 
-    a0  con 65 -> len                   ; 64 cells and a newline
+    a0  con 255 -> ff_c0_c0_c0
+    a1  and %by6, %ff_c0_c0_c0 -> c6
+
+    a0  con 56 -> sh7
+    a1  shl %c6, %three_c0_c0 -> o6
+    m   load %at4, 0, 8, zero, 3 -> ch4
+
+    a0  shr %v_f0_f0_f0, %sh7 -> by7
+    a1  add %tab_c0_c0, %o6 -> at6
+
+    a0  con LINE -> ln_c0_c0_c0
+    a1  and %by7, %ff_c0_c0_c0 -> c7
+    m   store %ln_c0_c0_c0, 32, 8, %ch4
+
+    a0  con 3 -> three_c0_c0_c0
+    a1  shl %c7, %three_c0_c0_c0 -> o7
+
+    a0  con TABLE -> tab_c0_c0_c0
+    a1  con 65 -> len                   ; 64 cells and a newline
+    m   load %at5, 0, 8, zero, 3 -> ch5
+
+    a0  add %tab_c0_c0_c0, %o7 -> at7
     a1  con 1 -> fd
-    m   load %at4_f0, 0, 8, zero, 3 -> ch4
 
-    m   fill s3 -> at5_f0
-
-    a0  nop
-
-    m   store %ln_c0_c0, 32, 8, %ch4
-
-    m   load %at5_f0, 0, 8, zero, 3 -> ch5
-
-    a0  nop
-
-    a0  nop
-
-    m   store %ln_c0_c0, 40, 8, %ch5
+    m   store %ln_c0_c0_c0, 40, 8, %ch5
 
     m   load %at6, 0, 8, zero, 3 -> ch6
 
     a0  nop
 
-    a0  nop
-
-    m   store %ln_c0_c0, 48, 8, %ch6
+    m   store %ln_c0_c0_c0, 48, 8, %ch6
 
     m   load %at7, 0, 8, zero, 3 -> ch7
 
-    a0  nop
+    m   fill s1 -> r_f0
+
+    m   store %ln_c0_c0_c0, 56, 8, %ch7
+
+    m   fill s2 -> n_f0
 
     a0  nop
 
     a0  con 65 -> len_a0
     a1  con LINE -> ln_a0
-    m   store %ln_c0_c0, 56, 8, %ch7
 
     a0  con 1 -> fd_a0
-
     f   sys 1 -> wrote
 
-    m   fill s5 -> n_f0
-
     a0  con 8 -> eight
-    a1  con 1 -> one
-    m   fill s4 -> r_f0
+    a1  add %r_f0, %eight -> r2
 
-    a0  nop
-
-    a0  nop
-
-    a0  add %r_f0, %eight -> r2
+    a0  con 1 -> one
     a1  sub %n_f0, %one -> n2
     f   conform %r2, %n2
 

@@ -26,30 +26,27 @@
                                 ; belt: b0=acc b1=pc   (a0 drops first)
 
 ; ---------------------------------------------------------------------------
-; The interpreter loop. Both bytes are loaded up front, three bundles apart,
-; so the dispatch arithmetic fills the wait.
+; The interpreter loop. Both bytes are loaded up front, and the arithmetic
+; fills the wait.
 
 .ebb vm(2)                      ; b0=acc b1=pc
-    m   load b1, 0, 1, zero, 3      ; op  = [pc],   lands at +3
     a0  con &h_add                  ; handler table base
                                 ; belt: b0=base b1=acc b2=pc
+    m   load b2, 0, 1, zero, 3      ; op  = [pc],   lands at +2
 
     m   load b2, 1, 1, zero, 3      ; imm = [pc+1], lands at +3
 
-    a0  nop
-
-    a0  add b0, b1                  ; op + base = handler EBB index
-    a1  con 2
-                                ; imm (issued 3 bundles ago) drops before this
+    a0  con 2
+                                ; belt: b0=2 b1=base b2=acc b3=pc
+    a1  add b3, b0                  ; pc + 2
+                                ; op (issued two bundles ago) drops before this
                                 ; bundle's own results
-                                ; belt: b0=2 b1=idx b2=imm b3=op b4=base
-                                ;       b5=acc b6=pc
+                                ; belt: b0=pc' b1=2 b2=op b3=base b4=acc b5=pc
 
-    a0  add b6, b0                  ; pc + 2
-                                ; belt: b0=pc' b1=2 b2=idx b3=imm b4=op
+    a0  add b2, b3                  ; op + base = handler EBB index
+                                ; belt: b0=idx b1=imm b2=pc' b3=2 b4=op
                                 ;       b5=base b6=acc b7=pc
-
-    f   conform b3, b6, b0, b2      ; belt: b0=imm b1=acc b2=pc' b3=idx
+    f   conform b1, b6, b2, b0      ; belt: b0=imm b1=acc b2=pc' b3=idx
                                 ; the handler's entry arity is 3; idx rides
                                 ; along above it and is truncated on the edge
 
@@ -62,7 +59,6 @@
 .ebb h_add(3)                   ; b0=imm b1=acc b2=pc
     a0  add b1, b0
                                 ; belt: b0=acc' b1=imm b2=acc b3=pc
-
     f   conform b0, b3              ; belt: b0=acc' b1=pc
 
     f   br vm
@@ -70,7 +66,6 @@
 .ebb h_sub(3)                   ; b0=imm b1=acc b2=pc
     a0  sub b1, b0
                                 ; belt: b0=acc' b1=imm b2=acc b3=pc
-
     f   conform b0, b3              ; belt: b0=acc' b1=pc
 
     f   br vm
@@ -78,7 +73,6 @@
 .ebb h_mul(3)                   ; b0=imm b1=acc b2=pc
     a0  con @fmul
                                 ; belt: b0=@fmul b1=imm b2=acc b3=pc
-
     f   calli b0, b2, b1 -> 1       ; fmul(acc, imm); args drop in listed
                                     ; order, so the callee sees b0=imm b1=acc
                                 ; belt: b0=acc' b1=@fmul b2=imm b3=acc b4=pc
@@ -100,7 +94,5 @@
 
     a0  nop
 
-    a0  nop
-                                ; belt: b0=acc*imm
-
+                                ; the product lands: b0=acc*imm
     f   retn b0

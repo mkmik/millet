@@ -367,9 +367,8 @@ fn check_ebb(
 
     for t in start..end {
         pred.live[t] = live_mask(&belt);
-        let mut retiring: Vec<Pend> = Vec::new();
         let entry_names = live_names(&belt);
-        // Named by an op in *this* bundle: no read can see those yet, and
+        // Named by an op in *this* bundle: where a read cannot see those,
         // saying that beats "no such name".
         let dropped_here: Vec<u32> = bundles[t]
             .ops
@@ -379,15 +378,53 @@ fn check_ebb(
             .map(|n| ctx.intern(n))
             .collect();
 
+        // The belt as the bundle's phases see it (PRD §5.3). For ALU ops and a
+        // load, `ready`: its constants are on it. For a store, a spill and
+        // slot F, `belt` from here on: everything has dropped that lands at
+        // the end of this bundle, but for what slot F itself returns. That is
+        // in (issuing bundle, slot) order (PRD §3.1).
+        let mut ready = belt.clone();
+        pending.sort_by_key(|p| (p.issue, p.slot));
+        for p in pending.iter().filter(|p| p.retire_at == t) {
+            for name in &p.names {
+                push(&mut belt, ctx.fresh(*name));
+            }
+        }
+        for slot in [Slot::A0, Slot::A1] {
+            if let Some(so) = &bundles[t].ops[slot.index()]
+                && so.op.latency() == Some(1)
+                && so.op.allowed_in(slot)
+            {
+                let name = so.results.first().map(|n| ctx.intern(n));
+                let c = ctx.fresh(name);
+                push(&mut belt, c);
+                if so.op.is_const() {
+                    push(&mut ready, c);
+                }
+            }
+        }
+
+        let left = |belt: &Belt, gone: &mut HashMap<u32, usize>| {
+            for &id in &entry_names {
+                if find_name(belt, id).is_none() {
+                    gone.insert(id, t);
+                }
+            }
+        };
+        left(&belt, &mut gone);
+
+        let mut shape_ok = true;
         for slot in Slot::ALL {
             let Some(so) = bundles[t].ops[slot.index()].as_mut() else {
                 continue;
             };
-            // Reshapes read the post-drop belt (PRD §7.2), so their names
-            // resolve down with the rest of the reshape.
-            let named_ok =
-                so.op.is_reshape() || resolve_names(ctx, &belt, so, &gone, &dropped_here, t);
+            let writer = so.op.is_writer();
+            let view = if writer { &belt } else { &ready };
+            let named_ok = resolve_names(ctx, view, so, &gone, &dropped_here, t);
             let (op, line) = (&so.op, so.line);
+            if op.is_reshape() {
+                shape_ok = named_ok;
+            }
 
             if !op.allowed_in(slot) {
                 ctx.err(
@@ -397,10 +434,10 @@ fn check_ebb(
                 );
             }
 
-            // Reshapes read the post-drop belt (PRD §7.2); handled below.
-            if !op.is_reshape() && named_ok {
+            if named_ok {
+                let late = pending.iter().find(|p| !writer || p.retire_at > t);
                 for r in op.belt_reads() {
-                    read_check(ctx, &belt, &pending, r, line, op);
+                    read_check(ctx, view, late, r, line, op);
                 }
             }
 
@@ -500,11 +537,13 @@ fn check_ebb(
                     ..
                 } => {
                     // E8: does this store land inside an in-flight load's window?
-                    let sid = belt.get(*addr as usize).and_then(|c| *c).map(|c| c.id);
+                    let sid = view.get(*addr as usize).and_then(|c| *c).map(|c| c.id);
                     if let Some(sid) = sid {
                         let (slo, shi) = (*offset as i64, *offset as i64 + *width as i64);
                         let hits: Vec<(usize, String)> = pending
                             .iter()
+                            // one that lands here has done so before the store
+                            .filter(|p| p.retire_at > t)
                             .filter_map(|p| {
                                 let (lid, llo, lhi) = p.load_range?;
                                 if lid == sid && slo < lhi && llo < shi {
@@ -581,7 +620,7 @@ fn check_ebb(
                         offset,
                         width,
                         ..
-                    } => belt
+                    } => view
                         .get(*addr as usize)
                         .and_then(|c| *c)
                         .map(|c| (c.id, *offset as i64, *offset as i64 + *width as i64)),
@@ -601,28 +640,22 @@ fn check_ebb(
                     load_range,
                     far,
                 };
-                if p.retire_at == t {
-                    retiring.push(p);
-                } else {
+                if p.retire_at > t {
                     pending.push(p);
+                } else if slot == Slot::F {
+                    for name in p.names {
+                        push(&mut belt, ctx.fresh(name));
+                    }
                 }
             }
         }
 
-        // Retire: everything scheduled for the end of this bundle, in
-        // (issuing bundle, slot) order (PRD §3.1).
-        let mut i = 0;
+        // What landed from earlier bundles.
         let (mut least, mut most, mut unsure) = (0, 0, None);
-        while i < pending.len() {
-            if pending[i].retire_at == t {
-                let p = pending.remove(i);
-                (least, most) = (least + p.least, most + p.n);
-                if p.least < p.n {
-                    unsure = Some(format!("`{}` from line {}", p.what, p.line));
-                }
-                retiring.push(p);
-            } else {
-                i += 1;
+        for p in pending.extract_if(.., |p| p.retire_at == t) {
+            (least, most) = (least + p.least, most + p.n);
+            if p.least < p.n {
+                unsure = Some(format!("`{}` from line {}", p.what, p.line));
             }
         }
         let retires: Vec<(u8, usize)> = bundles[t]
@@ -672,22 +705,9 @@ fn check_ebb(
                 ctx.err("E11", line, "one `retire` per bundle".into());
             }
         }
-        retiring.sort_by_key(|p| (p.issue, p.slot));
-        for p in &retiring {
-            for k in 0..p.n {
-                let c = ctx.fresh(p.names.get(k).copied().flatten());
-                belt.pop();
-                belt.insert(0, Some(c));
-            }
-        }
 
-        // Reshape, applied last against the post-drop belt (PRD §7.2) — which
-        // is also the belt its `%name` operands resolve against.
-        if let Some(so) = bundles[t].ops[Slot::F.index()].as_mut()
-            && so.op.is_reshape()
-            && !resolve_names(ctx, &belt, so, &gone, &[], t)
-            && !ctx.looking
-        {
+        // Reshape, applied last against the post-drop belt (PRD §7.2).
+        if !shape_ok && !ctx.looking {
             return edges;
         }
         if let Some(so) = &bundles[t].ops[Slot::F.index()] {
@@ -734,11 +754,7 @@ fn check_ebb(
             }
         }
 
-        for id in entry_names {
-            if !belt.iter().flatten().any(|c| c.name == Some(id)) {
-                gone.insert(id, t);
-            }
-        }
+        left(&belt, &mut gone);
 
         // Control transfer out of this EBB.
         let fop = bundles[t].ops[Slot::F.index()].as_ref();
@@ -832,6 +848,11 @@ fn check_ebb(
     edges
 }
 
+fn push(belt: &mut Belt, c: Cell) {
+    belt.rotate_right(1);
+    belt[0] = Some(c);
+}
+
 fn live_names(belt: &Belt) -> Vec<u32> {
     belt.iter().flatten().filter_map(|c| c.name).collect()
 }
@@ -860,7 +881,7 @@ fn resolve_names(
     if so.names.is_empty() {
         return true;
     }
-    let (line, names) = (so.line, &so.names);
+    let (line, names, writer) = (so.line, &so.names, so.op.is_writer());
     let mut ok = true;
     each_read(&mut so.op, &mut |p: &mut u8| {
         if *p < NAMED {
@@ -874,12 +895,18 @@ fn resolve_names(
         }
         ok = false;
         let mut msg = if dropped_here.contains(&id) {
-            format!(
-                "`%{name}` is dropped by this same bundle; every read sees the belt \
-                 as it stood at bundle entry"
-            )
+            let who = match writer {
+                true => {
+                    "stores, spills and slot F see what the other slots drop, not a call's results"
+                }
+                false => "ALU ops and loads see the bundle's constants, not its other results",
+            };
+            format!("`%{name}` is dropped by this same bundle, too late to be read here: {who}")
         } else if let Some(g) = gone.get(&id) {
-            format!("`%{name}` fell off the belt {} bundle(s) ago", t - g)
+            match t - g {
+                0 => format!("`%{name}` falls off the belt in this bundle, before it is read here"),
+                n => format!("`%{name}` fell off the belt {n} bundle(s) ago"),
+            }
         } else {
             format!("no value named `%{name}` is in scope here")
         };
@@ -895,8 +922,7 @@ fn resolve_names(
     ok
 }
 
-/// Every belt read operand, mutably. `conform`'s list counts as reads: they
-/// are just taken after this bundle's drops.
+/// Every belt read operand, mutably. `conform`'s list counts as reads.
 fn each_read(op: &mut Op, visit: &mut dyn FnMut(&mut u8)) {
     match op {
         Op::Alu { a, b, .. } | Op::Div { a, b, .. } => {
@@ -958,7 +984,7 @@ fn describe_pending(pending: &[Pend]) -> String {
     names.join(", ")
 }
 
-fn read_check(ctx: &mut Ctx, belt: &Belt, pending: &[Pend], pos: u8, line: usize, op: &Op) {
+fn read_check(ctx: &mut Ctx, belt: &Belt, late: Option<&Pend>, pos: u8, line: usize, op: &Op) {
     let p = pos as usize;
     if p >= belt.len() {
         ctx.err(
@@ -971,7 +997,7 @@ fn read_check(ctx: &mut Ctx, belt: &Belt, pending: &[Pend], pos: u8, line: usize
     if belt[p].is_some() {
         return;
     }
-    if let Some(pend) = pending.first() {
+    if let Some(pend) = late {
         ctx.err(
             "E4",
             line,

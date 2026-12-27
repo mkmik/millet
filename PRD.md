@@ -23,7 +23,7 @@ This is a learning vehicle and a foundation for later RTL work — not a product
 | Turfs, portals, grants, PLB | OS-level. No protection model at all in v0. |
 | Virtual memory | Flat physical byte-addressed space. |
 | Genasm / member specialization / family compatibility | One concrete member, fixed widths, fixed slot count. |
-| Phasing (full Mill model) | Replaced by a simplified single-cycle read/write rule, §5.3. |
+| ~~Phasing~~ | **The core of it is in**, added after v0: constants, then computation, then stores and branches, §5.3. `pick` without its own bundle and a store that sees its bundle's call stay out. |
 | Compiler, LLVM backend | Assembler only. |
 | Spiller as an architected mechanism | Frames are simulator data structures; unbounded depth. |
 | Interrupts, exceptions, traps as recoverable events | Faults halt the simulator with a diagnostic. |
@@ -123,19 +123,24 @@ Every slot is 32 bits. Unused slots hold `NOP` (opcode 0x00). Fixed width wastes
 
 Two ALU slots means genuine ILP scheduling pressure without combinatorial explosion in the assembler.
 
-### 5.3 Intra-bundle semantics (simplified phasing)
+### 5.3 Intra-bundle semantics (phasing)
 
-> **All operand reads in a bundle observe the belt state as it exists at bundle entry. All drops occur at bundle end, in the order of §3.1.**
+*Changed after v0, where every operand was read from the belt at bundle entry.*
+
+> **ALU ops and loads read the belt at bundle entry, with the bundle's own `con` and `none` results dropped on it. Stores, spills and slot `F` read the belt at bundle end, after the drops of §3.1. Drops occur at bundle end, in the order of §3.1.**
 
 Consequences worth internalizing:
 
-- Two ops in the same bundle cannot communicate. `A1` cannot read `A0`'s result.
-- Exception: a `conform` or `rescue` in slot `F` interprets its operands against the **post-drop** belt — the state after this bundle's §3.1 drops — and its rewrite is applied last (§7.2).
+- One bundle can hold a constant, an operation on it, and a store or a branch that uses the result.
+- Two computations in the same bundle still cannot communicate. `A1` cannot read `A0`'s result, unless `A0` is a `con` or a `none`.
+- A `con` next to an ALU op moves that op's other operands down by one: what was `b0` at bundle entry is `b1` for it.
+- The bundle's `call` or `sys` drops its results after all of this. Nothing in the bundle sees them, and the bundle's store is done before the callee starts.
+- A `conform` or `rescue` reads the same belt as the rest of slot `F`, and its rewrite is applied last (§7.2).
 - Only one branch may be present per bundle (slot `F` is singular), which sidesteps Mill's exit-priority rules entirely.
 
 ### 5.4 Latency
 
-Every operation has a **fixed, architecturally specified latency** measured in bundles. Latency 1 means "retires at the end of the issuing bundle."
+Every operation has a **fixed, architecturally specified latency** measured in bundles. Latency 1 means "retires at the end of the issuing bundle." A store or slot `F` reads the result in that same bundle, an ALU op or a load in the next.
 
 | Op class | Latency |
 | --- | --- |
@@ -179,7 +184,7 @@ call target, b_a, b_b, ...          ; 0..3 arguments
 
 Arguments are dropped onto the callee's fresh belt **in listed order**, so the last-listed argument is `b0` in the callee. The callee's declared arity must match the argument count.
 
-From the caller's perspective a call is a single operation with **unbounded latency**: results retire at the end of the calling bundle, and no op issued in the same bundle observes them (§5.3). The simulator executes the callee to completion synchronously.
+From the caller's perspective a call is a single operation with **unbounded latency**: results retire at the end of the calling bundle, and no op issued in the same bundle observes them (§5.3). The arguments are read at the end of the bundle, so they can be results of its ALU ops. The simulator executes the callee to completion synchronously.
 
 Callee execution is invisible to caller timing: an in-flight caller operation (e.g. a deferred load issued before the call) does not count callee bundles against its latency — delays are frame-local. This is exactly the Mill's rule, where calls take zero cycles in the caller's schedule and in-flights retire "as if the call hadn't happened" (`MILL-NOTES.md` §2).
 
@@ -229,7 +234,7 @@ Explicitly reorders: the listed positions become `b0..b5` in the order given —
 
 A reshape's operands — `conform`'s list, `rescue`'s mask — are interpreted against the **post-drop** belt: the state after this bundle's own §3.1 drops. The rewrite is applied last. A value computed in the same bundle can therefore be rescued; it is named by the position it occupies after the drops, which the assembler knows exactly.
 
-This is subtle and is the highest-risk semantic rule in the document. It needs a dedicated test.
+All of slot `F` reads its operands this way, and so do stores and spills (§5.3). In v0 only the reshapes did, and that was the highest-risk rule in the document.
 
 ---
 
@@ -335,7 +340,7 @@ One repo, one crate workspace: `millet-core` (ISA definitions, encoding, machine
 
 **The assembler accepts literal belt positions only.** Every operand is written as `b0..b15`, exactly as encoded. The programmer tracks belt state manually, including the renumbering caused by every drop.
 
-**Concrete syntax:** one op per line, prefixed by its slot tag (`a0`, `a1`, `m`, `f`); a blank line ends the bundle. Unused slots are omitted and assemble to `NOP`. Comments start with `;`; the reference style is a trailing belt-state comment per bundle.
+**Concrete syntax:** one op per line, prefixed by its slot tag (`a0`, `a1`, `m`, `f`); a blank line ends the bundle. A line with only a comment does not. Unused slots are omitted and assemble to `NOP`. Comments start with `;`; the reference style is a trailing belt-state comment per bundle.
 
 ```
 .ebb loop(3)                        ; b0=i  b1=n  b2=p
@@ -427,7 +432,7 @@ sys:             [op:8][code:8][unused:16]
 What is still out:
 
 - **Vectors and width metadata.** On the Mill an operation reads its width and element count from the operand; here widths are in the encoding, so the bits would be carried and never read (§8.6).
-- **Full phasing**, which is what makes single-bundle loops possible. Now the second designated extension is the first.
+- **The rest of phasing.** What is in (§5.3) puts a computation and the store or branch that uses it in one bundle. On the Mill a `fill` also comes before the computations, a `pick` after them takes no time, and a store sees the result of its bundle's call. Single-bundle loops also need a second memory slot and a branch that reorders the belt.
 - **Pickup-form loads** (`MILL-NOTES.md` §1a), for a load whose value is needed after a different number of bundles on each path.
 
 Separately, and on the tooling rather than the architecture side: the symbolic assembly layer described in §9.2, gated on having written enough raw-offset code to know what it should actually do.

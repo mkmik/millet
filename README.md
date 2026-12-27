@@ -48,16 +48,16 @@ Traces go to stderr, program output to stdout. A `--trace` line names the EBB
 the bundle belongs to and lists what is still in flight and when it lands:
 
 ```
-[     5] frame 1 bundle 6 in as_loop  (in flight: +1)
-       a0  add b3, b0
-       a1  con 1
-       drop <- 4104  (slot a0 issued at +0)
-       drop <- 1  (slot a1 issued at +0)
-       belt b0=1 b1=4104 b2=8 b3=0 b4=5 b5=4096
+[     3] frame 1 bundle 4 in as_loop  (in flight: +1)
+       a0  con 1
+       a1  sub b4, b0
+       drop <- 1  (slot a0 issued at +0)
+       drop <- 4  (slot a1 issued at +0)
+       belt b0=4 b1=1 b2=4104 b3=8 b4=0 b5=5 b6=4096
 ```
 
 `--trace-json` writes one record per executed bundle. `belt_in`/`belt` are the
-belt as the ops read it and as they left it, `live_in`/`live_out` the matching
+belt before the bundle and after it, `live_in`/`live_out` the matching
 liveness masks, and `nar_in`/`none_in`/`nar`/`none` the metadata as masks over
 the same positions; `drops` (value, slot, bundles since issue), `mem` (address,
 width, value), `scr`, `flight` (bundles until it lands) and `out` are the
@@ -71,26 +71,28 @@ completion order — `cycle` is the execution order.
 `mview` runs the image and steps through the trace, forwards or backwards:
 
 ```
- mview  arraysum.mimg   cycle 14/35   bundle 9 in as_loop   frame 1
+ mview  arraysum.mimg   cycle 15/28   bundle 6 in as_loop   frame 1
  CODE  sum                          │ BELT  frame 1       entry → exit
- · .func main(0) -> 0               │ b0     30      30 ← b0
- ·    0  a0  con 5                  │ b1      3       3 ← b1
- ·    1  f   call sum, b1, b0       │ b2     20    4112 ← b4
- · .ebb as_loop(3)                  │ b3      1       ·
- ·    5  a0  con 8                  │ b4   4112       ·
- ·       m   load b2, 0, 8, zero, 3 │
- ▸    9  f   rescue 0x0013          │ STACK  depth 1
-     10  f   brt b1, as_loop        │  #1 sum  bundle 9 in as_loop
-                                    │  #0 main  bundle 1
+ · .func sum(2) -> 1                │ b0     30 ←a0       60 a0 add b0, b5
+ ·    2  a0  con 0                  │ b1      2       2 ← b2
+ ·       f   conform b0, b2, b1     │ b2      1    4120 ← b4
+ · .ebb as_loop(3)                  │ b3   4120       ·
+ ·    3  a0  con 8                  │ b4      8       ·
+ ·       a1  add b3, b0             │ b5     30 ←a0        ·
+ ·       m   load b3, 0, 8, zero, 3 │ b6      3       ·
+ ·    4  a0  con 1                  │ b7   4112       ·
+ ·       a1  sub b4, b0             │
+ ·    5  nop                        │ STACK  depth 1
+ ▸    6  a0  add b0, b5             │  #1 sum  bundle 6 in as_loop
+         f   rescue 0x0015          │  #0 main  bundle 0
  MEMORY  (following stores)         │
   0x00001000  0a 00 00 00 ...       │
- ▁▁▁▁▁▁███████████████████████████████████████████████▁▁▁
+ ▁▁██████████████████████████████████████████████████████████████████████▁▁
 ```
 
-Every bundle is shown twice: the belt as the ops read it, and the belt they
-left behind. Values that landed this bundle are green and carry the op that
+Every bundle is shown twice: the belt before it, and the belt it left behind. Values that landed this bundle are green and carry the op that
 produced them (`m fill s3 (-2)` — issued two bundles ago); `←a0` marks the
-positions this bundle's ops read; a `conform`/`rescue` line says where each
+values this bundle's ops read, on whichever side they were; a `conform`/`rescue` line says where each
 surviving value was picked up from. The bar at the bottom is call depth over
 the whole run, with the cursor showing where you are in it.
 
@@ -113,8 +115,9 @@ mview prog.mimg trace.jsonl
 
 ## Writing a program
 
-One op per line, prefixed by its slot tag. A blank line ends the bundle;
-omitted slots assemble to `NOP`. Comments start with `;`.
+One op per line, prefixed by its slot tag. A blank line ends the bundle; a
+line with only a comment does not. Omitted slots assemble to `NOP`. Comments
+start with `;`.
 
 ```
 .member alu=2 mem=1 flow=1 belt=16 scratch=64
@@ -128,14 +131,13 @@ omitted slots assemble to `NOP`. Comments start with `;`.
                                 ; belt: b0=ptr b1=len   (a0 drops first)
 
     a0  con 1                   ; fd
-                                ; belt: b0=fd b1=ptr b2=len
-
-    f   sys 1
+                                ; belt: b0=fd b1=ptr b2=len, which is what
+    f   sys 1                   ; slot F of this same bundle reads
 
     f   retn
 ```
 
-The trailing belt-state comment per bundle is the reference style. You will
+The belt-state comments are the reference style. You will
 want it.
 
 A file starts with `.member`, the machine it is written for: ALU, memory
@@ -162,12 +164,12 @@ assembler knows and the callee is not one of those.
 it has drifted to by then. `examples/strlen.mil` is written this way.
 
 ```
-.ebb sl_loop(count, p)              ; the entry values get names too
+.ebb sl_loop(last, p, count)                ; the entry values get names too
+    a0  con   1 -> one                      ; the `add` beside it sees it
+    a1  add   %count, %one -> count1
     m   load  %p, 0, 1, zero, 3 -> byte
-    a0  con   1 -> one
 
-    a0  add   %count, %one -> count1
-    a1  add   %p, %one -> p1
+    a0  add   %p, %one -> p1
 ```
 
 Notation only: no scheduling, no allocation, no reordering, and the same
@@ -175,8 +177,9 @@ bytes out. Names mix freely with raw `bN`, and a name is scoped to its EBB,
 so the checker can name which of the three things bit you —
 
 ```
-bad.mil:8: error[E1]: `%byte` is dropped by this same bundle; every read sees
-the belt as it stood at bundle entry; live here: %count %p
+bad.mil:9: error[E1]: `%count1` is dropped by this same bundle, too late to be
+read here: ALU ops and loads see the bundle's constants, not its other results;
+live here: %one %count %p
 bad.mil:7: error[E1]: `%hi` fell off the belt 1 bundle(s) ago; live here: %lo
 ```
 
@@ -190,19 +193,40 @@ position on purpose.
 1. **Every drop renumbers the belt.** Two ALU ops in one bundle drop in slot
    order, so `a0`'s result ends up *above* `a1`'s: after `a0 con 3` and
    `a1 con 4` you have `b0=4, b1=3`.
-2. **Nothing in a bundle can see anything else in that bundle.** All reads
-   observe the belt at bundle entry. The exception is `conform`/`rescue`,
-   which read the belt *after* this bundle's drops.
+2. **The ops of a bundle do not all read the same belt.** They run in phases.
+   First come the bundle's constants. ALU ops and loads read the belt with
+   those already on it. Stores, spills and slot F read it last, when
+   everything that lands in this bundle has landed. So the same value can be
+   `b3` in slot `a0` and `b5` in slot `m`. The next section has an example.
 3. **Results land when their time is up, also after a branch.** A `mul` is
    3 bundles, a load or a `div` is however many you asked for. What has
    not landed at a branch lands in the next block and moves the belt there.
    If only some ways into that block bring it, `mas` asks for a `retire`.
 
+### One bundle, several steps
+
+A bundle can compute something and use it at once:
+
+```
+.ebb count(left)
+    a0  con 1 -> one
+    a1  sub %left, %one -> left1    ; sees the constant beside it
+    f   brt %left1, count           ; sees the result of the subtraction
+```
+
+This is one bundle and takes one clock. On the Mill it is called *phasing*. It
+works because the steps of a bundle run one after another in the pipeline,
+while the next bundle is one step behind.
+
+An ALU op cannot use the result of the other ALU op in its bundle, and a store
+cannot see what a `call` in its bundle returns. The full rule is in
+[`docs/ISA.md`](docs/ISA.md).
+
 ### Loops whose iterations overlap
 
 A loop does not have to finish one iteration before it starts the next.
 `memcpy_pipelined.mil` copies a byte every 2 bundles, where `memcpy.mil` needs
-6, because it stores one byte while the next one is loading:
+5, because it stores one byte while the next one is loading:
 
 ```
 .ebb mp_loop(dst, src, left, one)
@@ -296,7 +320,7 @@ Full rules in PRD §8.6; the Mill sources they follow are in `MILL-NOTES.md` §3
 | `miss.mil` | loads from the DRAM in the background, and a call in front of them |
 | `strlen.mil` | a loop, `conform` on the back edge |
 | `arraysum.mil` | the same shape reshaped with `rescue` instead |
-| `memcpy.mil` | load deferred 4 bundles inside a 6-bundle body, no spills |
+| `memcpy.mil` | load deferred 4 bundles inside a 5-bundle body, no spills |
 | `memcpy_pipelined.mil` | the same copy at 2 bundles per byte: iterations overlap, `retire` starts the loop |
 | `divmod.mil` | a function returning two results |
 | `fib.mil` | recursive `fib(20)`, plus decimal printing written by hand |
@@ -375,9 +399,10 @@ belt-8 variant is a parameter change rather than a fork.
 Millet, and compares what they print. `hw/README.md` has the tests of the
 hardware.
 
-`millet-sim/tests/semantics.rs` covers the rules the PRD flags as subtle:
-post-drop reshape numbering, drop ordering, the store/load window, frame-local
-latency across a call, and machine-enforced belt truncation at edges.
+`millet-sim/tests/semantics.rs` covers the rules the PRD flags as subtle: what
+each op of a bundle sees of the others, post-drop reshape numbering, drop
+ordering, the store/load window, frame-local latency across a call, and
+machine-enforced belt truncation at edges.
 
 ## Where this deviates from PRD.md, and why
 
@@ -388,10 +413,9 @@ These came up while building; they are the interesting things to argue about.
   column next to `add = 1`, which only works if the scales match; the "retires
   at +4" comment in §9.2 reads the other way. One convention had to win.
 - **Check E2 rejects an edge that delivers *too few* values, and accepts one
-  that delivers more.** The standard loop idiom leaves the branch condition
-  sitting just above the carried set — the reshape must happen in the bundle
-  *before* the branch, so the condition cannot be anywhere else — and
-  truncation at entry is machine-enforced anyway (§4). Warning on it would
+  that delivers more.** A loop often leaves more on the belt than the next pass
+  needs, such as the branch condition — and truncation at entry is
+  machine-enforced anyway (§4). Warning on it would
   have fired on every loop in `examples/`.
 - **Check E4 is the decidable half of what §9.3 asks for.** "No read of a
   position occupied by an in-flight result" is not decidable in general: when
@@ -401,10 +425,10 @@ These came up while building; they are the interesting things to argue about.
   reached yet while something is in flight, which is the shape the bug takes
   at the top of an EBB or with a short live prefix. The general case needs the
   symbolic layer of §9.2.
-- **Stores and spills are applied between the M and F slots**, not literally
-  at bundle end. This is invisible except when the same bundle also contains a
-  `call` or a `sys`, where the alternative is a callee that cannot see a store
-  the caller just issued. Loads and fills still sample at issue, so the
+- **Stores and spills are applied before slot F**, not literally at bundle
+  end. This is invisible except when the same bundle also contains a `call` or
+  a `sys`, where the alternative is a callee that cannot see a store the caller
+  just issued. Loads and fills still sample at issue, so the
   store→load and spill→fill hazard windows of §8.2/§8.3 are unaffected.
 - **Empty bundles are written `a0 nop`.** A blank line is a bundle separator,
   so it cannot also denote a bundle. `nop` encodes to the all-zero word, so
@@ -417,6 +441,6 @@ layer (§9.2) — that one is gated on writing enough raw-offset code to know wh
 it should do. `examples/fib.mil` is the argument for it.
 
 `mview` holds the whole trace in memory and replays memory, scratch and output
-from the start on a backwards seek. `fib.mimg` is 175k bundles and 29MB of
+from the start on a backwards seek. `fib.mimg` is 66k bundles and 13MB of
 trace, which it loads in under a second; a program an order of magnitude longer
 would want snapshots, or a trace that records only what changed.

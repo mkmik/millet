@@ -6,7 +6,7 @@
 ; the machine changes — this file encodes byte-identically to the same program
 ; written `b0`, `b3`, `b5` — but nobody has to count.
 ;
-; The load is issued at the top of the body and used three bundles later, so
+; The branch is in the bundle the load lands in and tests the byte at once, so
 ; nothing is ever in flight across the back edge. memcpy_pipelined.mil shows a
 ; loop where that is not so.
 ;
@@ -19,7 +19,6 @@
 
 .func main(0) -> 0
     a0  con 0x1000 -> p
-
     f   call strlen, %p -> len
 
     f   sys 0                   ; exit(len)
@@ -28,24 +27,21 @@
 
 .func strlen(p) -> 1
     a0  con 0 -> count
+    f   conform %count, %p, %count          ; there is no last byte yet
                                 ; falls through into sl_loop, which is an edge
 
-.ebb sl_loop(count, p)
+; The values are in the order the body drops them, so it needs no `conform`.
+.ebb sl_loop(last, p, count)
+    a0  con   1 -> one                      ; the `add` beside it sees it
+    a1  add   %count, %one -> count1
     m   load  %p, 0, 1, zero, 3 -> byte     ; retires end of +2
-    a0  con   1 -> one
 
-    a0  add   %count, %one -> count1
-    a1  add   %p, %one -> p1
+    a0  add   %p, %one -> p1
 
-    a0  nop                                 ; the load lands here
+                                            ; the load lands here
+    f   brt   %byte, sl_loop                ; belt: byte, p1, count1, one, ...
 
-    f   conform %count1, %p1, %byte         ; carried pair, then the condition
-
-    f   brt %byte, sl_loop                  ; byte is truncated away on entry
-
-.ebb sl_done(count, p, term)
+.ebb sl_done(term, p, count)
     a0  con 1 -> one
-
-    a0  sub %count, %one -> len             ; the terminator was counted
-
+    a1  sub %count, %one -> len             ; the terminator was counted
     f   retn %len

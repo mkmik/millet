@@ -1,5 +1,5 @@
 ; memcpy_pipelined.mil — the copy loop of memcpy.mil with overlapped
-; iterations: 2 bundles per byte instead of 6.
+; iterations: 2 bundles per byte instead of 5.
 ;
 ; memcpy.mil loads a byte, waits for it, stores it and only then starts with
 ; the next one. Here every pass starts the load of one byte and stores the
@@ -40,14 +40,12 @@
     a1  con SRC -> src
 
     a0  con DST -> dst
-
     f   call memcpy, %len, %src, %dst
 
     a0  con LEN -> len
     a1  con DST -> ptr
 
     a0  con 1 -> fd                 ; belt: b0=fd b1=ptr b2=len
-
     f   sys 1
 
     f   retn
@@ -56,8 +54,7 @@
 
 .func memcpy(dst, src, n) -> 0
     a0  con 1 -> one
-
-    a0  add %n, %one -> left        ; passes to go
+    a1  add %n, %one -> left        ; passes to go
     f   conform %dst, %src, %left, %one
 
 .ebb mp_loop(dst, src, left, one)
