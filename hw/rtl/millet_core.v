@@ -32,14 +32,16 @@
 // The belt holds no values. It is 16 names of registers: an op gets a fresh
 // register at D, a drop shifts the names, conform and rescue permute them. The
 // registers are three banks of 64, one per result-producing slot (A0, A1, M),
-// so each bank has one writer.
+// so each bank has one writer. All results of a bundle get the same number in
+// their banks, so that D has one free number to find, not three. This text
+// calls the three registers of one number a row.
 //
-// A frame owns a run of registers in each bank. A call saves the 16 names and
-// the results in flight as one record and starts the callee's run after the
-// caller's; a return drops the callee's. Arguments and results are copied to
-// the other frame by whichever A slots the bundle leaves empty. When a bank is
-// full, the oldest frame's values go to block RAM (`spill`), and they come
-// back when a return reaches that frame (`restore`).
+// A frame owns a run of rows. A call saves the 16 names and the results in
+// flight as one record and starts the callee's run after the caller's; a return
+// drops the callee's. Arguments and results are copied to the other frame by
+// whichever A slots the bundle leaves empty. When the rows run out, the oldest
+// frame's values go to block RAM (`spill`), and they come back when a return
+// reaches that frame (`restore`).
 //
 // Branches are predicted at F. Y finds a misprediction and D goes back to the
 // state it had after the branch; that costs 5 clocks. A fault, a store and
@@ -395,7 +397,7 @@ module millet_core #(
     // results in flight that land two bundles after their issue, by how many
     // bundles ago that was: loads of delay 3 and fills, muls
     reg [2:1]        pm_v, pa_m0, pa_m1;
-    reg [2:1][5:0]   pm_t, pa_t0, pa_t1;
+    reg [2:1][5:0]   fl_t;                   // ... and their row, one for all slots
     // The others, by the bundle they land in: they are counted from the call,
     // and `due` is the number of the bundle after this one.
     reg [5:0]        due;
@@ -414,26 +416,29 @@ module millet_core #(
     reg [7:0]        lr_t;
     reg [8:1]        lr_oh;                  // which of the loads, if it is not a division
     reg              lr_d1;                  // the div is A1's
-    // registers: this frame's start, its size, and two that are free to use
-    reg [2:0][5:0]   st, ah, vh, f0p, f1p;   // vh: how far free registers were handed out
-    reg [2:0][4:0]   ap;                     // the next one to look at, counted from st
-    reg [2:0][5:0]   vp;                     // ... and which register that is
-    reg [2:0]        f0v, f0n, f1v, f1n;     // n: never used, using it makes the frame bigger
-    reg [2:0][6:0]   below;                  // registers of the callers, in the banks
+    // the rows. A frame starts at a multiple of four. st, seen, top and base count in fours.
+    reg [3:0]        st;                     // this frame's start
+    reg [4:0]        ap;                     // the next row to look at, counted from st
+    reg [3:0]        seen;                   // how much of the frame the search has been through
+    reg [5:0]        f0p, f1p;               // two rows that are free to use
+    reg              f0v, f1v;
+    reg              f0n, f1n;               // this frame never used it
+    reg [3:0]        top;                    // behind the last row this frame used: a callee starts there
     reg [DEPTH_AW-1:0] depth;
     reg [1:0]        xn;                     // this frame's declared result count
 
-    localparam FLW = 6+36 + 6 + 8+48+48 + 2+12+12+16+1;       // the results in flight
-    wire [FLW-1:0] fly = {pm_v, pa_m0, pa_m1, pm_t, pa_t0, pa_t1, due, ld_v, ld_n, ld_t, dq_v, dq_n, dq_t, dq_y, dq_1st};
-    localparam SW = 16+16+128 + FLW + 1+1+1+8+8+1 + 18*6+15+12 + 21 + DEPTH_AW + 2;
+    localparam FLW = 6+12 + 6 + 8+48+48 + 2+12+12+16+1;       // the results in flight
+    wire [FLW-1:0] fly = {pm_v, pa_m0, pa_m1, fl_t, due, ld_v, ld_n, ld_t, dq_v, dq_n, dq_t, dq_y, dq_1st};
+    localparam SW = 16+16+128 + FLW + 1+1+1+8+8+1 + 4+5+4+12+4+4 + DEPTH_AW + 2;
     wire [SW-1:0] state = {mv, ml, mt, fly,
                            lr_v, lr_more, lr_div, lr_t, lr_oh, lr_d1,
-                           st, ah, vh, vp, f0p, f1p, ap, f0v, f0n, f1v, f1n, below, depth, xn};
+                           st, ap, seen, f0p, f1p, f0v, f1v, f0n, f1n, top, depth, xn};
     reg  [SW-1:0] snap1, snap2, snap3;       // after the bundles in X, in Y and in Z
     always @(posedge clk) begin snap1 <= state; snap2 <= snap1; snap3 <= snap2; end
 
     // not brought back: only ever changed when nothing is speculative
     reg [DEPTH_AW-1:0] lo;                   // the oldest frame whose values are in the banks
+    reg [3:0]          base;                 // ... and where it starts
     reg [BK_AW-1:0]    bsp;                  // spill memory in use
     reg [1:0]          since;                // clocks since the last call, up to 2
 
@@ -453,9 +458,9 @@ module millet_core #(
     // read in R: the value is in Z then, and not in the registers yet.
     wire [EW:0]      own_e = !sent ? {1'b0, 2'd1, 9'd0} : {&age0, older(age0), 9'd0};
     wire [EW:0]      two_e = {&age2, older(age2), 9'd0};
-    wire [5:0][EW:0] ce = {own_e | {4'b0001, 2'd1, f0p[1]}, own_e | {4'b0001, 2'd0, f0p[0]},
-                           two_e | {4'b0001, 2'd2, pm_t[2]}, two_e | {4'b0001, 2'd1, pa_t1[2]},
-                           two_e | {4'b0001, 2'd0, pa_t0[2]}, {4'b0001, lr_t}};
+    wire [5:0][EW:0] ce = {own_e | {4'b0001, 2'd1, f0p}, own_e | {4'b0001, 2'd0, f0p},
+                           two_e | {4'b0001, 2'd2, fl_t[2]}, two_e | {4'b0001, 2'd1, fl_t[2]},
+                           two_e | {4'b0001, 2'd0, fl_t[2]}, {4'b0001, lr_t}};
     reg [6:0]  nd;                                    // how many, one bit per possible count
     reg [5:0][EW:0]    nl;                            // the new b0, b1, ...
     reg [15:0][EW:0]   ent, post;
@@ -553,7 +558,7 @@ module millet_core #(
         else if (rt_left != 0) rt_left <= rt_left - 1'b1;
 
     // ---- a caller's record ----
-    localparam RW = 16+16+128 + FLW + 1+1+1+8+8+1 + 18*6+15+12 + 2 + PCW;
+    localparam RW = 16+16+128 + FLW + 1+1+1+8+8+1 + 4+5+4+12+4+4 + 2 + PCW;
     reg [RW-1:0] rec_mem [0:(1<<DEPTH_AW)-1];
     reg [DEPTH_AW-1:0] ra;                            // the caller's, or the oldest frame's for a spill
     always @(posedge clk)
@@ -567,70 +572,70 @@ module millet_core #(
     wire [15:0][7:0] c_mt;
     wire [FLW-1:0]   c_fly;
     wire [2:1]       c_pm_v, c_pa_m0, c_pa_m1;
-    wire [2:1][5:0]  c_pm_t, c_pa_t0, c_pa_t1;
+    wire [2:1][5:0]  c_fl_t;
     wire [5:0]       c_due;
     wire [8:1]       c_ld_v;   wire [8:1][5:0]  c_ld_n, c_ld_t;
     wire [1:0]       c_dq_v;   wire [1:0][5:0]  c_dq_n, c_dq_t;   wire [1:0][8:1] c_dq_y;   wire c_dq_1st;
-    assign {c_pm_v, c_pa_m0, c_pa_m1, c_pm_t, c_pa_t0, c_pa_t1, c_due, c_ld_v, c_ld_n, c_ld_t,
+    assign {c_pm_v, c_pa_m0, c_pa_m1, c_fl_t, c_due, c_ld_v, c_ld_n, c_ld_t,
             c_dq_v, c_dq_n, c_dq_t, c_dq_y, c_dq_1st} = c_fly;
     wire             c_lr_v, c_lr_more, c_lr_div, c_lr_d1;
     wire [7:0]       c_lr_t;   wire [8:1]       c_lr_oh;
-    wire [2:0][5:0]  c_st, c_ah, c_vh, c_vp, c_f0p, c_f1p;
-    wire [2:0][4:0]  c_ap;
-    wire [2:0]       c_f0v, c_f0n, c_f1v, c_f1n;
+    wire [3:0]       c_st, c_nx;                      // c_nx: where its callee starts
+    wire [4:0]       c_ap;
+    wire [3:0]       c_seen;
+    wire [5:0]       c_f0p, c_f1p;
+    wire             c_f0v, c_f1v, c_f0n, c_f1n;
     wire [1:0]       c_xn;
     wire [PCW-1:0]   c_rpc;
     assign {c_mv, c_ml, c_mt, c_fly,
             c_lr_v, c_lr_more, c_lr_div, c_lr_t, c_lr_oh, c_lr_d1,
-            c_st, c_ah, c_vh, c_vp, c_f0p, c_f1p, c_ap, c_f0v, c_f0n, c_f1v, c_f1n, c_xn, c_rpc} = rec;
+            c_st, c_ap, c_seen, c_f0p, c_f1p, c_f0v, c_f1v, c_f0n, c_f1n, c_nx, c_xn, c_rpc} = rec;
 
     // the same, as they are after this bundle
     reg [15:0][7:0]  postt;  reg [15:0] postv;
     wire [2:1]       pm_vn  = {pm_v[1], mres && !mfar};
     wire [2:1]       pa_m0n = {pa_m0[1], a0md && !a0dv}, pa_m1n = {pa_m1[1], a1md && !a1dv};
-    wire [2:1][5:0]  pm_tn = {pm_t[1], f0p[2]}, pa_t0n = {pa_t0[1], f0p[0]}, pa_t1n = {pa_t1[1], f0p[1]};
+    wire [2:1][5:0]  fl_tn = {fl_t[1], f0p};
     // what is given d bundles lands in the d-1st after its own
     wire [8:1]       ld_vn = ld_l | ld_up;
     reg  [8:1][5:0]  ld_nn, ld_tn;
     wire [1:0]       dq_go = {a1dv, a0dv};
     wire [1:0]       dq_vn = dq_go | dq_v & ~{lr_v && lr_div && lr_d1, lr_v && lr_div && !lr_d1};
     wire [1:0][5:0]  dq_nn = {a1dv ? due + (w1[15:10] - 6'd2) : dq_n[1], a0dv ? due + (w0[15:10] - 6'd2) : dq_n[0]};
-    wire [1:0][5:0]  dq_tn = {a1dv ? f0p[1] : dq_t[1], a0dv ? f0p[0] : dq_t[0]};
+    wire [1:0][5:0]  dq_tn = {a1dv ? f0p : dq_t[1], a0dv ? f0p : dq_t[0]};
     reg  [1:0][8:1]  dq_yn;                           // a load of the same bundle is younger
     wire             dq_1stn = dq_go == 0 ? dq_1st : !a1dv;
     always @* begin
         for (int i = 1; i <= 8; i = i + 1) begin
             ld_nn[i] = !ld_up[i] ? ld_n[i] : i == 1 ? due + (wm[19:14] - 6'd2) : ld_n[(i + 6) % 8 + 1];
-            ld_tn[i] = !ld_up[i] ? ld_t[i] : i == 1 ? f0p[2] : ld_t[(i + 6) % 8 + 1];
+            ld_tn[i] = !ld_up[i] ? ld_t[i] : i == 1 ? f0p : ld_t[(i + 6) % 8 + 1];
             for (int j = 0; j < 2; j = j + 1)
                 dq_yn[j][i] = !(ld_up[i] && i == 1) && (dq_go[j] || (ld_up[i] ? dq_y[j][(i + 6) % 8 + 1] : dq_y[j][i]));
         end
     end
-    wire [FLW-1:0]   flyn = {pm_vn, pa_m0n, pa_m1n, pm_tn, pa_t0n, pa_t1n, due + 6'd1, ld_vn, ld_nn, ld_tn,
+    wire [FLW-1:0]   flyn = {pm_vn, pa_m0n, pa_m1n, fl_tn, due + 6'd1, ld_vn, ld_nn, ld_tn,
                              dq_vn, dq_nn, dq_tn, dq_yn, dq_1stn};
-    wire [2:0]       pop = {mres, a1r, a0r};          // registers this bundle's results take
-    reg [2:0][5:0]   ahn, cst;                        // the frame's size after them; a callee's start
-    // the free registers after a bundle that goes (G) and in a clock where none does (H)
-    localparam FW = 6+5+6+4 + 8+8;                    // vh, ap, vp, skips; two of valid, never used, which
-    reg [2:0][FW-1:0] fg, fh;
-    reg [2:0][5:0]   vhn, vpn, f0pn, f1pn;
-    reg [2:0][4:0]   apn;
-    reg [2:0]        f0vn, f0nn, f1vn, f1nn;
-    reg [2:0][3:0]   skn;
+    wire             pop = mres || a1r || a0r;        // it takes a row
+    // A callee also gets what is in reserve from there on. When the caller wants one
+    // of those rows again, the callee is gone.
+    wire [3:0]       next = pop && f0n ? f0p[5:2] + 4'd1 : top;
+    // the free rows after a bundle that goes (G) and in a clock where none does (H)
+    localparam FW = 2+1 + 5+4 + 8+8;                  // how many were found, the end of a round; ap, seen; two of valid, never used, which
+    reg [FW-1:0]     fg, fh;
+    wire [4:0]       apn;
+    wire [3:0]       seenn;
+    wire [5:0]       f0pn, f1pn;
+    wire             f0vn, f1vn, f0nn, f1nn;
+    assign {apn, seenn, f0vn, f0nn, f0pn, f1vn, f1nn, f1pn} = fg[FW-4:0];
     always @* begin
         for (int i = 0; i < 16; i = i + 1) begin
             postt[i] = post[i][7:0];
             postv[i] = post[i][8];
         end
-        for (int i = 0; i < 3; i = i + 1) begin
-            ahn[i] = ah[i] + {5'd0, pop[i] && f0n[i]};
-            cst[i] = st[i] + ahn[i];
-            {vhn[i], apn[i], vpn[i], skn[i], f0vn[i], f0nn[i], f0pn[i], f1vn[i], f1nn[i], f1pn[i]} = fg[i];
-        end
     end
     wire [RW-1:0] rec_w = {postv, postl, postt, flyn,
                            ln_v, ln_more, ln_div, ln_t, ln_ohn, ln_d1,
-                           st, ahn, vhn, vpn, f0pn, f1pn, apn, f0vn, f0nn, f1vn, f1nn, xn, ir_pc + 1'b1};
+                           st, apn, seenn, f0pn, f1pn, f0vn, f1vn, f0nn, f1nn, next, xn, ir_pc + 1'b1};
     // Written a clock late: by then a branch two bundles before it has resolved.
     // (On a wrong path, a return and then a call would overwrite a live record.)
     reg              rec_we;
@@ -646,37 +651,38 @@ module millet_core #(
         end
     end
     // What a return has to know early, read a clock ahead: where it goes, and
-    // whether the caller has free registers for the results.
-    localparam CW = 3 + PCW;
+    // whether the caller has a free row for the results.
+    localparam CW = 1 + PCW;
     (* ram_style = "distributed" *) reg [CW-1:0] cs_mem [0:(1<<DEPTH_AW)-1];
-    reg [2:0]        f0v_q;                           // two of bank 0, one of bank 1
-    wire [2:0]       cs_f;
+    reg              f0v_q;
+    wire             cs_f;
     wire [PCW-1:0]   cs_pc;
-    reg              cs_full;                         // no register for a result of the bundle now in D
+    reg              cs_full;                         // no row for the results of the bundle now in D
     reg [PCW-1:0]    cs_rpc;
     reg              resident;                        // the caller's values are in the banks
     wire [DEPTH_AW-1:0] rb = ra - 1'b1;
     assign {cs_f, cs_pc} = fin_ret ? cs_mem[rb] : cs_mem[ra];
     always @(posedge clk) begin
-        f0v_q <= {f0vn[1], f1vn[0], f0vn[0]};
+        f0v_q <= f0vn;
         cs_rpc <= cs_pc;
-        cs_full <= (~cs_f & (ir_take ? {qmv1, qcr && qc == 2'd3, qmv0} : {ir_u1, ir_u0b, ir_u0})) != 0;
+        cs_full <= !cs_f && (ir_take ? qmv0 || qmv1 : ir_u0 || ir_u1);
         resident <= fin_call || lo != (fin_ret || ds == D_POP ? ra : depth);
     end
 
     // ---- copies to the other frame ----
     // The first goes through A0 (or A1 when only that is empty), the second
-    // through A1, the third through A0 again.
-    wire [5:0]  dst0 = fk_ret ? (ir_3rd ? c_f1p[0] : c_f0p[0]) : cst[0] + {5'd0, ir_3rd};
-    wire [5:0]  dst1 = fk_ret ? c_f0p[1] : cst[1];
+    // through A1, the third through A0 again. The first two share a row. A return with
+    // three goes the slow way: the first two could land where the third still is.
+    wire [5:0]  dst0 = fk_ret ? c_f0p : {next, 1'b0, ir_3rd};
+    wire [5:0]  dst1 = fk_ret ? c_f0p : {next, 2'd0};
     reg  [1:0]  cg;                                                  // age of the two made earlier
     always @(posedge clk) cg <= d_pre ? 2'd1 : older(cg);
     wire [1:0]  xage = ir_3rd ? older(cg) : 2'd1;
     reg [2:0][EW-1:0] cop;                                           // the copies, first to last
     always @* begin
-        cop[0] = {xage, 1'b1, 1'b0, ir_alt, ir_alt ? (fk_ret ? c_f0p[1] : cst[1]) : (fk_ret ? c_f0p[0] : cst[0])};
-        cop[1] = {xage, 1'b1, 2'd1, fk_ret ? c_f0p[1] : cst[1]};
-        cop[2] = {2'd1, 1'b1, 2'd0, fk_ret ? c_f1p[0] : cst[0] + 6'd1};
+        cop[0] = {xage, 1'b1, 1'b0, ir_alt, dst1};
+        cop[1] = {xage, 1'b1, 2'd1, dst1};
+        cop[2] = {2'd1, 1'b1, 2'd0, next, 2'd1};
         for (int i = 0; i < 16; i = i + 1) begin
             argm[i] = NOENT;
             retm[i] = {2'd0, c_mv[i], c_mt[i]};
@@ -685,11 +691,10 @@ module millet_core #(
             2'd0: ;
             2'd1: begin argm[0] = cop[0]; retm[0] = cop[0]; end
             2'd2: begin argm[1] = cop[0]; retm[1] = cop[0]; argm[0] = cop[1]; retm[0] = cop[1]; end
-            2'd3: begin argm[2] = cop[0]; retm[2] = cop[0]; argm[1] = cop[1]; retm[1] = cop[1];
-                        argm[0] = cop[2]; retm[0] = cop[2]; end
+            2'd3: begin argm[2] = cop[0]; argm[1] = cop[1]; argm[0] = cop[2]; end
         endcase
         for (int i = 0; i < 16; i = i + 1)
-            for (int j = 1; j <= 3; j = j + 1)
+            for (int j = 1; j <= 2; j = j + 1)
                 if (ir_n == j && i >= j) retm[i] = {2'd0, c_mv[(i-j) & 15], c_mt[(i-j) & 15]};
     end
     wire [15:0] retl = c_ml << ir_n | mask({3'd0, ir_n});
@@ -703,7 +708,7 @@ module millet_core #(
     reg         lr_bg;                                               // lr's register waits for a load that was put off
     wire        lr_wait  = lr_dv && div_act || lr_bg && bg_act;
     reg         zeroing;
-    reg         tight;                                               // some bank has no room for a callee
+    reg         tight;                                               // there is no room for a callee
     wire [7:0]  call_f   = ir_cis ? ir_cf : ir_tst == 2'd1 ? F_CRANGE : ir_tst == 2'd2 ? F_ARITY : 8'd0;
     wire        ret0     = fk_ret && depth == 0;                     // the program's end
     wire        ret_bad  = fk_ret && depth != 0 && wf[23:22] != xn;
@@ -712,8 +717,8 @@ module millet_core #(
     wire        last     = ret0 || ret_bad || call_bad || fk_halt || fk_br && ir_tst != 0;
 
     wire        ret_new  = fk_ret && !ir_sret;
-    wire        ret_slow = !resident || div_mine || bg_mine || cs_full;
-    wire        no_reg   = (pop & ~f0v) != 0 || fk_sys && !f1v[0];
+    wire        ret_slow = !resident || div_mine || bg_mine || cs_full || ir_n3;
+    wire        no_reg   = pop && !f0v || fk_sys && !f1v;
     wire        stall    = no_reg || ir_dv && div_act && !sent || lr_wait || jam || ir_mls && zeroing || fk_call && tight
                          || ret_new && (ret_slow || since != 2'd2);
 
@@ -750,8 +755,8 @@ module millet_core #(
     wire fin_seq  = fin && (fk_sys || ir_sret);                      // the rest is a sequence of steps
     wire ret_mis  = fin_ret && !(f_v && f_pc == cs_rpc);
     always @(posedge clk)
-        // counts what the bundle in D may add to it
-        tight <= below[0] + {1'b0, ahn[0]} > 7'd57 || below[1] + {1'b0, ahn[1]} > 7'd57 || below[2] + {1'b0, ahn[2]} > 7'd57;
+        // a callee needs four rows, and a call that is not in D yet, or has no row yet, may add four
+        tight <= next == base || next + 4'd1 == base && (!ir_v || !fk_call || no_reg);
 
     wire drop1;                                                      // drop one value: lr or a sys or slow result
     wire step_done;                                                  // a sequence of steps is over
@@ -863,88 +868,75 @@ module millet_core #(
         end
     end
 
-    // ---- free registers: look at two per bank and clock ----
-    // A register is free if the frame never used it, or if nothing names it:
-    // not the belt, not a result in flight, not the two already found.
-    // The two are p, where the search is, and p+1 if p is even. They differ in
-    // the lowest bit only, so one comparison of the others does for both. From
-    // an odd p the search looks at that one alone, and is on an even one then.
-    reg [2:0]      fresh, vok, inuse;
-    reg [2:0]      fresh2, vok2, inuse2, look2;      // the same for p+1; whether to look at it at all
-    reg [2:0][3:0] skips;                            // found in use, this time round
-    // which of the two a name is, if v says it is one: {p+1, p}
-    function [1:0] names(input v, input [5:0] name, input [5:0] p);
-        names = {2{v && name[5:1] == p[5:1]}} & {name[0], name[0] == p[0]};
+    // ---- free rows: look at up to four per clock ----
+    // A row is free if nothing names a register in it: not the belt, not a result in
+    // flight, not the two already found. The search looks at a group of four, whose
+    // numbers differ in the last two bits only. So each name is compared once, and its
+    // last two bits say which of the four is in use.
+    wire [3:0] grp    = st + {1'b0, ap[4:2]};
+    wire       fresh  = {1'b0, ap[4:2]} == seen;       // no result has ever been there
+    wire       vblock = fresh && ap[1:0] == 0 && grp == base && lo != depth;     // only a spill can help
+    wire       starved = vblock && (pop && !f0v || fk_sys && !f1v);
+    reg [3:0]  inuse;
+    wire [3:0] pend4;                                // `pend` of the four
+    reg        want;                                 // a bundle had to wait for a row in this round
+    reg [1:0]  got;                                  // how many this round found, up to 3
+    function [3:0] names(input v, input [5:0] name, input [3:0] four);
+        names = {3'd0, v && name[5:2] == four} << name[1:0];
     endfunction
     always @* begin
-        for (int i = 0; i < 3; i = i + 1) begin
-            {inuse2[i], inuse[i]} = names(f0v[i], f0p[i], vp[i]) | names(f1v[i], f1p[i], vp[i]);
-            for (int j = 0; j < 16; j = j + 1)
-                {inuse2[i], inuse[i]} = {inuse2[i], inuse[i]} | names(mv[j] && mt[j][7:6] == i[1:0], mt[j][5:0], vp[i]);
-            if (i == 2) begin
-                for (int j = 1; j <= 2; j = j + 1) {inuse2[i], inuse[i]} = {inuse2[i], inuse[i]} | names(pm_v[j], pm_t[j], vp[i]);
-                for (int j = 1; j <= 8; j = j + 1) {inuse2[i], inuse[i]} = {inuse2[i], inuse[i]} | names(ld_v[j], ld_t[j], vp[i]);
-                // a load that was put off, and pushed out by a younger one
-                if (bg_act && pend[vp[2]])              inuse[i]  = 1;
-                if (bg_act && pend[{vp[2][5:1], 1'b1}]) inuse2[i] = 1;
-            end
-            for (int j = 1; j <= 2; j = j + 1) begin
-                if (i == 0) {inuse2[i], inuse[i]} = {inuse2[i], inuse[i]} | names(pa_m0[j], pa_t0[j], vp[i]);
-                if (i == 1) {inuse2[i], inuse[i]} = {inuse2[i], inuse[i]} | names(pa_m1[j], pa_t1[j], vp[i]);
-            end
-            if (i < 2) {inuse2[i], inuse[i]} = {inuse2[i], inuse[i]} | names(dq_v[i & 1], dq_t[i & 1], vp[i]);
-            fresh[i]  = {1'b0, ap[i]} == vh[i];
-            fresh2[i] = fresh[i] || {1'b0, ap[i]} + 6'd1 == vh[i];
-            vok[i]    = fresh[i]  ? below[i] + {2'd0, ap[i]} < 7'd64 : !inuse[i];
-            vok2[i]   = fresh2[i] ? below[i] + {2'd0, ap[i]} < 7'd63 : !inuse2[i];
-            // Not across the end of a round of 16. And if there is no room for p+1, the search
-            // stops in front of it, so that vblock sees it in the next clock.
-            look2[i]  = !vp[i][0] && ap[i][3:0] != 4'd15 && !(fresh[i] && !vok[i]) && !(fresh2[i] && !vok2[i]);
-        end
+        inuse = names(f0v, f0p, grp) | names(f1v, f1p, grp);
+        for (int j = 0; j < 16; j = j + 1) inuse = inuse | names(mv[j], mt[j][5:0], grp);
+        for (int j = 1; j <= 8; j = j + 1) inuse = inuse | names(ld_v[j], ld_t[j], grp);
+        for (int j = 1; j <= 2; j = j + 1) inuse = inuse | names(pm_v[j] || pa_m0[j] || pa_m1[j], fl_t[j], grp);
+        for (int j = 0; j < 2; j = j + 1)  inuse = inuse | names(dq_v[j], dq_t[j], grp);
+        // a load that was put off, and pushed out by a younger one
+        if (bg_act) inuse = inuse | pend4;
     end
-    wire [2:0] vblock = fresh & ~vok;                // only a spill can help
-    wire       starved = (pop & ~f0v & vblock) != 0 || fk_sys && !f1v[0] && vblock[0];
 
     // The two found and the search for more, after n of the two are used.
-    // isnew, ok: p was never used, can be taken; isnew2, ok2: p+1.
-    function [FW-1:0] refill(input n, input [7:0] f0, input [7:0] f1, input [5:0] v, input [4:0] a, input [5:0] p,
-                             input [3:0] sk, input [5:0] start, input isnew, input ok, input block,
-                             input both, input isnew2, input ok2);
+    // It goes round and round in the rows it has been through, at least 8. At the end of
+    // a round it goes on to four new ones instead if `grow` says so.
+    function [1:0] which(input [3:0] one);
+        which = {one[3] || one[2], one[3] || one[1]};
+    endfunction
+    function [FW-1:0] refill(input n, input [7:0] f0, input [7:0] f1, input [4:0] a, input [3:0] sn,
+                             input [3:0] four, input [3:0] ok, input isnew, input block, input grow);
         reg [7:0] g0, g1;
-        reg       two, done, wrap;                   // goes on by two; to the end of a round of 16; and back to the start
-        reg [3:0] sk1, sk2;
+        reg [3:0] can, one, rest, two, ng, sg;
+        reg       on, last;
+        reg [1:0] at;
         begin
-            g0 = n ? f1 : f0;
-            g1 = {f1[7] && !n, f1[6:0]};
-            two  = both && (!g0[7] || !ok);          // with room for one only, p+1 is not looked at if p is free
-            sk1  = sk + {3'd0, !ok && !(&sk)};
-            sk2  = sk1 + {3'd0, !ok2 && !(&sk1)};
-            done = a[3:0] == 4'd15 || two && a[3:0] == 4'd14;
-            // round and round in 16 registers, or in 32 if many of 16 are in use
-            wrap = done && !a[4] && v <= 6'd16 && (two ? isnew2 || sk1 < 4'd6 : isnew || sk < 4'd6);
-            if (g1[7]) refill = {v, a, p, sk, g0, g1};
-            else begin
-                if (ok && !g0[7]) g0 = {1'b1, isnew, p};
-                else if (ok)      g1 = {1'b1, isnew, p};
-                if (two && ok2 && !g0[7]) g0 = {1'b1, isnew2, p[5:1], 1'b1};
-                else if (two && ok2)      g1 = {1'b1, isnew2, p[5:1], 1'b1};
-                refill = {v + {5'd0, ok && isnew} + {5'd0, two && ok2 && isnew2},
-                          block ? a : wrap ? 5'd0 : two ? a + 5'd2 : a + 5'd1,
-                          block ? p : wrap || done && a[4] ? start : two ? p + 6'd2 : p + 6'd1,
-                          block ? sk : done ? 4'd0 : two ? sk2 : sk1, g0, g1};
-            end
+            g0   = n ? f1 : f0;
+            g1   = {f1[7] && !n, f1[6:0]};
+            can  = ok & (4'b1111 << a[1:0]);
+            one  = can & (~can + 4'd1);              // the first of them, and the second
+            rest = can & ~one;
+            two  = rest & (~rest + 4'd1);
+            at   = which(g0[7] ? one : two);         // the last one there is a place for
+            on   = (g0[7] ? one == 0 : two == 0) || &at;     // the next group is up
+            ng   = {1'b0, a[4:2]} + 4'd1;
+            sg   = isnew && on ? ng : sn;
+            last = on && ng == sg && ng >= 4'd2;     // that was all of them, and at least 8
+            if (g1[7] || block) refill = {2'd0, 1'b0, a, sn, g0, g1};
+            else refill = {g0[7] ? {1'b0, one != 0} : {two != 0, one != 0 && two == 0}, last,
+                           !on ? {a[4:2], at + 2'd1} : last && !grow ? 5'd0 : {ng[2:0], 2'd0}, sg,
+                           g0[7] ? g0 : {one != 0, isnew, four, which(one)},
+                           g0[7] ? {one != 0, isnew, four, which(one)} : {two != 0, isnew, four, which(two)}};
         end
     endfunction
-    wire [2:0] popx = ds == D_RES ? 3'b001 : pop;    // a step's own result
-    always @* for (int b = 0; b < 3; b = b + 1) begin
-        fg[b] = refill(popx[b], {f0v[b], f0n[b], f0p[b]}, {f1v[b], f1n[b], f1p[b]}, vh[b], ap[b], vp[b], skips[b],
-                       st[b], fresh[b], vok[b], vblock[b], look2[b], fresh2[b], vok2[b]);
-        fh[b] = refill(1'b0, {f0v[b], f0n[b], f0p[b]}, {f1v[b], f1n[b], f1p[b]}, vh[b], ap[b], vp[b], skips[b],
-                       st[b], fresh[b], vok[b], vblock[b], look2[b], fresh2[b], vok2[b]);
+    wire popx = ds == D_RES || pop;                  // a step's own result
+    wire grow = want || got != 2'd3;                 // this round found too few
+    always @* begin
+        fg = refill(popx, {f0v, f0n, f0p}, {f1v, f1n, f1p}, ap, seen, grp, ~inuse, fresh, vblock, grow);
+        fh = refill(1'b0, {f0v, f0n, f0p}, {f1v, f1n, f1p}, ap, seen, grp, ~inuse, fresh, vblock, grow);
     end
+    wire          takes = fin || ds == D_RES && f0v;
+    wire [FW-1:0] fnx   = takes ? fg : fh;
+    wire [2:0]    got_n = {1'b0, got} + {1'b0, fnx[FW-1 -: 2]};
 
     // ---- the state's next value ----
-    wire [EW-1:0] drop_e = ds == D_RES ? {2'd0, 1'b1, 2'd0, f0p[0]} : {2'd0, ds == D_LRX, lr_t};
+    wire [EW-1:0] drop_e = ds == D_RES ? {2'd0, 1'b1, 2'd0, f0p} : {2'd0, ds == D_LRX, lr_t};
     // what the belt becomes if it changes
     reg [15:0][EW-1:0] belt_n;
     reg [15:0]         ml_n;
@@ -970,11 +962,10 @@ module millet_core #(
         lr_dv <= lr_v && lr_div;
         lr_bg <= lr_v && !lr_div && pend[lr_t[5:0]];
 
-        for (int b = 0; b < 3; b = b + 1) begin
-            {vh[b], ap[b], vp[b], skips[b], f0v[b], f0n[b], f0p[b], f1v[b], f1n[b], f1p[b]}
-                <= fin || ds == D_RES && f0v[0] ? fg[b] : fh[b];
-            if ((fin || ds == D_RES && f0v[0]) && popx[b] && f0n[b]) ah[b] <= ah[b] + 1'b1;
-        end
+        {ap, seen, f0v, f0n, f0p, f1v, f1n, f1p} <= fnx[FW-4:0];
+        got  <= fnx[FW-3] ? 2'd0 : got_n[2] ? 2'd3 : got_n[1:0];
+        want <= !fnx[FW-3] && (want || ir_ok && (popx && !f0v || fk_sys && !f1v));
+        if (takes && popx && f0n) top <= f0p[5:2] + 4'd1;
 
         if (belt_we) begin
             for (int i = 0; i < 16; i = i + 1) {ma[i], mv[i], mt[i]} <= belt_n[i];
@@ -994,7 +985,7 @@ module millet_core #(
         end
 
         if (fin) begin
-            {pm_v, pa_m0, pa_m1, pm_t, pa_t0, pa_t1, due, ld_v, ld_n, ld_t, dq_v, dq_n, dq_t, dq_y, dq_1st} <= flyn;
+            {pm_v, pa_m0, pa_m1, fl_t, due, ld_v, ld_n, ld_t, dq_v, dq_n, dq_t, dq_y, dq_1st} <= flyn;
             age1 <= sent ? older(age0) : 2'd1;
             age2 <= older(age1);
         end
@@ -1004,61 +995,49 @@ module millet_core #(
             since <= 0;
             depth <= ds == D_BOOT ? 0 : depth + 1'b1;
             xn <= ir_tnres;
-            for (int b = 0; b < 3; b = b + 1) begin
-                // the first two registers after the arguments are free
-                st[b]    <= ds == D_BOOT ? 6'd0 : cst[b];
-                below[b] <= ds == D_BOOT ? 7'd0 : below[b] + {1'b0, ahn[b]};
-                ah[b]    <= nargs(b);
-                vh[b]    <= nargs(b) + 6'd2;
-                ap[b]    <= nargs(b) + 6'd2;
-                f0p[b]   <= (ds == D_BOOT ? 6'd0 : cst[b]) + nargs(b);
-                f1p[b]   <= (ds == D_BOOT ? 6'd1 : cst[b] + 6'd1) + nargs(b);
-                vp[b]    <= (ds == D_BOOT ? 6'd2 : cst[b] + 6'd2) + nargs(b);
-            end
-            f0v <= 3'b111; f0n <= 3'b111; f1v <= 3'b111; f1n <= 3'b111;
-            skips <= 0;
+            // the first two rows after the arguments are free
+            st   <= ds == D_BOOT ? 4'd0 : next;
+            ap   <= {3'd0, nrow} + 5'd2;
+            seen <= {3'd0, nrow[1]};
+            f0p  <= {ds == D_BOOT ? 4'd0 : next, nrow};
+            f1p  <= {ds == D_BOOT ? 4'd0 : next, nrow + 2'd1};
+            {f0v, f1v, f0n, f1n} <= 4'b1111;
+            top  <= ds == D_BOOT ? 4'd1 : next + 4'd1;
+            want <= 0; got <= 2'd3;
         end
         if (fin_ret || ds == D_POP) begin
-            {pm_v, pa_m0, pa_m1, pm_t, pa_t0, pa_t1, due, ld_v, ld_n, ld_t, dq_v, dq_n, dq_t, dq_y, dq_1st} <= c_fly;
+            {pm_v, pa_m0, pa_m1, fl_t, due, ld_v, ld_n, ld_t, dq_v, dq_n, dq_t, dq_y, dq_1st} <= c_fly;
             lr_dv <= c_lr_v && c_lr_div;
             lr_bg <= c_lr_v && !c_lr_div;            // may be: a clock later it is right
             {lr_v, lr_more, lr_div, lr_t, lr_oh, lr_d1} <= {c_lr_v, c_lr_more, c_lr_div, c_lr_t, c_lr_oh, c_lr_d1};
             age1 <= 0; age2 <= 0;
             depth <= depth - 1'b1;
             xn <= c_xn;
-            st <= c_st; vh <= c_vh; ap <= c_ap; vp <= c_vp;
-            {f1p, f1n} <= {c_f1p, c_f1n};
-            for (int b = 0; b < 3; b = b + 1) begin
-                below[b] <= below[b] - {1'b0, c_ah[b]};
-                if (ds == D_POP || nres(b) == 0) begin
-                    f0v[b] <= c_f0v[b]; f0n[b] <= c_f0n[b]; f0p[b] <= c_f0p[b]; f1v[b] <= c_f1v[b];
-                    ah[b] <= c_ah[b];
-                end else begin
-                    f0v[b] <= c_f1v[b] && nres(b) == 1; f0n[b] <= c_f1n[b]; f0p[b] <= c_f1p[b]; f1v[b] <= 1'b0;
-                    ah[b] <= c_ah[b] + {5'd0, c_f0n[b]} + {5'd0, c_f1n[b] && nres(b) == 2};
-                end
+            st <= c_st; ap <= c_ap; seen <= c_seen; top <= c_nx;
+            f1p <= c_f1p; f1n <= c_f1n;
+            {f0v, f0n, f0p, f1v} <= {c_f0v, c_f0n, c_f0p, c_f1v};
+            if (ds != D_POP && nrow != 0) begin      // the results are in the first of the two
+                {f0v, f0n, f0p, f1v} <= {c_f1v, c_f1n, c_f1p, 1'b0};
+                if (c_f0n) top <= c_f0p[5:2] + 4'd1;
             end
-            skips <= 0;
+            want <= 0; got <= 2'd3;
         end
-        if (ds == D_SPILL3) for (int b = 0; b < 3; b = b + 1) below[b] <= below[b] - {1'b0, c_ah[b]};
-        if (ds == D_REST2)  for (int b = 0; b < 3; b = b + 1) below[b] <= {1'b0, c_ah[b]};
+        if (ds == D_BOOT)   base <= 0;
+        if (ds == D_SPILL3) base <= c_nx;
+        if (ds == D_REST2)  base <= c_st;
 
         if (rd_x) begin
-            {mv, ml, mt, pm_v, pa_m0, pa_m1, pm_t, pa_t0, pa_t1, due, ld_v, ld_n, ld_t, dq_v, dq_n, dq_t, dq_y, dq_1st,
+            {mv, ml, mt, pm_v, pa_m0, pa_m1, fl_t, due, ld_v, ld_n, ld_t, dq_v, dq_n, dq_t, dq_y, dq_1st,
              lr_v, lr_more, lr_div, lr_t, lr_oh, lr_d1,
-             st, ah, vh, vp, f0p, f1p, ap, f0v, f0n, f1v, f1n, below, depth, xn} <= snap3;
+             st, ap, seen, f0p, f1p, f0v, f1v, f0n, f1n, top, depth, xn} <= snap3;
             {lr_dv, lr_bg} <= 2'b11;                 // may be: a clock later they are right
             for (int i = 0; i < 16; i = i + 1) ma[i] <= 2'd0;    // by the time D runs again
             age1 <= 0; age2 <= 0;
-            skips <= 0;
+            want <= 0; got <= 2'd3;
         end
     end
-    function [5:0] nargs(input integer b);
-        nargs = ds == D_BOOT || b == 2 ? 6'd0 : b == 1 ? {5'd0, ir_u1} : {4'd0, ir_u0b, ir_u0 && !ir_u0b};
-    endfunction
-    function [1:0] nres(input integer b);
-        nres = b == 2 ? 2'd0 : b == 1 ? {1'b0, ir_u1} : {ir_u0b, ir_u0 && !ir_u0b};
-    endfunction
+    // rows for what a call or return copies
+    wire [1:0] nrow = ds == D_BOOT ? 2'd0 : {ir_u0b, (ir_u0 || ir_u1) && !ir_u0b};
 
     // ==== the sequences of steps ================================================
     wire        pipe_empty = !r_v && !x_v && !y_v && !z_v;
@@ -1111,9 +1090,9 @@ module millet_core #(
         wt = 0;
         for (int i = 0; i < 16; i = i + 1) if (wsel[i])      wt = wt | c_mt[i];
         for (int i = 1; i <= 8; i = i + 1) if (wsel[15 + i]) wt = wt | {2'd2, c_ld_t[i]};
-        for (int i = 1; i <= 2; i = i + 1) if (wsel[23 + i]) wt = wt | {2'd2, c_pm_t[i]};
-        for (int i = 1; i <= 2; i = i + 1) if (wsel[25 + i]) wt = wt | {2'd0, c_pa_t0[i]};
-        for (int i = 1; i <= 2; i = i + 1) if (wsel[27 + i]) wt = wt | {2'd1, c_pa_t1[i]};
+        for (int i = 1; i <= 2; i = i + 1) if (wsel[23 + i]) wt = wt | {2'd2, c_fl_t[i]};
+        for (int i = 1; i <= 2; i = i + 1) if (wsel[25 + i]) wt = wt | {2'd0, c_fl_t[i]};
+        for (int i = 1; i <= 2; i = i + 1) if (wsel[27 + i]) wt = wt | {2'd1, c_fl_t[i]};
         for (int i = 0; i < 2; i = i + 1)  if (wsel[30 + i]) wt = wt | {2'(i), c_dq_t[i]};
     end
     reg  [65:0] bk_mem [0:(1<<BK_AW)-1];
@@ -1130,7 +1109,7 @@ module millet_core #(
         bk_t  <= wt;
     end
 
-    assign drop1 = ds == D_LRX && !lr_wait || ds == D_RTP && rt_left != 0 || ds == D_RES && f0v[0];
+    assign drop1 = ds == D_LRX && !lr_wait || ds == D_RTP && rt_left != 0 || ds == D_RES && f0v;
     assign step_done = ds == D_END;
     wire   s_more   = ds == D_READ && !s_gap && !scnt_0 && in_valid;
     wire   s_accept = s_more && s_in;
@@ -1166,7 +1145,7 @@ module millet_core #(
                 else if (fin) ds <= last ? D_HALT : fin_seq ? D_LAST : D_RUN;
                 // `tight` is a clock late. After a return it may still count what that frame had, so if no older
                 // frame has anything left to spill, wait: there is room.
-                else if (ir_ok && (starved || fk_call && tight && lo != depth)) ds <= D_SPILL;
+                else if (ir_ok && (starved || fk_call && next == base && lo != depth)) ds <= D_SPILL;
             // a retire: count what is missing, and drop Nones for it
             D_RTC: ds <= D_RTP;
             D_RTP: if (rt_left <= 4'd1) ds <= lr_more ? D_LRX : D_RUN;
@@ -1193,7 +1172,7 @@ module millet_core #(
             D_REST2: if (wk != 0) begin wk <= wk & ~w1h; bp <= bp + 1'b1; end
                 else if (!wsel_v && !bk_rv) begin lo <= depth - 1'b1; ds <= D_POP; end
             D_POP: begin sres <= sop0; ds <= ir_n == 0 ? D_END : D_RES; end
-            D_RES: if (f0v[0]) begin
+            D_RES: if (f0v) begin
                 rk <= rk + 1'b1;
                 sres <= rk == 2'd0 ? sop1 : sop2;
                 if (fk_sys || rk + 2'd1 == ir_n) ds <= D_END;
@@ -1380,9 +1359,9 @@ module millet_core #(
         r_we0  <= i_a0 && !(fk_ret && a0md) || i_mv0;
         r_we1  <= i_a1 && !(fk_ret && a1md) || i_mv1;
         r_wem  <= snd && mres;
-        r_t0   <= i_a0 ? f0p[0] : dst0;
-        r_t1   <= i_a1 ? f0p[1] : dst1;
-        r_tm   <= f0p[2];
+        r_t0   <= i_a0 ? f0p : dst0;
+        r_t1   <= i_a1 ? f0p : dst1;
+        r_tm   <= f0p;
         r_im0  <= w0[23:0];
         r_im1  <= w1[23:0];
         r_fuse <= dfuse;
@@ -1820,7 +1799,7 @@ module millet_core #(
     end
     reg         r_div, x_div, y_div;                 // there may be one in R, in X, in Y
     reg  [DEPTH_AW-1:0] div_dep;                     // the frame it belongs to
-    wire        res_we = ds == D_RES && f0v[0];
+    wire        res_we = ds == D_RES && f0v;
     wire        go0  = y_ok && y_we0 && y_dg0, go1 = y_ok && y_we1 && y_dg1;
     wire        both = y_d0 && !y_fuse;              // A1's waits for A0's
     wire        dv_ready = dv_run && !dv_busy;
@@ -1873,7 +1852,7 @@ module millet_core #(
     always @(posedge clk) begin
         if (z_we0) rf0[z_t0] <= zr0;
         else if (dw0 || res_we || bk_rv && bk_t[7:6] == 2'd0)
-            rf0[dw0 ? dv_t0 : res_we ? f0p[0] : bk_t[5:0]] <=
+            rf0[dw0 ? dv_t0 : res_we ? f0p : bk_t[5:0]] <=
                 dw0 ? {T_VAL, dv_r0 ? dv_r : dv_q} : res_we ? sres : bk_q;
         if (z_we1) rf1[z_t1] <= zr1;
         else if (dw1 || bk_rv && bk_t[7:6] == 2'd1)
@@ -1897,6 +1876,14 @@ module millet_core #(
         if (zm_we || dr_rv && !dr_rnar || bk_we2) rf2[rm_wa] <= zm_we ? zrm : dr_rv ? {T_VAL, dr_rq} : bk_q;
         if (zm_we || dr_rv || bk_we2) pend[rm_wa] <= zm_we && z_put;
     end
+    // once more, for the search: four rows at a time
+    generate for (g = 0; g < 4; g = g + 1) begin : pend_4
+        (* ram_style = "distributed" *) reg m [0:15];
+        integer i;
+        initial for (i = 0; i < 16; i = i + 1) m[i] = 1'b0;
+        always @(posedge aclk) if ((zm_we || dr_rv || bk_we2) && rm_wa[1:0] == g) m[rm_wa[5:2]] <= zm_we && z_put;
+        assign pend4[g] = m[grp];
+    end endgenerate
     reg  [DEPTH_AW-1:0] bg_dep;                      // the frame the youngest belongs to
     always @(posedge clk) begin
         if (snd_bg) bg_dep <= depth;

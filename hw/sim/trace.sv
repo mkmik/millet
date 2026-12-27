@@ -117,36 +117,27 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
     // Nothing may name one: a result that goes there would change a value that somebody still
     // needs, and no fault or stall would tell. Worked out here from the state alone, not with the
     // core's own `inuse`. It looks in every clock, also at bundles on a path that was guessed wrong.
-    function automatic logic named(int b, logic [5:0] t);
-        named = `C.lr_v && `C.lr_t == {2'(b), t};
-        for (int i = 0; i < 16; i++) named |= `C.mv[i] && `C.mt[i] == {2'(b), t};
-        if (b == 2) begin
-            for (int i = 1; i <= 2; i++) named |= `C.pm_v[i] && `C.pm_t[i] == t;
-            for (int i = 1; i <= 8; i++) named |= `C.ld_v[i] && `C.ld_t[i] == t;
-            // A bundle that takes several steps sends its load first and takes the register at its
-            // end. Until then f0p is still in reserve, and it is this load's: that is fine.
-            named |= `C.bg_act && `C.pend[t] && !(`C.sent && `C.mres && t == `C.f0p[2]);
-        end else begin
-            for (int i = 1; i <= 2; i++)
-                named |= b == 0 ? `C.pa_m0[i] && `C.pa_t0[i] == t : `C.pa_m1[i] && `C.pa_t1[i] == t;
-            named |= `C.dq_v[b[0]] && `C.dq_t[b[0]] == t;
-        end
+    function automatic logic named(logic [5:0] t);
+        named = `C.lr_v && `C.lr_t[5:0] == t;
+        for (int i = 0; i < 16; i++) named |= `C.mv[i] && `C.mt[i][5:0] == t;
+        for (int i = 1; i <= 2; i++) named |= (`C.pm_v[i] || `C.pa_m0[i] || `C.pa_m1[i]) && `C.fl_t[i] == t;
+        for (int i = 1; i <= 8; i++) named |= `C.ld_v[i] && `C.ld_t[i] == t;
+        for (int i = 0; i < 2; i++)  named |= `C.dq_v[i] && `C.dq_t[i] == t;
+        // A bundle that takes several steps sends its load first and takes the row at its
+        // end. Until then f0p is still in reserve, and it is this load's: that is fine.
+        named |= `C.bg_act && `C.pend[t] && !(`C.sent && `C.mres && t == `C.f0p);
     endfunction
-    // The bank goes round: after this frame's registers come those of the oldest frame in it.
-    function automatic logic beyond(int b, logic [5:0] t);
-        logic [5:0] a = t - `C.st[b];
-        return `C.below[b] + 7'(a) >= 64;
+    // The banks go round: after this frame's rows come those of the oldest frame in them.
+    function automatic logic beyond(logic [5:0] t);
+        logic [3:0] a = t[5:2] - `C.st, room = `C.base - `C.st;
+        return `C.lo != `C.depth && a >= room;
     endfunction
-    always @(posedge clk) if (!`C.rst && `C.ds != `C.D_BOOT)
-        for (int b = 0; b < 3; b++) begin
-            if (`C.f0v[b] && named(b, `C.f0p[b]) || `C.f1v[b] && named(b, `C.f1p[b])
-                || `C.f0v[b] && `C.f1v[b] && `C.f0p[b] == `C.f1p[b])
-                tb_core.stop($sformatf("a register in reserve is in use: bank %0d, %0d or %0d, bundle %0d",
-                                       b, `C.f0p[b], `C.f1p[b], `C.ir_pc));
-            if (`C.f0v[b] && beyond(b, `C.f0p[b]) || `C.f1v[b] && beyond(b, `C.f1p[b]))
-                tb_core.stop($sformatf("a register in reserve is an older frame's: bank %0d, %0d or %0d, bundle %0d",
-                                       b, `C.f0p[b], `C.f1p[b], `C.ir_pc));
-        end
+    always @(posedge clk) if (!`C.rst && `C.ds != `C.D_BOOT) begin
+        if (`C.f0v && named(`C.f0p) || `C.f1v && named(`C.f1p) || `C.f0v && `C.f1v && `C.f0p == `C.f1p)
+            tb_core.stop($sformatf("a row in reserve is in use: %0d or %0d, bundle %0d", `C.f0p, `C.f1p, `C.ir_pc));
+        if (`C.f0v && beyond(`C.f0p) || `C.f1v && beyond(`C.f1p))
+            tb_core.stop($sformatf("a row in reserve is an older frame's: %0d or %0d, bundle %0d", `C.f0p, `C.f1p, `C.ir_pc));
+    end
 
     // ---- where the clocks went ----
     longint n [string];
@@ -237,7 +228,7 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
         end
     end
     always_comb begin
-        k = {`C.depth, `C.lo, 7'(`C.below[2] + 7'(`C.ah[2])), 7'(`C.below[1] + 7'(`C.ah[1])), 7'(`C.below[0] + 7'(`C.ah[0]))};
+        k = {`C.depth, `C.lo, {3{7'({4'(`C.st - `C.base), 2'd0} + 7'({4'(`C.next - `C.st), 2'd0}))}}};
         for (int i = 0; i < 16; i++) nm[i] = {`C.ev[i], `C.mt[i]};
     end
     always @(posedge fclk) if (cf != 0 && !`C.rst) begin
@@ -264,7 +255,7 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
                     `C.y_dr ? (`Q.fast ? 1 : `C.dr_bg && `Q.room ? 2 : 3) : `C.y_in && (`C.y_st || `C.y_bak) ? 0 : 4);
         if (go) begin
             if (`C.snd && !`C.flush)
-                $fwrite(cf, "[\"n\",%0d,\"%036h\",%0d,%0d,%0d]\n", did, nm, `C.f0p[0], `C.f0p[1], `C.f0p[2]);
+                $fwrite(cf, "[\"n\",%0d,\"%036h\",%0d,%0d,%0d]\n", did, nm, `C.f0p, `C.f0p, `C.f0p);
             if (`C.go0 || `C.go1) $fwrite(cf, "[\"v\",%0d]\n", yid);
             if (`C.dv_run && (`C.dv_end && !`C.dv2_v || `C.dv_kill)) $fwrite(cf, "[\"V\"]\n");
             if (`C.y_cond && !`C.flush) $fwrite(cf, "[\"b\",%0d,%0d,%0d,%0d]\n", yid, `C.y_taken, `C.y_pred, `C.y_ctr);

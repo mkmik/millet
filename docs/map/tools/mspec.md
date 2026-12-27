@@ -61,7 +61,7 @@ why = "mspec's output is .mil, and mas checks it"
 [[needs]]
 on = "/core/pipeline#free-registers"
 soft = true
-why = "Values that stay on the belt for a whole loop cost clocks that no order of the ops saves"
+why = "Without it, values that stay on the belt for a whole loop would cost clocks that no order of the ops saves"
 +++
 
 The Mill has a family of CPUs with different numbers of slots and belt
