@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use millet_asm::asm;
 use millet_core::Config;
+use millet_sim::clock::Memory;
 use millet_sim::{Options, Stop, run_capture};
 
 fn examples_dir() -> PathBuf {
@@ -169,6 +170,52 @@ fn life_two_rows_at_a_time() {
         expect_exit("ilp/life", 0),
         include_str!("../../examples/ilp/life.expected")
     );
+}
+
+/// The clocks the Verilog core takes for these are in `hw/README.md`; the
+/// estimate has to stay close to them.
+#[test]
+fn estimated_clocks_are_close_to_the_hardware() {
+    for (name, hw) in [
+        ("fib", 121_561),
+        ("ilp/life", 59_795),
+        ("ilp/mandel", 794_305),
+    ] {
+        let img = millet_asm::load(examples_dir().join(format!("{name}.mil")).to_str().unwrap());
+        let r = run_capture(&img.unwrap(), Options::default());
+        let off = r.stats.clocks as f64 / hw as f64 - 1.0;
+        assert!(
+            off.abs() < 0.05,
+            "{name}: {} clocks, {hw} in hardware",
+            r.stats.clocks
+        );
+        assert_eq!(
+            r.stats.clocks,
+            r.stats.bundles + r.stats.stalls.iter().sum::<u64>()
+        );
+    }
+}
+
+/// A memory that takes time changes the clocks and nothing else.
+#[test]
+fn a_cache_changes_only_the_clocks() {
+    let path = examples_dir().join("ilp/life.mil");
+    let img = millet_asm::load(path.to_str().unwrap()).unwrap();
+    let run = |mem| {
+        run_capture(
+            &img,
+            Options {
+                mem,
+                ..Default::default()
+            },
+        )
+    };
+    let (fast, slow) = (run(None), run(Some(Memory::default())));
+    assert_eq!(fast.out, slow.out);
+    assert_eq!(fast.stats.bundles, slow.stats.bundles);
+    assert!(fast.stats.clocks < slow.stats.clocks);
+    let (_, c) = slow.stats.cache.unwrap();
+    assert!(c.load_misses + c.store_misses > 0 && c.load_misses < c.loads);
 }
 
 /// The kernels are written once, member-independent, in `.gm`; the `.mil`

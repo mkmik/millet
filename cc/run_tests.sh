@@ -1,11 +1,11 @@
 #!/bin/sh
-# Compiles every program in tests/ twice, for this computer and for Millet:
+# Compiles every program in tests/ and bench/ twice, for this computer and for Millet:
 # both have to print the same and return the same. `make test` runs it.
 #
 #   run_tests.sh [program ...]
 set -eu
 here=$(dirname "$0")
-[ $# -gt 0 ] || set -- "$here"/tests/*.c "$here"/tests/*.ssa
+[ $# -gt 0 ] || set -- "$here"/tests/*.c "$here"/tests/*.ssa "$here"/bench/*.c
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 

@@ -1,7 +1,8 @@
 # Builds the C compiler for Millet:
 #
 #   make         qbe and cproc, in build/, and the Rust tools
-#   make test    the programs in tests/, on this computer and on Millet
+#   make test    the programs in tests/ and bench/, on this computer and on Millet
+#   make bench   how fast the programs in bench/ are (MSIM=: msim's options)
 #
 # qbe and cproc are not in this repository. The first `make` fetches them.
 
@@ -10,12 +11,20 @@ QBE_SHA256   = d587905d620dc5e1d2bfa7c2cc642b9b837aa89a3188c6e37b53d756cf66e320
 CPROC_GIT    = https://github.com/michaelforney/cproc
 CPROC_COMMIT = d1c53ddf56571573a7025324c8dd5c6d547a4d1f
 
-.PHONY: all test clean
+.PHONY: all test bench clean
 all: build/qbe/qbe build/cproc/cproc-qbe
 	cd .. && cargo build --release -p millet-asm -p millet-sim
 
 test: all
 	./run_tests.sh
+
+# another memory: make bench MSIM="--cache 32k,4 --mem-latency 60"
+MSIM = --cache 16k
+bench: all
+	@for f in bench/*.c; do \
+	  echo "== $$f" && ./mcc -o build/bench.mimg $$f && \
+	  ../target/release/msim $(MSIM) build/bench.mimg || exit 1; \
+	done
 
 clean:
 	rm -rf build
