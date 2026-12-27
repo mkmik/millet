@@ -28,8 +28,8 @@ rust:
 	cd .. && cargo build --release -p millet-asm -p millet-sim
 
 test: llvm
-	for level in 0 1 2 3 s z; do \
-		echo "-O$$level"; ./run_tests.sh -O$$level || exit; \
+	for option in -O0 -O1 -O2 -O3 -Os -Oz --no-lto; do \
+		echo "$$option"; ./run_tests.sh $$option || exit; \
 	done
 
 test-qbe: qbe

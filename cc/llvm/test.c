@@ -53,6 +53,13 @@ NOINLINE static long vla(int n) {
 	}
 	return sum;
 }
+NOINLINE static int aligned(int n) {
+	_Alignas(128) char a[100];
+	_Alignas(64) long b[3];
+	b[n] = fill(a, 100) + (uintptr_t)a % 128 + (uintptr_t)b % 64;
+	char s[64];
+	return snprintf(s, 64, "%d-%d-%d-%d", a[99], (int)b[n], n, 4);
+}
 NOINLINE static long nest(int n) {
 	long a[n + 1];
 	for (int i = 0; i <= n; i++)
@@ -170,7 +177,7 @@ int main(void) {
 	for (int i = 0; i < 74; i++)
 		more[i] = i * 2654435761u;
 	printf("crowd %u %u\n", crowd(1, 10, more), crowd(12345, 7, more));
-	printf("vla %ld %ld\n", vla(40), nest(20));
+	printf("vla %ld %ld %d\n", vla(40), nest(20), aligned(1));
 
 	struct two t = pointer(14);
 	struct three s = three((struct three){1, 2, 3}, t.b);
@@ -202,9 +209,12 @@ int main(void) {
 	bits((uint64_t)INT32_MIN);
 
 	struct odd o = {1, 2, 3, 4};
-	printf("odd %ld %ld\n", unaligned(&o), unaligned(&o));
+	// one call per statement: C does not say which argument is computed first
+	long once = unaligned(&o);
+	printf("odd %ld %ld\n", once, unaligned(&o));
 	struct fields f = {5, -100, 1ul << 39, -9};
-	printf("fields %ld %ld\n", fields(&f, 3), fields(&f, 300));
+	once = fields(&f, 3);
+	printf("fields %ld %ld\n", once, fields(&f, 300));
 	__asm__ volatile("" : : : "memory");
 	return 5;
 }

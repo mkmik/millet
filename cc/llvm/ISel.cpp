@@ -140,14 +140,15 @@ SDValue MilletLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
   case ISD::DYNAMIC_STACKALLOC: {
     SDValue SP = GetSP(Op.getOperand(0));
     uint64_t Al = std::max<uint64_t>(Op.getConstantOperandVal(2), 16);
-    SDValue New = DAG.getNode(ISD::SUB, DL, MVT::i64, SP, Op.getOperand(1));
-    New = DAG.getNode(ISD::AND, DL, MVT::i64, New,
-                      DAG.getSignedConstant(-Al, DL, MVT::i64));
+    // below it is the place for the arguments of calls
+    SDValue Out = DAG.getNode(MilletISD::OUTSIZE, DL, MVT::i64);
+    SDValue P = DAG.getNode(ISD::ADD, DL, MVT::i64, SP, Out);
+    P = DAG.getNode(ISD::SUB, DL, MVT::i64, P, Op.getOperand(1));
+    P = DAG.getNode(ISD::AND, DL, MVT::i64, P,
+                    DAG.getSignedConstant(-Al, DL, MVT::i64));
+    SDValue New = DAG.getNode(ISD::SUB, DL, MVT::i64, P, Out);
     SDValue Chain =
         DAG.getNode(MilletISD::SETSP, DL, MVT::Other, SP.getValue(1), New);
-    // ponytail: aligned to 16 at most, as the arguments are below it
-    SDValue P = DAG.getNode(ISD::ADD, DL, MVT::i64, New,
-                            DAG.getNode(MilletISD::OUTSIZE, DL, MVT::i64));
     return DAG.getMergeValues({P, Chain}, DL);
   }
   case ISD::STACKSAVE:

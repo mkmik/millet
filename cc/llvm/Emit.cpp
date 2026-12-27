@@ -115,7 +115,7 @@ private:
     return S;
   }
 
-  std::string con(int64_t N) {
+  std::string con(const Twine &N) {
     std::string X = ("x" + Twine(Temps++)).str();
     OS << "    con " << N << " -> " << X << "\n";
     return X;
@@ -125,9 +125,7 @@ private:
     if (Op.isImm())
       return Twine(Op.getImm()).str();
     if (Op.isGlobal())
-      return Op.getGlobal()->hasExternalWeakLinkage()
-                 ? "0"
-                 : address(label(Op.getGlobal()), Op.getOffset());
+      return address(label(Op.getGlobal()), Op.getOffset());
     if (Op.isCPI())
       return address(".L" + Label + "." + Twine(Op.getIndex()), Op.getOffset());
     if (Op.isSymbol())
@@ -249,7 +247,7 @@ private:
       if (Op(I).isFI())
         Off += frameOffset(Op(I).getIndex());
       if (!isIntN(Bits, Off)) {
-        std::string By = con(Off), X = ("x" + Twine(Temps++)).str();
+        std::string By = con(Twine(Off)), X = ("x" + Twine(Temps++)).str();
         OS << "    add %" << Base << ", %" << By << " -> " << X << "\n";
         Base = X;
         Off = 0;
@@ -286,7 +284,10 @@ private:
       const MachineOperand &To = Op(MI.getNumExplicitDefs());
       if (To.isReg())
         OS << "    calli %" << name(To);
-      else
+      else if (To.isGlobal() && To.getGlobal()->hasExternalWeakLinkage()) {
+        std::string At = con(constant(To)); // 0 if there is none
+        OS << "    calli %" << At;
+      } else
         OS << "    call " << StringRef(constant(To)).drop_front();
       // the last one lands on b0
       SmallVector<MachineOperand, 4> Args(drop_begin(MI.explicit_uses()));
@@ -324,7 +325,7 @@ private:
       break;
     }
     case Millet::LEA: {
-      std::string By = con(Op(2).getImm() + frameOffset(Op(1).getIndex()));
+      std::string By = con(Twine(Op(2).getImm() + frameOffset(Op(1).getIndex())));
       OS << "    add %" << name(Op(1)) << ", %" << By;
       break;
     }
@@ -371,6 +372,8 @@ public:
         G.setName("unnamed");
       if (G.hasLocalLinkage() && !isa<GlobalAlias>(G))
         OS << ".local " << label(&G) << "\n";
+      if (G.isWeakForLinker())
+        OS << ".weak " << label(&G) << "\n";
     }
     constructors(M);
     return true;
@@ -396,7 +399,7 @@ public:
   bool doFinalization(Module &M) override {
     const DataLayout &DL = M.getDataLayout();
     for (const GlobalVariable &G : M.globals())
-      if (G.hasInitializer() && !G.getName().starts_with("llvm."))
+      if (!G.isDeclarationForLinker() && !G.getName().starts_with("llvm."))
         data(label(&G), G.getInitializer(), DL.getPreferredAlign(&G), DL);
     return false;
   }
@@ -458,10 +461,7 @@ private:
         reportFatalUsageError("the initial value of " + Twine(Name) +
                               " is of a kind that is not supported on millet");
       Skip();
-      if (G->hasExternalWeakLinkage())
-        OS << "    .u64 0\n";
-      else
-        OS << "    .u64 " << address(label(G), Plus.getSExtValue()) << "\n";
+      OS << "    .u64 " << address(label(G), Plus.getSExtValue()) << "\n";
     }
     Skip();
   }
@@ -478,6 +478,9 @@ private:
           Fs.push_back(
               {cast<ConstantInt>(S->getOperand(0))->getZExtValue(), label(F)});
       }
+    if (M.getNamedGlobal("llvm.global_dtors"))
+      reportFatalUsageError("nothing runs after main() on millet, so a "
+                            "function cannot be a destructor");
     stable_sort(Fs, less_first());
     for (auto &F : Fs)
       OS << ".init " << F.second << "\n";

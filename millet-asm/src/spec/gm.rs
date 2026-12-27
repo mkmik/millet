@@ -1,6 +1,6 @@
 //! The `.gm` language: what `mspec` reads, and the functions it makes of it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use millet_core::{AluOp, Config, MAX_ARGS, Op as MilOp};
 
@@ -216,6 +216,8 @@ pub fn parse(src: &str) -> Result<Vec<Item>, String> {
         }
     }
 
+    // names of functions and EBBs
+    let mut used: HashSet<String> = nres.keys().cloned().collect();
     let mut items = Vec::new();
     let mut cur: Option<Reader> = None;
     // comments that belong to what comes next
@@ -233,6 +235,16 @@ pub fn parse(src: &str) -> Result<Vec<Item>, String> {
                     return Err(err("an `.ebb` before the first `.func`".into()));
                 };
                 r.ebb(rest, std::mem::take(&mut above)).map_err(err)?;
+                // A label is known in its own function only. In `.mil` that is
+                // not so.
+                let name = &mut r.ebbs.last_mut().unwrap().name;
+                *name = (1..)
+                    .map(|n| match n {
+                        1 => name.clone(),
+                        _ => format!("{name}_{n}"),
+                    })
+                    .find(|n| used.insert(n.clone()))
+                    .unwrap();
             }
             ".member" => {
                 return Err(err(
@@ -286,6 +298,8 @@ struct Reader<'a> {
     nres: &'a HashMap<String, usize>,
     tail: String,
     ebbs: Vec<Ebb>,
+    /// What the source calls them.
+    marks: Vec<String>,
     names: Vec<String>,
     ids: HashMap<String, usize>,
     labels: Vec<String>,
@@ -300,6 +314,7 @@ impl<'a> Reader<'a> {
             nres,
             tail: tail.trim_end().to_string(),
             ebbs: Vec::new(),
+            marks: Vec::new(),
             names: Vec::new(),
             ids: HashMap::new(),
             labels: Vec::new(),
@@ -334,6 +349,11 @@ impl<'a> Reader<'a> {
         let Some((name, inner)) = decl.strip_suffix(')').and_then(|d| d.split_once('(')) else {
             return Err(format!("expected `name(values)`, found `{decl}`"));
         };
+        let name = name.trim().to_string();
+        if self.marks.contains(&name) {
+            return Err(format!("the function has two EBBs named `{name}`"));
+        }
+        self.marks.push(name.clone());
         let params: Vec<usize> = match parse_imm(inner, self.defs) {
             Some(n) if !(0..=MAX_ARGS as i64).contains(&n) => {
                 return Err(format!("{n} values without a name: give them names"));
@@ -347,7 +367,7 @@ impl<'a> Reader<'a> {
                 .collect(),
         };
         self.ebbs.push(Ebb {
-            name: name.trim().to_string(),
+            name,
             head,
             params,
             ops: Vec::new(),
@@ -591,18 +611,15 @@ impl<'a> Reader<'a> {
 
     /// Finds out which value each name stands for.
     fn finish(mut self) -> Result<Func, String> {
-        let find = |l: usize| {
-            let l = &self.labels[l];
-            self.ebbs.iter().position(|e| e.name == *l)
-        };
+        let find = |l: usize| self.marks.iter().position(|m| *m == self.labels[l]);
         // labels, and the ways from one EBB to the next that are not written
         let to: Vec<Option<usize>> = (0..self.labels.len()).map(find).collect();
         let arity: Vec<usize> = self.ebbs.iter().map(|e| e.params.len()).collect();
         let labels = &self.labels;
         for e in 0..self.ebbs.len() {
-            let name = self.ebbs[e].name.clone();
+            let name = self.marks[e].clone();
             let mut taken = Vec::new();
-            for o in &mut self.ebbs[e].ops {
+            for (k, o) in self.ebbs[e].ops.iter_mut().enumerate() {
                 let (line, is_con) = (o.line, o.is("con"));
                 let Some(edge) = &mut o.edge else { continue };
                 let label = &labels[edge.to];
@@ -616,7 +633,7 @@ impl<'a> Reader<'a> {
                             "line {line}: `{label}` takes values, and a `bri` cannot bring any"
                         ));
                     }
-                    taken.push(t);
+                    taken.push((t, k));
                     o.edge = None;
                 } else if edge.args.len() != arity[t] {
                     return Err(format!(
@@ -626,8 +643,10 @@ impl<'a> Reader<'a> {
                     ));
                 }
             }
-            for t in taken {
+            for (t, k) in taken {
                 self.ebbs[t].taken = true;
+                let con = self.cons.get_mut(&(e, k)).unwrap();
+                con.text = format!("con &{}", self.ebbs[t].name);
             }
             if !self.ebbs[e].ops.last().is_some_and(Op::ends) {
                 match arity.get(e + 1) {
@@ -635,7 +654,7 @@ impl<'a> Reader<'a> {
                     Some(n) => {
                         return Err(format!(
                             "`{name}` goes on into `{}`, which takes {n} value(s): end it with a `br` that brings them",
-                            self.ebbs[e + 1].name
+                            self.marks[e + 1]
                         ));
                     }
                     None => return Err(format!("`{name}` has no end: the function stops there")),

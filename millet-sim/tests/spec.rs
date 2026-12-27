@@ -2,13 +2,14 @@
 //! that `msim` can run. The unit tests in `millet_asm::spec` are about how good
 //! the code is.
 
+use millet_asm::link::link;
 use millet_asm::spec::{Member, specialize};
 use millet_core::Config;
 use millet_sim::{Options, Stop, run_capture};
 
 /// The program ends with `sys 0, %x`, and `x` has to be `want`.
 fn check(src: &str, want: i32) {
-    for belt in [16, 12, 9] {
+    for belt in [16, 12, 9, 7] {
         let m = Member {
             belt,
             ..Member::default()
@@ -24,6 +25,21 @@ fn check(src: &str, want: i32) {
         let ok = matches!(r.stop, Stop::Exit(c) if c == want);
         assert!(ok, "belt {belt}: {:?}, not {want}\n{}", r.stop, mil.text);
     }
+}
+
+/// The same for files that the linker puts together: two of the program, and
+/// then the library. `want` is what `main` returns.
+fn check_linked(files: &[&str], want: i32) {
+    let files = files.iter().enumerate();
+    let files: Vec<_> = files
+        .map(|(i, s)| (format!("{i}.gm"), s.to_string()))
+        .collect();
+    check(&link(&files, 2).unwrap(), want);
+}
+
+/// A function that returns `n`.
+fn returns(name: &str, n: i32) -> String {
+    format!(".func {name}(0) -> 1\n    con {n} -> x\n    retn %x\n")
 }
 
 /// `n` lines, one for each number from 0 on.
@@ -274,13 +290,109 @@ fn loads_and_stores_of_the_same_place_keep_their_order() {
     );
 }
 
+#[test]
+fn an_argument_that_nobody_reads_still_has_its_place() {
+    check(
+        ".func f(a, unused) -> 1
+    mul %a, %a -> c
+    con 1 -> one
+    sub %a, %one -> b
+    brt %b, f(%b, %c)
+    retn %a
+.func main(0) -> 0
+    con 3 -> x
+    call f, %x, %x -> r
+    sys 0, %r
+",
+        1,
+    );
+}
+
+#[test]
+fn names_belong_to_a_file_and_labels_to_a_function() {
+    let file = |main: &str, n: i32, more: &str| {
+        format!(
+            ".local helper
+.func {main}(0) -> 1
+    con {n} -> n
+    call helper, %n -> a
+{more}    retn %a
+.func helper(n) -> 1
+    con &big -> to
+    brf %n, small
+    bri %to
+.ebb big(0)
+    con {n} -> k
+    add %n, %k -> r
+    retn %r
+.ebb small(0)
+    retn %n
+"
+        )
+    };
+    let a = file("main", 1, "    call other -> b\n    add %a, %b -> a\n");
+    check_linked(&[&a, &file("other", 10, "")], 22);
+}
+
+#[test]
+fn the_library_uses_what_the_program_defines() {
+    let main = ".func main(0) -> 1\n    call g -> x\n    retn %x\n";
+    let library = returns("f", 1) + ".func g(0) -> 1\n    call f -> x\n    retn %x\n";
+    check_linked(&[main, "", &library], 1);
+    check_linked(&[main, &returns("f", 2), &library], 2);
+}
+
+#[test]
+fn a_weak_definition_is_a_spare() {
+    // @g is 0 if there is no g
+    let main = ".weak f
+.weak g
+.func main(0) -> 1
+    con @g -> g
+    call f -> x
+    add %x, %g -> x
+    retn %x
+";
+    let strong = returns("f", 2);
+    let weak = format!(".weak f\n{}", returns("f", 1));
+    let with = |f: &str| format!("{main}{f}");
+    check_linked(&[main, &weak], 1);
+    check_linked(&[&with(&strong), &weak], 2);
+    check_linked(&[&with(&weak), &strong], 2);
+    check_linked(&[&with(&weak), &weak], 1);
+    // the library's is not better than the program's
+    check_linked(&[&with(&weak), "", &strong], 1);
+}
+
+#[test]
+fn an_offset_is_a_number() {
+    let at = |to: &str, want| {
+        let main = ".func main(0) -> 1
+    con TO -> x
+    con @d -> d
+    sub %x, %d -> x
+    retn %x
+.data @d 8
+    .u64 7
+";
+        check_linked(&[&main.replace("TO", to), ""], want);
+    };
+    at("@d+16", 16);
+    at("@d+0x10", 16);
+    at("@d-3", 253);
+}
+
 /// Loops that hand on a lot of values, in any order: here the belt, the
-/// scratchpad and memory all have to be right on both ways into the loop.
+/// scratchpad and memory all have to be right on both ways into the loop, and
+/// on the ways out of its middle.
 #[test]
 fn random_loops() {
-    for seed in 1..=10 {
-        random_loop(seed);
-    }
+    // the last two hardly fit on the shortest belt
+    std::thread::scope(|s| {
+        for seed in (1..=10).chain([49, 57]) {
+            s.spawn(move || random_loop(seed));
+        }
+    });
 }
 
 fn random_loop(seed: u64) {
@@ -301,14 +413,20 @@ fn random_loop(seed: u64) {
     let ops = 1 + pick(20);
     let mut body: Vec<(&str, usize, usize)> = Vec::new();
     for i in 0..ops {
-        let op = ["add", "sub", "xor", "mul"][pick(4)];
+        // "out": leaves the loop with `y` if the last three bits of `x` are 0
+        let op = ["add", "sub", "xor", "mul", "out"][pick(5)];
         body.push((op, pick(n + i), pick(n + i)));
     }
     let on: Vec<usize> = (0..n).map(|_| pick(n + ops)).collect();
+    let mut out = None;
     for round in 0..rounds {
         for &(op, x, y) in &body {
             let (x, y) = (now[x], now[y]);
+            if op == "out" && x & 7 == 0 {
+                out = out.or(Some(y));
+            }
             now.push(match op {
+                "out" => x & 7,
                 "add" => x.wrapping_add(y),
                 "sub" => x.wrapping_sub(y),
                 "xor" => x ^ y,
@@ -320,6 +438,7 @@ fn random_loop(seed: u64) {
         }
     }
     let hash = now.iter().fold(0, |h: u64, &x| h.wrapping_mul(31) ^ x);
+    let hash = out.unwrap_or(hash);
     let src = format!(
         "{STACK}.func main(0) -> 0
 {start}    con {rounds} -> count
@@ -333,22 +452,30 @@ fn random_loop(seed: u64) {
 {}    con 127 -> mask
     and %h{}, %mask -> r
     sys 0, %r
-",
+{}",
         list(n, |i| format!("%a{i}")),
         list(n, |i| format!("v{i}")),
-        lines(ops, |i| format!(
-            "{} %v{}, %v{} -> v{}",
-            body[i].0,
-            body[i].1,
-            body[i].2,
-            n + i
-        )),
+        lines(ops, |i| {
+            let ((op, x, y), r) = (body[i], n + i);
+            match op {
+                "out" => format!(
+                    "con 7 -> k{i}\n    and %v{x}, %k{i} -> v{r}\n    brf %v{r}, out{i}(%v{y})"
+                ),
+                _ => format!("{op} %v{x}, %v{y} -> v{r}"),
+            }
+        }),
         list(n, |i| format!("%v{}", on[i])),
         lines(n + ops, |i| format!(
             "mul %h{i}, %k -> g{i}\n    xor %g{i}, %v{i} -> h{}",
             i + 1
         )),
         n + ops,
+        (0..ops)
+            .filter(|&i| body[i].0 == "out")
+            .map(|i| format!(
+                ".ebb out{i}(p)\n    con 127 -> mask\n    and %p, %mask -> r\n    sys 0, %r\n"
+            ))
+            .collect::<String>(),
     );
     check(&src, (hash & 127) as i32);
 }

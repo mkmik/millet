@@ -591,7 +591,7 @@ impl<'a> Scheduler<'a> {
         if n.done || n.waits > 0 || n.ready > self.now || !self.is_next(i) {
             return false;
         }
-        if n.due <= self.left || n.op.is("spill") || self.how.careful {
+        if self.is_due(i) || n.op.is("spill") || self.how.careful {
             return true;
         }
         // A way out waits until everything has landed: this must not make it
@@ -602,6 +602,11 @@ impl<'a> Scheduler<'a> {
         let o = self.nodes[x].out.unwrap();
         let free = self.job.outs[o].as_ref().unwrap().want.is_none();
         self.how.ahead && free && self.now + n.op.lat - 1 <= self.start(x)
+    }
+
+    /// It belongs before the next way out, or there is none.
+    fn is_due(&self, i: usize) -> bool {
+        self.nodes[i].due <= self.left || self.next_exit().is_none()
     }
 
     /// Only this one may get what it needs, if it has to be `careful`.
@@ -791,7 +796,7 @@ impl<'a> Scheduler<'a> {
                 can.push((self.priority(i), i, None));
             }
             let wait = self.base[i] - t;
-            if wait <= 2 && (n.due <= self.left || self.how.ahead) && self.is_next(i) {
+            if wait <= 2 && (self.is_due(i) || self.how.ahead) && self.is_next(i) {
                 for &v in &n.uses {
                     if self.con(v).is_some() && self.is_away(v) {
                         can.push((self.priority(i) - 1 - 12 * wait as i64, i, Some(v)));
@@ -909,11 +914,11 @@ impl<'a> Scheduler<'a> {
     }
 
     fn fill(&mut self, v: Val) -> bool {
-        // it must not keep a way out waiting that does not need it
-        if let Some(x) = self.next_exit() {
-            let due = |&&i: &&usize| !self.nodes[i].done && self.nodes[i].due <= self.left;
-            let needed = self.users[v].iter().find(due).is_some();
-            if !needed && self.now + 2 > self.start(x) {
+        // It must not keep a way out waiting that does not need it. One that is
+        // `careful` only fills what comes next.
+        if let Some(x) = self.next_exit().filter(|_| !self.how.careful) {
+            let due = |&i: &usize| !self.nodes[i].done && self.is_due(i);
+            if !self.users[v].iter().any(due) && self.now + 2 > self.start(x) {
                 return false;
             }
         }
@@ -988,7 +993,7 @@ impl<'a> Scheduler<'a> {
                 return Ok(true);
             }
         } else if let Some(mask) = self.rescue() {
-            self.reshape(&mask);
+            self.reshape(&mask)?;
         }
         self.end_bundle()?;
         Ok(false)
@@ -1044,7 +1049,7 @@ impl<'a> Scheduler<'a> {
     }
 
     /// Leaves these positions of the belt after this bundle, in this order.
-    fn reshape(&mut self, keep: &[usize]) {
+    fn reshape(&mut self, keep: &[usize]) -> Result<(), Fail> {
         let b = self.after();
         let op = if keep.is_sorted_by(|a, b| a < b) {
             let mask: u64 = keep.iter().map(|p| 1 << p).sum();
@@ -1059,24 +1064,30 @@ impl<'a> Scheduler<'a> {
         };
         self.put(Class::F, op);
         self.flying.retain(|f| f.land > self.now);
-        self.belt = keep.iter().map(|&p| b[p]).collect();
+        self.set_belt(&b, keep.iter().map(|&p| b[p]).collect())
+    }
+
+    /// The belt goes from `old` to `new`. What is still needed and not there any
+    /// more has to be somewhere else.
+    fn set_belt(&mut self, old: &Belt, new: Belt) -> Result<(), Fail> {
+        for &v in old.iter().flatten() {
+            let safe = self.con(v).is_some() || self.home[v] < NEVER;
+            if self.uses_left[v] > 0 && !safe && !new.contains(&Some(v)) {
+                if self.homed.has(v) {
+                    return Err(Fail::Tight);
+                }
+                self.wish_for(v);
+            }
+        }
+        self.belt = new;
+        Ok(())
     }
 
     /// Everything that lands does, and the next bundle starts.
     fn end_bundle(&mut self) -> Result<(), Fail> {
-        let mut b = self.after();
-        if b.len() > self.job.m.belt {
-            for v in b.split_off(self.job.m.belt).into_iter().flatten() {
-                let safe = self.con(v).is_some() || self.home[v] < NEVER;
-                if self.uses_left[v] > 0 && !b.contains(&Some(v)) && !safe {
-                    if self.homed.has(v) {
-                        return Err(Fail::Tight);
-                    }
-                    self.wish_for(v);
-                }
-            }
-        }
-        self.belt = b;
+        let b = self.after();
+        let new = b.iter().copied().take(self.job.m.belt).collect();
+        self.set_belt(&b, new)?;
         let t = self.now;
         self.flying.retain(|f| f.land > t);
         self.now += 1;
@@ -1192,7 +1203,7 @@ impl<'a> Scheduler<'a> {
                 self.copy(*w);
             }
             if let Some(keep) = &step.keep {
-                self.reshape(keep);
+                self.reshape(keep)?;
             }
         }
         self.let_go = let_go;

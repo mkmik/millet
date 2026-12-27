@@ -9,10 +9,13 @@
 //! - `@name`, `@name+16`: where that is, in a `con` or a `.u64`. For a function
 //!   it is its index in the function table, which is what `calli` takes.
 //! - `.local name`: other files do not see this one, and may have their own.
+//! - `.weak name`: if another file defines this one, too, that one counts. If
+//!   none does, its address is 0.
 //! - `.init name`: this function runs before `main`.
 //!
 //! What `main` and those do not refer to, directly or not, is left out. If the
-//! program defines something that the library has, too, its own one counts.
+//! program defines something that the library has, too, its own one counts, also
+//! for the rest of the library.
 //!
 //! The program gets this memory:
 //!
@@ -44,6 +47,7 @@ struct Object {
     name: String,
     file: usize,
     local: bool,
+    weak: bool,
     is_func: bool,
     /// Without the `.data` line.
     text: Vec<String>,
@@ -56,8 +60,9 @@ struct Object {
 pub fn link(files: &[(String, String)], library: usize) -> Result<String, String> {
     let mut all: Vec<Object> = Vec::new();
     let mut roots: Vec<(usize, String)> = Vec::new();
+    let mut weak: HashSet<(usize, String)> = HashSet::new();
     for (file, (path, src)) in files.iter().enumerate() {
-        read(file, src, &mut all, &mut roots).map_err(|e| format!("{path}:{e}"))?;
+        read(file, src, &mut all, &mut roots, &mut weak).map_err(|e| format!("{path}:{e}"))?;
     }
 
     // who sees what
@@ -65,8 +70,13 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
     for (i, o) in all.iter().enumerate() {
         let mut twice = seen.insert((Some(o.file), &o.name), i);
         if !o.local {
-            let first = *seen.entry((None, &o.name)).or_insert(i);
-            twice = twice.or((first != i && o.file < library).then_some(first));
+            let first = seen.entry((None, &o.name)).or_insert(i);
+            if *first != i && o.file < library && !o.weak {
+                match all[*first].weak {
+                    true => *first = i,
+                    false => twice = twice.or(Some(*first)),
+                }
+            }
         }
         if let Some(j) = twice {
             let (a, b) = (&files[all[j].file].0, &files[o.file].0);
@@ -74,7 +84,7 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
         }
     }
     let find = |file: usize, name: &str| {
-        let own = seen.get(&(Some(file), name));
+        let own = seen.get(&(Some(file), name)).filter(|&&i| all[i].local);
         own.or_else(|| seen.get(&(None, name))).copied()
     };
 
@@ -90,13 +100,21 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
             Some(i) => {
                 live[i] = true;
                 for l in &all[i].text {
-                    let names = refs(l)
-                        .into_iter()
-                        .map(|r| (all[i].file, r.name.to_string()));
-                    work.extend(names);
+                    for r in refs(l) {
+                        let to = find(all[i].file, r.name);
+                        // functions are numbers, and have nothing inside
+                        if r.plus
+                            .is_none_or(|n| n != 0 && to.is_some_and(|t| all[t].is_func))
+                        {
+                            let what = &l[r.from..r.to];
+                            return Err(format!("`{}` refers to `{what}`", all[i].name));
+                        }
+                        work.push((all[i].file, r.name.to_string()));
+                    }
                 }
             }
             None if name == "__heap" || name == "__sp" => {}
+            None if weak.contains(&(file, name.clone())) => {}
             None => missing.push(name),
         }
     }
@@ -159,10 +177,12 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
             for r in refs(l) {
                 *out += &l[from..r.from];
                 from = r.to;
+                let plus = r.plus.unwrap();
                 *out += &match find(o.file, r.name) {
-                    None if r.name == "__sp" => (SP + r.plus).to_string(),
-                    None => (heap + r.plus).to_string(),
-                    Some(i) if !all[i].is_func => (addr[i] + r.plus).to_string(),
+                    None if r.name == "__sp" => (SP + plus).to_string(),
+                    None if r.name == "__heap" => (heap + plus).to_string(),
+                    None => plus.to_string(),
+                    Some(i) if !all[i].is_func => (addr[i] + plus).to_string(),
                     Some(i) if !o.is_func => addr[i].to_string(),
                     Some(i) if r.is_call => label[i].clone(),
                     Some(i) => format!("@{}", label[i]),
@@ -218,6 +238,7 @@ fn read(
     src: &str,
     all: &mut Vec<Object>,
     inits: &mut Vec<(usize, String)>,
+    weak: &mut HashSet<(usize, String)>,
 ) -> Result<(), String> {
     let first = all.len();
     let mut locals: HashSet<&str> = HashSet::new();
@@ -229,6 +250,9 @@ fn read(
         match word {
             ".local" => {
                 locals.insert(rest);
+            }
+            ".weak" => {
+                weak.insert((file, rest.into()));
             }
             ".init" => inits.push((file, rest.into())),
             ".func" | ".data" => {
@@ -250,6 +274,7 @@ fn read(
                     name: name.trim().into(),
                     file,
                     local: false,
+                    weak: false,
                     is_func,
                     text: if is_func {
                         vec![raw.into()]
@@ -274,6 +299,7 @@ fn read(
     }
     for o in &mut all[first..] {
         o.local = locals.contains(&*o.name);
+        o.weak = weak.contains(&(file, o.name.clone()));
         // memory is zero to begin with
         let ends = |l: &String| l.trim().is_empty() || l.trim().starts_with(".zero");
         while o.text.last().is_some_and(ends) {
@@ -301,7 +327,8 @@ fn size(word: &str, rest: &str) -> Result<i64, String> {
 /// Where a line names a symbol.
 struct Ref<'a> {
     name: &'a str,
-    plus: i64,
+    /// Nothing if it is not a number.
+    plus: Option<i64>,
     is_call: bool,
     from: usize,
     to: usize,
@@ -316,12 +343,13 @@ fn refs(line: &str) -> Vec<Ref<'_>> {
     };
     let mut out = Vec::new();
     match word {
-        "call" => {
+        // a function's own name, too: it may get another one
+        "call" | ".func" => {
             let from = code.len() - rest.trim_start().len();
             let to = from + ends(&code[from..]);
             out.push(Ref {
                 name: &code[from..to],
-                plus: 0,
+                plus: Some(0),
                 is_call: true,
                 from,
                 to,
@@ -333,10 +361,11 @@ fn refs(line: &str) -> Vec<Ref<'_>> {
                 let from = at + p;
                 let name = from + 1..from + 1 + ends(&code[from + 1..]);
                 at = name.end;
-                let mut plus = 0;
+                let mut plus = Some(0);
                 if code[at..].starts_with(['+', '-']) {
                     let n = 1 + ends(&code[at + 1..]);
-                    plus = code[at..at + n].parse().unwrap_or(0);
+                    let by = &code[at..at + n];
+                    plus = parse_imm(by.trim_start_matches('+'), &HashMap::new());
                     at += n;
                 }
                 out.push(Ref {
@@ -421,6 +450,16 @@ mod tests {
                 .unwrap_err()
                 .contains("`f` is defined in")
         );
+        let to = |what: &str| {
+            let main =
+                ".func main(0) -> 1\n    con WHAT -> x\n    retn %x\n.data @d 8\n    .u8 1\n";
+            run(&[&main.replace("WHAT", what)]).err()
+        };
+        assert_eq!(to("@d+0x10"), None);
+        for what in ["@d+1x", "@main+8"] {
+            let e = format!("`main` refers to `{what}`");
+            assert_eq!(to(what), Some(e));
+        }
     }
 
     #[test]

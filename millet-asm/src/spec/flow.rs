@@ -326,10 +326,13 @@ fn remove_unused(f: &mut Func) {
             }
             if let Some(edge) = &o.edge {
                 brings[edge.to].push((e, k));
+                // the function's own arguments stay, also if nobody reads them
+                if edge.to == 0 {
+                    work.extend(&edge.args);
+                }
             }
         }
     }
-    // the function's own arguments stay where they are
     let mut needed = Set::default();
     while let Some(v) = work.pop() {
         if !needed.add(v) {

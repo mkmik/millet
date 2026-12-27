@@ -11,6 +11,7 @@
 //! tags, no bundles, no `nop`s, no belt positions, no `conform` or `rescue`.
 //!
 //! - A function is a list of EBBs, an EBB a list of operations, one per line.
+//!   Other functions do not know its EBBs, and can use the same names.
 //! - An operation reads values as `%name`. It can read every value that was
 //!   made before it on every way there, also in another EBB.
 //! - An EBB can take values as parameters. Then each branch to it says which
@@ -1221,6 +1222,11 @@ mod tests {
         assert!(error(&src("    br next(%b)")).contains("no value named `%b`"));
         assert!(error(&src("    br other(%a)")).contains("no EBB `other`"));
         spec(&src("    brt %a, next(%a)\n    br next(%a)"), M);
+        let two = error(&(src("    br next(%a)") + ".ebb next(0)\n    halt\n"));
+        assert!(
+            two.contains("line 6") && two.contains("two EBBs named `next`"),
+            "{two}"
+        );
         // a value that is not made on every way
         let e = ".func main(c) -> 0\n    brt %c, end\n    con 1 -> a\n.ebb end(0)\n    sys 0, %a\n";
         assert!(error(e).contains("`%a` is not made on every way"));

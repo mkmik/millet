@@ -93,7 +93,8 @@ integers work, too.
 The C library is `lib/libc.c`. It has `printf` and its family, `malloc`,
 `qsort`, the common functions on strings and characters, and not much more. A
 program only contains the functions that it uses. If a program defines a
-function with the same name as one in the library, the program's is used.
+function with the same name as one in the library, the program's is used, by
+the library, too.
 
 `<millet.h>` has the machine's system calls as C functions.
 
@@ -104,6 +105,7 @@ You get an error for each of these:
 - Calculating with `float` and `double`. The machine has no operations for them,
   and the library has no functions that do it with integers.
 - Inline assembly, unless it is empty.
+- `__attribute__((destructor))`: nothing runs after `main`.
 - With `--qbe` also: writing to a `volatile` variable, and `__int128`.
 
 The FPGA has room for 1024 bundles and calls 63 deep. A program with `printf`
@@ -184,7 +186,7 @@ RISC-V core, and counts the exact clocks.
 ## Tests
 
 ```
-make -C cc test                       # at every -O level
+make -C cc test                       # at every -O level, and with --no-lto
 make -C cc test-qbe                   # with --qbe
 ```
 
