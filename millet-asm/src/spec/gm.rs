@@ -1,6 +1,6 @@
 //! The `.gm` language: what `mspec` reads, and the functions it makes of it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use millet_core::{AluOp, Config, MAX_ARGS, Op as MilOp};
 
@@ -195,13 +195,15 @@ pub fn parse(src: &str) -> Result<Vec<Item>, String> {
     // are written.
     let mut defs = HashMap::new();
     let mut nres = HashMap::new();
-    for l in src.lines() {
+    for (i, l) in src.lines().enumerate() {
         let (w, rest) = split_first_word(strip_comment(l).trim());
         match w {
             ".def" => {
                 let (n, v) = split_first_word(rest);
-                if let Some(v) = parse_imm(v, &defs) {
-                    defs.insert(n.to_string(), v);
+                if let Some(v) = parse_imm(v, &defs)
+                    && defs.insert(n.to_string(), v).is_some_and(|old| old != v)
+                {
+                    return Err(format!("line {}: `{n}` has another value already", i + 1));
                 }
             }
             ".func" => {
@@ -216,8 +218,6 @@ pub fn parse(src: &str) -> Result<Vec<Item>, String> {
         }
     }
 
-    // names of functions and EBBs
-    let mut used: HashSet<String> = nres.keys().cloned().collect();
     let mut items = Vec::new();
     let mut cur: Option<Reader> = None;
     // comments that belong to what comes next
@@ -235,16 +235,6 @@ pub fn parse(src: &str) -> Result<Vec<Item>, String> {
                     return Err(err("an `.ebb` before the first `.func`".into()));
                 };
                 r.ebb(rest, std::mem::take(&mut above)).map_err(err)?;
-                // A label is known in its own function only. In `.mil` that is
-                // not so.
-                let name = &mut r.ebbs.last_mut().unwrap().name;
-                *name = (1..)
-                    .map(|n| match n {
-                        1 => name.clone(),
-                        _ => format!("{name}_{n}"),
-                    })
-                    .find(|n| used.insert(n.clone()))
-                    .unwrap();
             }
             ".member" => {
                 return Err(err(
@@ -298,8 +288,6 @@ struct Reader<'a> {
     nres: &'a HashMap<String, usize>,
     tail: String,
     ebbs: Vec<Ebb>,
-    /// What the source calls them.
-    marks: Vec<String>,
     names: Vec<String>,
     ids: HashMap<String, usize>,
     labels: Vec<String>,
@@ -314,7 +302,6 @@ impl<'a> Reader<'a> {
             nres,
             tail: tail.trim_end().to_string(),
             ebbs: Vec::new(),
-            marks: Vec::new(),
             names: Vec::new(),
             ids: HashMap::new(),
             labels: Vec::new(),
@@ -350,10 +337,9 @@ impl<'a> Reader<'a> {
             return Err(format!("expected `name(values)`, found `{decl}`"));
         };
         let name = name.trim().to_string();
-        if self.marks.contains(&name) {
+        if self.ebbs.iter().any(|e| e.name == name) {
             return Err(format!("the function has two EBBs named `{name}`"));
         }
-        self.marks.push(name.clone());
         let params: Vec<usize> = match parse_imm(inner, self.defs) {
             Some(n) if !(0..=MAX_ARGS as i64).contains(&n) => {
                 return Err(format!("{n} values without a name: give them names"));
@@ -611,15 +597,18 @@ impl<'a> Reader<'a> {
 
     /// Finds out which value each name stands for.
     fn finish(mut self) -> Result<Func, String> {
-        let find = |l: usize| self.marks.iter().position(|m| *m == self.labels[l]);
+        let find = |l: usize| {
+            let l = &self.labels[l];
+            self.ebbs.iter().position(|e| e.name == *l)
+        };
         // labels, and the ways from one EBB to the next that are not written
         let to: Vec<Option<usize>> = (0..self.labels.len()).map(find).collect();
         let arity: Vec<usize> = self.ebbs.iter().map(|e| e.params.len()).collect();
         let labels = &self.labels;
         for e in 0..self.ebbs.len() {
-            let name = self.marks[e].clone();
+            let name = self.ebbs[e].name.clone();
             let mut taken = Vec::new();
-            for (k, o) in self.ebbs[e].ops.iter_mut().enumerate() {
+            for o in &mut self.ebbs[e].ops {
                 let (line, is_con) = (o.line, o.is("con"));
                 let Some(edge) = &mut o.edge else { continue };
                 let label = &labels[edge.to];
@@ -633,7 +622,7 @@ impl<'a> Reader<'a> {
                             "line {line}: `{label}` takes values, and a `bri` cannot bring any"
                         ));
                     }
-                    taken.push((t, k));
+                    taken.push(t);
                     o.edge = None;
                 } else if edge.args.len() != arity[t] {
                     return Err(format!(
@@ -643,10 +632,8 @@ impl<'a> Reader<'a> {
                     ));
                 }
             }
-            for (t, k) in taken {
+            for t in taken {
                 self.ebbs[t].taken = true;
-                let con = self.cons.get_mut(&(e, k)).unwrap();
-                con.text = format!("con &{}", self.ebbs[t].name);
             }
             if !self.ebbs[e].ops.last().is_some_and(Op::ends) {
                 match arity.get(e + 1) {
@@ -654,7 +641,7 @@ impl<'a> Reader<'a> {
                     Some(n) => {
                         return Err(format!(
                             "`{name}` goes on into `{}`, which takes {n} value(s): end it with a `br` that brings them",
-                            self.marks[e + 1]
+                            self.ebbs[e + 1].name
                         ));
                     }
                     None => return Err(format!("`{name}` has no end: the function stops there")),
@@ -680,10 +667,9 @@ impl<'a> Reader<'a> {
             let mut unique = base.to_string();
             if *n > 1 || name.is_empty() {
                 // ids has the names of the source
-                unique = (*n..)
-                    .map(|i| format!("{base}_{i}"))
-                    .find(|c| !self.ids.contains_key(c))
-                    .unwrap();
+                let next = |n: &usize| format!("{base}_{n}");
+                *n = (*n..).find(|n| !self.ids.contains_key(&next(n))).unwrap();
+                unique = next(n);
             }
             vals.push(Value {
                 name: unique,

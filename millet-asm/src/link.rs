@@ -8,6 +8,7 @@
 //!   8. Without anything after it, all of it is zero: `.zero 100`.
 //! - `@name`, `@name+16`: where that is, in a `con` or a `.u64`. For a function
 //!   it is its index in the function table, which is what `calli` takes.
+//! - `.def` is for all files: two cannot give the same name different values.
 //! - `.local name`: other files do not see this one, and may have their own.
 //! - `.weak name`: if another file defines this one, too, that one counts. If
 //!   none does, its address is 0.
@@ -65,8 +66,10 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
     let mut all: Vec<Object> = Vec::new();
     let mut inits: Vec<(i64, usize, String)> = Vec::new();
     let mut weak: HashSet<(usize, String)> = HashSet::new();
+    let mut defs: HashMap<String, i64> = HashMap::from([("__sp".into(), SP)]);
     for (file, (path, src)) in files.iter().enumerate() {
-        read(file, src, &mut all, &mut inits, &mut weak).map_err(|e| format!("{path}:{e}"))?;
+        read(file, src, &mut all, &mut inits, &mut weak, &mut defs)
+            .map_err(|e| format!("{path}:{e}"))?;
     }
     inits.sort_by_key(|i| i.0);
     let mut roots: Vec<_> = inits.into_iter().map(|i| (i.1, i.2)).collect();
@@ -102,7 +105,7 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
             let Some(to) = &all[i].alias else {
                 return Some(i);
             };
-            i = look(all[i].file, to)?;
+            i = *seen.get(&(Some(all[i].file), to))?;
         }
         None
     };
@@ -119,7 +122,7 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
             Some(i) => {
                 live[i] = true;
                 for l in &all[i].text {
-                    for r in refs(l) {
+                    for r in refs(l, &defs) {
                         let to = find(all[i].file, r.name);
                         // functions are numbers, and have nothing inside
                         if r.plus
@@ -155,7 +158,8 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
             _ => format!("{}.{n}", o.name),
         });
         // one that others see keeps its name
-        let taken = |n: &String| used.contains(n) || o.local && seen.contains_key(&(None, n));
+        let other = |&g: &usize| g != i;
+        let taken = |n: &String| used.contains(n) || seen.get(&(None, n)).is_some_and(other);
         label.push(names.find(|n| !taken(n)).unwrap());
         if !live[i] {
             continue;
@@ -175,8 +179,14 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
         false => round(heap + ARENA, PAGE),
     };
 
+    let mut known: Vec<String> = defs
+        .iter()
+        .map(|(n, v)| format!(".def {n} {v}\n"))
+        .collect();
+    known.sort();
+    let known = known.concat();
     let mut out = format!(
-        "; Linked by mld.\n\n.entry _start\n.def __sp {SP:#x}\n\n\
+        "; Linked by mld.\n\n.entry _start\n{known}\n\
          ; Memory up to {top:#x}: data, heap, stack. A byte in each page backs it.\n"
     );
     for a in (SP + PAGE..top).step_by(PAGE as usize) {
@@ -191,9 +201,13 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
     );
     let print = |i: usize, out: &mut String| {
         let o = &all[i];
-        for l in &o.text {
+        for (k, l) in o.text.iter().enumerate() {
             let mut from = 0;
-            for r in refs(l) {
+            if let Some(p) = l.find('(').filter(|_| o.is_func && k == 0) {
+                *out += &format!(".func {}", label[i]);
+                from = p;
+            }
+            for r in refs(l, &defs) {
                 *out += &l[from..r.from];
                 from = r.to;
                 let plus = r.plus.unwrap();
@@ -222,19 +236,19 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
     for (file, name) in &roots[..inits] {
         let _ = writeln!(out, "    call {}", label[find(*file, name).unwrap()]);
     }
-    let main = &all[find(0, "main").unwrap()];
-    let params = main.text[0]
+    let main = find(0, "main").unwrap();
+    let params = all[main].text[0]
         .split_once('(')
         .and_then(|x| x.1.split_once(')'));
-    let params = params.map_or(0, |(p, _)| {
-        let p = split_commas(p);
-        p.iter().filter(|s| !s.is_empty() && **s != "0").count()
+    let params = params.map_or(0, |(p, _)| match parse_imm(p, &defs) {
+        Some(n) => n as usize,
+        None => split_commas(p).iter().filter(|s| !s.is_empty()).count(),
     });
     let args = [("argc", 1), ("argv", ARGV), ("envp", ARGV + 8)];
     for (name, v) in &args[..params.min(3)] {
         let _ = writeln!(out, "    con {v} -> {name}");
     }
-    out += "    call main";
+    let _ = write!(out, "    call {}", label[main]);
     for (name, _) in args[..params.min(3)].iter().rev() {
         let _ = write!(out, ", %{name}");
     }
@@ -258,6 +272,7 @@ fn read(
     all: &mut Vec<Object>,
     inits: &mut Vec<(i64, usize, String)>,
     weak: &mut HashSet<(usize, String)>,
+    defs: &mut HashMap<String, i64>,
 ) -> Result<(), String> {
     let first = all.len();
     let mut locals: HashSet<&str> = HashSet::new();
@@ -270,12 +285,19 @@ fn read(
             ".local" => {
                 locals.insert(rest);
             }
+            ".def" => {
+                let (name, v) = split_first_word(rest);
+                let v = parse_imm(v, defs).ok_or_else(|| err("`.def` needs a number".into()))?;
+                if defs.insert(name.into(), v).is_some_and(|old| old != v) {
+                    return Err(err(format!("`{name}` has another value already")));
+                }
+            }
             ".weak" => {
                 weak.insert((file, rest.into()));
             }
             ".init" => {
                 let (name, order) = split_first_word(rest);
-                let order = parse_imm(order, &HashMap::new()).unwrap_or(i64::MAX);
+                let order = parse_imm(order, defs).unwrap_or(i64::MAX);
                 inits.push((order, file, name.into()));
             }
             ".func" | ".data" | ".alias" => {
@@ -290,12 +312,7 @@ fn read(
                     }
                     Some(r) => {
                         let (name, n) = split_first_word(r);
-                        (
-                            name,
-                            parse_imm(n, &HashMap::new())
-                                .filter(|&n| n > 0)
-                                .unwrap_or(1),
-                        )
+                        (name, parse_imm(n, defs).filter(|&n| n > 0).unwrap_or(1))
                     }
                     None => return Err(err("the linker places the data: `.data @name 8`".into())),
                 };
@@ -321,7 +338,7 @@ fn read(
                     return Err(err(format!("`{word}` before the first `.func` or `.data`")));
                 };
                 if !o.is_func && !word.is_empty() {
-                    o.size += size(word, rest).map_err(err)?;
+                    o.size += size(word, rest, defs).map_err(err)?;
                 }
                 o.text.push(raw.into());
             }
@@ -340,7 +357,7 @@ fn read(
 }
 
 /// The bytes that a line of data takes.
-fn size(word: &str, rest: &str) -> Result<i64, String> {
+fn size(word: &str, rest: &str, defs: &HashMap<String, i64>) -> Result<i64, String> {
     let n = |width: i64| Ok(split_commas(rest).len() as i64 * width);
     match word {
         ".u8" => n(1),
@@ -349,7 +366,7 @@ fn size(word: &str, rest: &str) -> Result<i64, String> {
         ".u64" => n(8),
         ".ascii" => Ok(parse_string(rest)?.len() as i64),
         ".asciiz" => Ok(parse_string(rest)?.len() as i64 + 1),
-        ".zero" => parse_imm(rest, &HashMap::new()).ok_or("`.zero` needs a number".into()),
+        ".zero" => parse_imm(rest, defs).ok_or("`.zero` needs a number".into()),
         _ => Err(format!("`{word}` is not data")),
     }
 }
@@ -364,7 +381,7 @@ struct Ref<'a> {
     to: usize,
 }
 
-fn refs(line: &str) -> Vec<Ref<'_>> {
+fn refs<'a>(line: &'a str, defs: &HashMap<String, i64>) -> Vec<Ref<'a>> {
     let code = strip_comment(line);
     let (word, rest) = split_first_word(code);
     let ends = |s: &str| {
@@ -373,8 +390,7 @@ fn refs(line: &str) -> Vec<Ref<'_>> {
     };
     let mut out = Vec::new();
     match word {
-        // a function's own name, too: it may get another one
-        "call" | ".func" => {
+        "call" => {
             let from = code.len() - rest.trim_start().len();
             let to = from + ends(&code[from..]);
             out.push(Ref {
@@ -395,7 +411,7 @@ fn refs(line: &str) -> Vec<Ref<'_>> {
                 if code[at..].starts_with(['+', '-']) {
                     let n = 1 + ends(&code[at + 1..]);
                     let by = &code[at..at + n];
-                    plus = parse_imm(by.trim_start_matches('+'), &HashMap::new());
+                    plus = parse_imm(by.trim_start_matches('+'), defs);
                     at += n;
                 }
                 out.push(Ref {
@@ -490,6 +506,17 @@ mod tests {
             let e = format!("`main` refers to `{what}`");
             assert_eq!(to(what), Some(e));
         }
+    }
+
+    #[test]
+    fn a_def_is_for_all_files() {
+        let main = ".def SIZE 8\n.func main(2) -> 1\n    con @d+SIZE -> x\n    con N -> n\n    add %x, %n -> x\n    retn %x\n";
+        let other = |n: i32| {
+            format!(".func unused(0) -> 1\n.def N {n}\n    halt\n.data @d SIZE\n    .zero SIZE\n")
+        };
+        run(&[main, &other(3)]).unwrap();
+        let e = run(&[main, &other(3), &other(4)]).unwrap_err();
+        assert!(e.contains("2.gm:2: `N` has another value"), "{e}");
     }
 
     #[test]

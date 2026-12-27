@@ -66,6 +66,7 @@ use std::thread;
 
 use millet_core::Config;
 
+use crate::asm::split_first_word;
 use flow::{FAR, Loops, NEVER, Set};
 use frame::TOO_MANY;
 use gm::{Arg, Class, Edge, Func, Item, Op, Slot, Val};
@@ -115,8 +116,16 @@ pub fn specialize(src: &str, m: Member) -> Result<Specialized, String> {
         Config::default().scratch
     );
     let mut ebbs = Vec::new();
+    let items = gm::parse(src)?;
+    // names of functions and EBBs
+    let mut used: HashSet<String> = HashSet::new();
+    for i in &items {
+        if let Item::Func(f) = i {
+            used.insert(f.ebbs[0].name.clone());
+        }
+    }
     // a function does not depend on any other, so each core takes the next one
-    let rest = Mutex::new(gm::parse(src)?.into_iter().enumerate());
+    let rest = Mutex::new(items.into_iter().enumerate());
     let work = || {
         let mut mine = Vec::new();
         loop {
@@ -129,25 +138,30 @@ pub fn specialize(src: &str, m: Member) -> Result<Specialized, String> {
     let mut done = thread::scope(|s| {
         let all: Vec<_> = (0..cores).map(|_| s.spawn(work)).collect();
         let all = all.into_iter().map(|t| t.join().unwrap());
-        all.collect::<Vec<_>>().concat()
+        all.flatten().collect::<Vec<_>>()
     });
     done.sort_by_key(|d| d.0);
     for (_, r) in done {
-        let r = r?;
-        text += &r.text;
-        ebbs.extend(r.ebbs);
+        match r? {
+            Done::Text(t) => text += &(t + "\n"),
+            Done::Func(f, r) => {
+                let r = f.print(&r, &mut used);
+                text += &r.text;
+                ebbs.extend(r.ebbs);
+            }
+        }
     }
     Ok(Specialized { text, ebbs })
 }
 
-fn one(item: Item, m: Member) -> Result<Specialized, String> {
+enum Done {
+    Text(String),
+    Func(Box<Function>, Bundles),
+}
+
+fn one(item: Item, m: Member) -> Result<Done, String> {
     let mut f = match item {
-        Item::Text(text) => {
-            return Ok(Specialized {
-                text: text + "\n",
-                ebbs: Vec::new(),
-            });
-        }
+        Item::Text(text) => return Ok(Done::Text(text)),
         Item::Func(f) => f,
     };
     let name = f.ebbs[0].name.clone();
@@ -165,7 +179,7 @@ fn one(item: Item, m: Member) -> Result<Specialized, String> {
                 Ok(r) => {
                     let ok = check::check(m, &now.f, &r);
                     ok.map_err(|e| format!("{e}; this is a mistake in mspec"))?;
-                    return Ok(now.print(&r));
+                    return Ok(Done::Func(Box::new(now), r));
                 }
                 Err(vals) if vals.is_empty() => return Err(TOO_MANY.to_string()),
                 Err(vals) => f.keep_in_memory(&vals)?,
@@ -860,14 +874,27 @@ impl Function {
         Ok(r)
     }
 
-    fn print(&self, r: &Bundles) -> Specialized {
+    /// `used`: the names that others have.
+    fn print(&self, r: &Bundles, used: &mut HashSet<String>) -> Specialized {
         let Specialized {
             text: mut s,
             mut ebbs,
         } = Specialized::default();
         let name = |v: Val| self.f.vals[v].name.as_str();
         let start = self.real(r, 0);
-        let ebb_name = |e: usize| &self.f.ebbs[if e == start { 0 } else { e }].name;
+        // A label is known in its own function only. In `.mil` that is not so.
+        let mut labels: Vec<String> = Vec::new();
+        for (e, x) in self.f.ebbs.iter().enumerate() {
+            let mut names = (1..).map(|n| match n {
+                1 => x.name.clone(),
+                _ => format!("{}_{n}", x.name),
+            });
+            labels.push(match e {
+                0 => x.name.clone(),
+                _ => names.find(|n| used.insert(n.clone())).unwrap(),
+            });
+        }
+        let ebb_name = |e: usize| &labels[if e == start { 0 } else { e }];
         let mut falls = None;
         for &e in &self.place {
             for l in &self.f.ebbs[e].head {
@@ -938,7 +965,14 @@ impl Function {
                     if let Some(x) = &o.edge {
                         args.push(ebb_name(self.real(r, x.to)).clone());
                     }
-                    let mut line = format!("    {tag:<4}{}", o.mnem);
+                    let mut mnem = o.mnem.clone();
+                    if let ("con", l) = split_first_word(&mnem)
+                        && let Some(l) = l.trim().strip_prefix('&')
+                    {
+                        let e = self.f.ebbs.iter().position(|x| x.name == l.trim());
+                        mnem = format!("con &{}", ebb_name(e.unwrap()));
+                    }
+                    let mut line = format!("    {tag:<4}{mnem}");
                     if !args.is_empty() {
                         line += &format!(" {}", args.join(", "));
                     }
@@ -1209,6 +1243,10 @@ mod tests {
         );
         assert!(s.text.contains("add %a, %b -> x_2"), "{}", s.text);
         assert!(s.text.contains("sub %x_2, %b"), "{}", s.text);
+        // but not one that the source has, or that another value got
+        let src = ".func main(a, b) -> 0\n    mul %a, %b -> x\n    mul %a, %x -> x_2\n    add %a, %x_2 -> x\n    sub %x, %b -> x\n    sys 0, %x\n";
+        let s = spec(src, M);
+        assert!(s.text.contains("sub %x_3, %b -> x_4"), "{}", s.text);
     }
 
     #[test]
@@ -1243,6 +1281,13 @@ mod tests {
         ] {
             error(&format!(".func main{body}\n"));
         }
+    }
+
+    #[test]
+    fn a_def_is_for_the_whole_file() {
+        let two = |n: i32| format!(".def P 1\n.func main(0) -> 0\n    halt\n.def P {n}\n");
+        spec(&two(1), M);
+        assert!(error(&two(2)).contains("line 4: `P` has another value"));
     }
 
     #[test]

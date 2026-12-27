@@ -157,7 +157,9 @@ SDValue MilletLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
     return DAG.getNode(MilletISD::SETSP, DL, MVT::Other, Op.getOperand(0),
                        Op.getOperand(1));
   }
-  llvm_unreachable("nothing else is Custom");
+  // LLVM asks for some operations even though nobody said they are there
+  reportFatalUsageError(Twine(Op->getOperationName(&DAG)) +
+                        " is not supported on millet");
 }
 
 // A comparison of two numbers that have to be sign-extended first gives the

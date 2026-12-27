@@ -11,8 +11,8 @@
 # --qbe compiles with cproc and qbe, not with clang and LLVM. They are small
 # and quick to build, and optimize little.
 #
-# Options are for the files after them. The ending of the output says where to
-# stop:
+# Options are for the files after them, and --qbe comes before all files. The
+# ending of the output says where to stop:
 #
 #   .ll     what LLVM's optimizer makes of the program and the library
 #   .ssa    what cproc makes of the program (--qbe)
@@ -76,7 +76,7 @@ while [ $# -gt 0 ]; do
 	case $1 in
 	-o) out=${2?}; shift ;;
 	--member) member=${2?}; shift ;;
-	--qbe) with=qbe ;;
+	--qbe) [ $n = 0 ] || usage; with=qbe ;;
 	-O[0123sz]) level=$1 ;;
 	--no-lto) lto='' ;;
 	-[ID]) flags="$flags $1${2?}"; shift ;;

@@ -344,6 +344,24 @@ fn names_belong_to_a_file_and_labels_to_a_function() {
     };
     let a = file("main", 1, "    call other -> b\n    add %a, %b -> a\n");
     check_linked(&[&a, &file("other", 10, "")], 22);
+    // also if a function has the name of a label, or of one that mspec makes
+    check(
+        ".func main(0) -> 0
+    con 1 -> one
+    brt %one, b
+    br c
+.ebb b(0)
+    brf %one, c
+    sys 0, %one
+.ebb c(0)
+    halt
+.func b(0)
+    halt
+.func main_to_c(0)
+    halt
+",
+        1,
+    );
 }
 
 #[test]
@@ -379,7 +397,7 @@ fn a_weak_definition_is_a_spare() {
 
 #[test]
 fn an_alias_is_one_more_name() {
-    let main = ".alias h g
+    let main = "
 .init second 200
 .init last
 .init first 101
@@ -406,6 +424,7 @@ fn an_alias_is_one_more_name() {
     let other = ".init third 150
 .local real
 .alias g real
+.alias h g
 .data @x 8
     .zero 8
 "
@@ -414,6 +433,11 @@ fn an_alias_is_one_more_name() {
         + &init("third", "add", 4);
     // ((0 + 1) + 4) * 3 * 3 + 5
     check_linked(&[&format!("{main}{more}"), &other], 50);
+    // it stands for what is in its own file
+    let main = returns("f", 3)
+        + ".func main(0) -> 1\n    call f -> x\n    call g -> y\n    sub %y, %x -> x\n    retn %x\n";
+    let library = format!(".alias g f\n{}", returns("f", 10));
+    check_linked(&[&main, "", &library], 7);
 }
 
 #[test]

@@ -106,6 +106,7 @@ You get an error for each of these:
   and the library has no functions that do it with integers.
 - Inline assembly, unless it is empty.
 - `__attribute__((destructor))`: nothing runs after `main`.
+- `__builtin_frame_address` and `__builtin_return_address`.
 - With `--qbe` also: writing to a `volatile` variable, and `__int128`.
 
 The FPGA has room for 1024 bundles and calls 63 deep. A program with `printf`
