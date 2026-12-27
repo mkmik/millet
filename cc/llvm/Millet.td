@@ -45,10 +45,15 @@ def XOR : Alu<xor, 1>;
 def SHL : Alu<shl>; // all three shift by the amount mod 64
 def SHR : Alu<srl>;
 def SAR : Alu<sra>;
+// Not a side effect, but this keeps them behind the `if` that they are in. A
+// division by 0 gives a NaR, and memory cannot hold one: that is where mspec
+// puts a value if the scratchpad is full.
+let hasSideEffects = 1 in {
 def DIV  : Alu<sdiv>;
 def DIVU : Alu<udiv>;
 def REM  : Alu<srem>;
 def REMU : Alu<urem>;
+}
 def EQ  : Alu<seteq, 1>;
 def NE  : Alu<setne, 1>;
 def LT  : Alu<setlt>;

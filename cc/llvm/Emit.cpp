@@ -95,6 +95,12 @@ private:
     case Millet::GETSP:
       if (!MFI.hasVarSizedObjects())
         return "sp";
+      break;
+    case TargetOpcode::INLINEASM: { // out comes what went in
+      unsigned Use, I = Def.findRegisterDefOperandIdx(R, nullptr);
+      if (Def.isRegTiedToUseOperand(I, &Use))
+        return name(Def.getOperand(Use).getReg());
+    }
     }
     return ("t" + Twine(R.virtRegIndex())).str();
   }
@@ -260,10 +266,11 @@ private:
       return;
     case TargetOpcode::INLINEASM:
     case TargetOpcode::INLINEASM_BR:
-      // asm volatile("" ::: "memory") is there to keep LLVM from things
-      if (any_of(MI.operands(), [](auto &Op) { return Op.isReg(); }) ||
-          *Op(0).getSymbolName())
+      if (*Op(0).getSymbolName())
         reportFatalUsageError("inline assembly is not supported on millet");
+      for (const MachineOperand &D : MI.all_defs())
+        if (!D.isTied())
+          OS << "    con 0 -> " << name(D) << "\n";
       return;
     case TargetOpcode::IMPLICIT_DEF:
       OS << "    con 0";
@@ -372,6 +379,11 @@ public:
         OS << ".local " << label(&G) << "\n";
       if (G.isWeakForLinker())
         OS << ".weak " << label(&G) << "\n";
+      // C++ tells a virtual function from others by the lowest bit of a pointer
+      if (auto *F = dyn_cast<Function>(&G);
+          F && !F->isDeclarationForLinker() && F->getAlign() &&
+          (F->hasAddressTaken() || !F->hasLocalLinkage()))
+        OS << ".align " << label(F) << " " << F->getAlign()->value() << "\n";
       if (auto *A = dyn_cast<GlobalAlias>(&G)) {
         auto *To = dyn_cast<GlobalValue>(A->getAliasee()->stripPointerCasts());
         if (!To)

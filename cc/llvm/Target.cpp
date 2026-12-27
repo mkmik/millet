@@ -118,6 +118,24 @@ struct KeepProducts : FunctionPass {
 };
 char KeepProducts::ID;
 
+// The address of a label that no `goto *` leads to. A program can still have it
+// in a table, and only a null pointer would be wrong there. LLVM has a number for
+// each of the others by now.
+struct DropLabels : ModulePass {
+  static char ID;
+  DropLabels() : ModulePass(ID) {}
+  StringRef getPassName() const override { return "Millet labels"; }
+  bool runOnModule(Module &M) override {
+    auto *One = ConstantInt::get(Type::getInt64Ty(M.getContext()), 1);
+    for (Function &F : M)
+      for (BasicBlock &B : F)
+        if (auto *A = BlockAddress::lookup(&B))
+          A->replaceAllUsesWith(ConstantExpr::getIntToPtr(One, A->getType()));
+    return true;
+  }
+};
+char DropLabels::ID;
+
 struct PassConfig : TargetPassConfig {
   PassConfig(TargetMachine &TM, PassManagerBase &PM)
       : TargetPassConfig(TM, PM) {}
@@ -125,6 +143,7 @@ struct PassConfig : TargetPassConfig {
   void addIRPasses() override {
     addPass(createLowerAtomicPass()); // there is one core
     addPass(createIndirectBrExpandPass());
+    addPass(new DropLabels);
     if (getOptLevel() != CodeGenOptLevel::None)
       addPass(new KeepProducts);
     TargetPassConfig::addIRPasses();

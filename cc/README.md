@@ -113,8 +113,8 @@ The FPGA has room for 1024 bundles and calls 63 deep. A program with `printf`
 in it starts at about 510 bundles, one with `puts` at 14. Data, heap and stack
 have to fit into the 32 KB of block RAM at address 0: the compiler does not use
 the board's 256 MB of DRAM yet. The simulator does not have these limits: a
-program whose data does not fit into 32 KB gets a megabyte for its heap and stack
-there.
+program whose data or whose largest array on the stack does not fit into 32 KB gets
+a megabyte for its heap and stack there.
 
 ## How the code works
 

@@ -431,9 +431,9 @@ impl<'a> Reader<'a> {
         for s in split_commas(operands).into_iter().filter(|s| !s.is_empty()) {
             if s.starts_with('%') {
                 o.args.push(Arg::Val(self.value(s)?));
-            } else if s
-                .strip_prefix('b')
-                .is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))
+            } else if (mnem != "call" || !o.args.is_empty())
+                && s.strip_prefix('b')
+                    .is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))
             {
                 return Err(format!(
                     "`{s}` is a belt position, and positions depend on the member: name the value and read it as `%name`"

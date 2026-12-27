@@ -70,6 +70,9 @@ struct MilletLowering : TargetLowering {
   SDValue LowerOperation(SDValue, SelectionDAG &) const override;
   SDValue PerformDAGCombine(SDNode *, DAGCombinerInfo &) const override;
   const char *getTargetNodeName(unsigned) const override;
+  std::pair<unsigned, const TargetRegisterClass *>
+  getRegForInlineAsmConstraint(const TargetRegisterInfo *, StringRef,
+                               MVT) const override;
 
   SDValue LowerFormalArguments(SDValue, CallingConv::ID, bool,
                                const SmallVectorImpl<ISD::InputArg> &,
@@ -86,8 +89,8 @@ struct MilletLowering : TargetLowering {
                       SelectionDAG &) const override;
 
   EVT getSetCCResultType(const DataLayout &, LLVMContext &,
-                         EVT) const override {
-    return MVT::i64;
+                         EVT VT) const override {
+    return VT.isVector() ? VT.changeVectorElementTypeToInteger() : MVT::i64;
   }
   bool isLegalAddressingMode(const DataLayout &, const AddrMode &, Type *,
                              unsigned, Instruction *) const override;

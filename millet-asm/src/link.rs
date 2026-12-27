@@ -13,6 +13,7 @@
 //! - `.weak name`: if another file defines this one, too, that one counts. If
 //!   none does, its address is 0.
 //! - `.alias name other`: one more name for something in this file.
+//! - `.align name 2`: the address of this function is a multiple of 2.
 //! - `.init name 101`: this function runs before `main`. Those with lower
 //!   numbers run first, and those without one last.
 //!
@@ -166,17 +167,27 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
         }
         used.insert(label[i].clone());
         if o.is_func {
-            addr[i] = index;
-            index += 1;
+            addr[i] = round(index, o.align);
+            index = addr[i] + 1;
         } else {
             addr[i] = round(end, o.align);
             end = addr[i] + o.size;
         }
     }
     let heap = round(end, 16);
-    let top = match heap + PAGE <= RAM {
+    // what the largest function has on the stack
+    let frames = all
+        .iter()
+        .zip(&live)
+        .filter(|(o, live)| o.is_func && **live);
+    let frames = frames.flat_map(|(o, _)| &o.text).filter_map(|l| {
+        let n = strip_comment(l).trim().strip_prefix("frame ")?;
+        parse_imm(n.split("->").next()?, &defs)
+    });
+    let frame = frames.max().unwrap_or(0);
+    let top = match heap + PAGE + frame <= RAM {
         true => RAM,
-        false => round(heap + ARENA, PAGE),
+        false => round(heap + frame + ARENA, PAGE),
     };
 
     let mut known: Vec<String> = defs
@@ -253,8 +264,13 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
         let _ = write!(out, ", %{name}");
     }
     out += " -> status\n    sys 0, %status\n";
+    let mut index = 1;
     for (i, o) in all.iter().enumerate() {
         if live[i] && o.is_func {
+            for n in index..addr[i] {
+                let _ = writeln!(out, "\n.func no.{n}(0) -> 0\n    halt");
+            }
+            index = addr[i] + 1;
             out.push('\n');
             print(i, &mut out);
         }
@@ -276,6 +292,7 @@ fn read(
 ) -> Result<(), String> {
     let first = all.len();
     let mut locals: HashSet<&str> = HashSet::new();
+    let mut aligns: HashMap<&str, i64> = HashMap::new();
     for (i, raw) in src.lines().enumerate() {
         let err = |e: String| format!("{}: {e}", i + 1);
         let code = strip_comment(raw).trim();
@@ -291,6 +308,14 @@ fn read(
                 if defs.insert(name.into(), v).is_some_and(|old| old != v) {
                     return Err(err(format!("`{name}` has another value already")));
                 }
+            }
+            ".align" => {
+                let (name, n) = split_first_word(rest);
+                let n = parse_imm(n, defs).filter(|&n| n > 0);
+                aligns.insert(
+                    name,
+                    n.ok_or_else(|| err("`.align` needs a number".into()))?,
+                );
             }
             ".weak" => {
                 weak.insert((file, rest.into()));
@@ -347,6 +372,7 @@ fn read(
     for o in &mut all[first..] {
         o.local = locals.contains(&*o.name);
         o.weak = weak.contains(&(file, o.name.clone()));
+        o.align = *aligns.get(&*o.name).unwrap_or(&o.align);
         // memory is zero to begin with
         let ends = |l: &String| l.trim().is_empty() || l.trim().starts_with(".zero");
         while o.text.last().is_some_and(ends) {
@@ -481,11 +507,12 @@ mod tests {
         let bytes = run(&[MAIN, OTHER]).unwrap();
         // `table` has the address of the first `text` + 1, and f is the third
         // function after `_start`
-        let table: Vec<u8> = [0x1019u64, 3]
-            .iter()
-            .flat_map(|n| n.to_le_bytes())
-            .collect();
-        assert!(bytes.windows(16).any(|w| w == table), "{bytes:?}");
+        let has = |bytes: Vec<u8>, f: u64| {
+            let table = [0x1019u64.to_le_bytes(), f.to_le_bytes()].concat();
+            assert!(bytes.windows(16).any(|w| w == table), "{bytes:?}");
+        };
+        has(bytes, 3);
+        has(run(&[MAIN, &format!(".align f 8{OTHER}")]).unwrap(), 8);
     }
 
     #[test]

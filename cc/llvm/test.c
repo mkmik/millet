@@ -16,10 +16,11 @@ typedef unsigned __int128 u128;
 	X(38) X(39) X(40) X(41) X(42) X(43) X(44) X(45) X(46) X(47) X(48) X(49) \
 	X(50) X(51) X(52) X(53) X(54) X(55) X(56) X(57) X(58) X(59) X(60) X(61) \
 	X(62) X(63) X(64) X(65) X(66) X(67) X(68) X(69) X(70) X(71) X(72) X(73)
-NOINLINE static unsigned step(unsigned x) { return x * 1103515245u + 12345u; }
+// `b1` is also a name for the second value on the belt.
+NOINLINE static unsigned b1(unsigned x) { return x * 1103515245u + 12345u; }
 NOINLINE static unsigned crowd(unsigned seed, int rounds, const unsigned *more) {
-#define DECLARE(N) unsigned v##N = more[N] ^ seed;
-#define CHANGE(N) if ((r ^ v##N) & 1) v##N += step(r + N);
+#define DECLARE(N) unsigned v##N = more[N] * 3 + seed;
+#define CHANGE(N) if ((r ^ v##N) & 1) v##N += b1(r + N);
 #define ROTATE(N) v##N = v##N * 3 + h; h ^= v##N;
 #define SUM(N) h = h * 31 + v##N;
 	EACH(DECLARE)
@@ -29,6 +30,23 @@ NOINLINE static unsigned crowd(unsigned seed, int rounds, const unsigned *more) 
 		if (r % 3 == 0) {
 			EACH(ROTATE)
 		}
+	}
+	EACH(SUM)
+	return h;
+}
+// No division without its `if`: some of the values wait in memory, and that
+// cannot hold what a division by 0 gives.
+NOINLINE static unsigned guarded(long a, long b, int n, const unsigned *more, const volatile int *ok) {
+#define MOVE(N) if ((h ^ v##N) & 1) v##N += h + r;
+	unsigned seed = 3, h = 0;
+	EACH(DECLARE)
+	for (int r = 0; r < n; r++) {
+		if (ok[r])
+			h += a / b;
+		h ^= r;
+		EACH(MOVE)
+		if (ok[r + 1])
+			h = h * 5 + a / b;
 	}
 	EACH(SUM)
 	return h;
@@ -71,7 +89,7 @@ NOINLINE static long nest(int n) {
 struct two { long a; int b; };
 struct three { long a, b, c; };
 struct big { int a[9]; };
-NOINLINE static struct two two(int x) { return (struct two){x * 3L, -x}; }
+NOINLINE __attribute__((aligned(16))) static struct two two(int x) { return (struct two){x * 3L, -x}; }
 NOINLINE static struct three three(struct three s, int k) {
 	return (struct three){s.c + k, s.a * k, s.b - k};
 }
@@ -141,6 +159,23 @@ b:	n += 10; x -= 1; goto next;
 c:	n += 100; x /= 2; goto next;
 }
 
+// The `goto *` can only go to one place, so LLVM makes a `goto` of it.
+NOINLINE static int label(int n) {
+	static void *const where[] = {&&here};
+	void *to = where[n];
+	__asm__("" : "+r"(to));
+	goto *to;
+here:
+	return n + 17;
+}
+
+// A type for eight numbers. The machine does the work for each one.
+typedef int eight __attribute__((vector_size(32)));
+NOINLINE static eight vector(eight x, eight y) {
+	eight by = {1, 4, 2, 8, 3, 3, 1 << 30, 7};
+	return x / by + y % by + (x < y) - (x >> by % 32);
+}
+
 // LLVM knows library functions for these. Ours does not have them.
 NOINLINE static long count(const int *p) {
 	const int *s = p;
@@ -153,6 +188,31 @@ NOINLINE static int copy(char *to, const char *s) {
 	return n + (memcmp(to, words[n % 3], 4) == 0);
 }
 
+// An `asm` without text hides a value from LLVM.
+NOINLINE static long hidden(int a, long b, u128 c) {
+	int in, new, mem = 3;
+	__asm__("" : "=r"(in) : "0"(a));
+	__asm__("" : "=r"(new));
+	__asm__ volatile("" : "+r"(b), "+r"(c) : "r"(&mem), "m"(mem) : "memory", "cc");
+	__asm__ volatile("" : "+m"(mem) : "g"(a), "i"(4));
+	return in + b * 2 + (long)(c >> 60) + mem + (new & 0);
+}
+
+// The library's malloc() and calloc() are in the program, and LLVM has its own
+// idea of what functions with these names do.
+NOINLINE static int allocate(size_t n) {
+	char *a = realloc(0, n), *b = realloc(0, n);
+	int *zero = malloc(n * 4);
+	memset(zero, 0, n * 4);
+	strcpy(a, "one");
+	strcpy(b, "two");
+	int same = a == b || strcmp(a, "one") || zero[n - 1];
+	free(zero);
+	free(b);
+	free(a);
+	return same;
+}
+
 static _Atomic int ticks;
 NOINLINE static int tick(int n) {
 	long x = n, want = 3;
@@ -162,6 +222,9 @@ NOINLINE static int tick(int n) {
 	int same = __atomic_compare_exchange_n(&x, &want, 9, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 	return ticks * 100 + x * 10 + same + want;
 }
+
+// an address that `con` has no room for, before something is added to it
+NOINLINE static int offset(long n) { return words[n - 3000000][0]; }
 
 // a frame that is too big for the offsets of loads and stores
 NOINLINE static long far(int n) {
@@ -211,12 +274,14 @@ int main(void) {
 	for (int i = 0; i < 74; i++)
 		more[i] = i * 2654435761u;
 	printf("crowd %u %u\n", crowd(1, 10, more), crowd(12345, 7, more));
+	printf("guarded %u %u\n", guarded(100, 7, 9, more, (volatile int[10]){1, 0, 1, 1, 1}), guarded(100, 0, 9, more, (volatile int[10]){0}));
 	printf("vla %ld %ld %d\n", vla(40), nest(20), aligned(1));
 
 	struct two t = pointer(14);
 	struct three s = three((struct three){1, 2, 3}, t.b);
 	struct big b = big(big((struct big){{1, 2, 3}}, 4), t.b);
-	printf("structs %ld %d, %ld %ld %ld, %d %d %d\n", t.a, t.b, s.a, s.b, s.c, b.a[0], b.a[2],
+	uintptr_t where = (uintptr_t)pointer % 16;
+	printf("structs %d %ld %d, %ld %ld %ld, %d %d %d\n", where != 0, t.a, t.b, s.a, s.b, s.c, b.a[0], b.a[2],
 	       b.a[8]);
 
 	u128 x = mul((u128)0x123456789abcdefull << 40 | 77, (u128)3 << 65 | 0xfedcba9876543210ull);
@@ -235,12 +300,18 @@ int main(void) {
 		printf("%d %d %d %s\n", tight[i].c, tight[i].p == &order, tight[i].s, tight[i].name);
 	char text[9];
 	printf("%ld %d %s\n", count((int[]){3, -1, 1 << 31, 0}), copy(text, words[more[0]]), text);
-	printf("%d\n", tick(more[0] + 7));
+	printf("%d %d\n", tick(more[0] + 7), allocate(more[0] + 10));
 	for (int i = -1; i < 14; i++)
 		printf("%s ", name(i));
 	printf("%s\n", name(1 << 30));
-	printf("goto %d %d\n", go(123456), go(65535));
-	printf("far %ld\n", far(100));
+	printf("hidden %ld\n", hidden(-5, 1l << 40, (u128)77 << 64));
+	printf("goto %d %d %d\n", go(123456), go(65535), label(more[0]));
+	eight v = {73, -9123, 32761, -8191, -9, 9, -1 << 30, 12345678};
+	v = vector(v, vector(-v, v / 3));
+	for (int i = 0; i < 8; i++)
+		printf("%d ", v[i]);
+	printf("\n");
+	printf("far %ld %d\n", far(100), offset(3000002 + more[0]));
 
 	bits(0x8123456789abcdef);
 	bits(1000);

@@ -115,6 +115,9 @@ pub fn specialize(src: &str, m: Member) -> Result<Specialized, String> {
         m.belt,
         Config::default().scratch
     );
+    if m.belt > 64 {
+        return Err("a belt has at most 64 positions".into());
+    }
     let mut ebbs = Vec::new();
     let items = gm::parse(src)?;
     // names of functions and EBBs
@@ -1185,6 +1188,8 @@ mod tests {
         src += "    halt\n";
         let n = |alu, mem| spec(&src, Member { alu, mem, belt: 32 }).ebbs[0].1;
         assert!(n(4, 2) < n(2, 1), "{} {}", n(4, 2), n(2, 1));
+        let m = |belt| specialize(&src, Member { belt, ..M }).is_ok();
+        assert!(m(64) && !m(65));
     }
 
     #[test]

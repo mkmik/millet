@@ -162,6 +162,14 @@ SDValue MilletLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
                         " is not supported on millet");
 }
 
+// Millet has no inline assembly. But one without any text is how a program
+// hides a value from LLVM, and that needs places for its operands.
+std::pair<unsigned, const TargetRegisterClass *>
+MilletLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *,
+                                             StringRef Constraint, MVT) const {
+  return {0, Constraint == "r" ? &Millet::BeltRegClass : nullptr};
+}
+
 // A comparison of two numbers that have to be sign-extended first gives the
 // same result in the upper half: one shift each instead of two.
 SDValue MilletLowering::PerformDAGCombine(SDNode *N,
@@ -395,6 +403,10 @@ struct DAGToDAG : SelectionDAGISel {
     return SDValue(Load, 0);
   }
 
+  // `con` can have a symbol's address plus this. The address takes some of its
+  // 24 bits, too.
+  static bool fits(int64_t Off) { return isInt<22>(Off); }
+
   // `base, offset`, for the offset field of a load (11 bits) or a store (13)
   template <unsigned Bits>
   bool selectAddr(SDValue N, SDValue &Base, SDValue &Offset) {
@@ -416,7 +428,7 @@ struct DAGToDAG : SelectionDAGISel {
       auto *G = N.getOpcode() == MilletISD::ADDR
                     ? dyn_cast<GlobalAddressSDNode>(N.getOperand(0))
                     : nullptr;
-      if (G)
+      if (G && fits(G->getOffset() + Rest))
         Base = SDValue(CurDAG->getMachineNode(
                            Millet::CON, DL, MVT::i64,
                            CurDAG->getTargetGlobalAddress(
@@ -502,7 +514,7 @@ struct DAGToDAG : SelectionDAGISel {
     if (X.getOpcode() != MilletISD::ADDR)
       return false;
     auto *G = dyn_cast<GlobalAddressSDNode>(X.getOperand(0));
-    if (!G)
+    if (!G || !fits(G->getOffset() + Off))
       return false;
     CurDAG->SelectNodeTo(
         N, Millet::CON, MVT::i64,
@@ -516,6 +528,12 @@ struct DAGToDAG : SelectionDAGISel {
     SmallVector<SDValue, 8> Ops(drop_begin(N->ops()));
     Ops.push_back(N->getOperand(0));
     ReplaceNode(N, CurDAG->getMachineNode(Op, SDLoc(N), N->getVTList(), Ops));
+  }
+
+  bool SelectInlineAsmMemoryOperand(const SDValue &Op, InlineAsm::ConstraintCode,
+                                    std::vector<SDValue> &Ops) override {
+    Ops.push_back(Op);
+    return false;
   }
 
   void Select(SDNode *N) override {

@@ -118,11 +118,15 @@ else
 		first=internalize,
 		: > "$tmp/lib/none.gm" # all of it is with the program now
 	fi
-	# LLVM likes to call these four, but the library does not have them
+	# LLVM likes to call the first four, but the library does not have them.
+	# The other two it has, but LLVM is sure that they write nothing that a
+	# program can see. With what it finds out about their code, that makes
+	# functions that do nothing.
 	for i in "$tmp"/*/*.bc; do
 		millet opt ${lto:+-internalize-public-api-list="${keep}main"} \
 			-disable-builtin=bcmp -disable-builtin=memrchr \
 			-disable-builtin=stpcpy -disable-builtin=wcslen \
+			-disable-builtin=malloc -disable-builtin=calloc \
 			-passes="${first-}default<${level#-}>" -o "$i" "$i"
 		case $out in *.ll) "$llvm/bin/llvm-dis" -o "$out" "$i"; exit ;; esac
 		millet llc -o "$i.gm" "$i"

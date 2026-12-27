@@ -9,7 +9,7 @@ refs = ["millet-asm/src/link.rs"]
 
 [[feature]]
 id = "link"
-title = "Symbols, data at addresses it picks, local and weak names, aliases, functions that run before main"
+title = "Symbols, data at addresses it picks, local and weak names, aliases, numbers for functions, functions that run before main"
 status = "done"
 
 [[feature]]
