@@ -7,7 +7,8 @@
 // the callee has returned.
 //
 // +stats prints where the clocks went: for every clock in which no bundle
-// went from D to execution, why not.
+// went from D to execution, why not. With +marks it does so for the part of
+// the program between the marks (tb_core.sv).
 `define C tb_core.dut
 module trace(input logic clk, fclk, go);        // the core's clock; the one it is made from, and whether it runs
     typedef struct packed {
@@ -112,7 +113,7 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
 
     // ---- where the clocks went ----
     longint n [string];
-    longint clocks = 0;
+    longint clocks = 0, bundles = 0;
     string  why;
     always_comb begin
         why = "?";
@@ -140,16 +141,17 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
         else if (`C.ret_new && `C.since != 2) why = "return right after a call";
         else if (`C.d_dead) why = "start and stop";
     end
-    always @(posedge clk) if (!`C.rst) begin
+    always @(posedge clk) if (!`C.rst && tb_core.on) begin
         clocks++;
         n[why]++;
+        if (z.own || z.call) bundles++;
     end
-    always @(posedge fclk) if (!`C.rst && !go) begin
+    always @(posedge fclk) if (!`C.rst && !go && tb_core.on) begin
         clocks++;
         n["the DRAM: a load that is due too soon, or a full queue"]++;
     end
     final if ($test$plusargs("stats")) begin
-        $display("%0d clocks, %0d bundles: %.3f", clocks, cyc, real'(clocks) / real'(cyc));
+        $display("%0d clocks, %0d bundles: %.3f", clocks, bundles, real'(clocks) / real'(bundles));
         foreach (n[w]) $display("%10d  %5.1f%%  %s", n[w], 100.0 * real'(n[w]) / real'(clocks), w);
     end
 endmodule

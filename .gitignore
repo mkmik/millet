@@ -2,3 +2,4 @@
 *.mimg
 /hw/build
 /cc/build/
+/bench/build

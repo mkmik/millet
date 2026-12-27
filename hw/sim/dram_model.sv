@@ -2,7 +2,7 @@
 // as slow as UberDDR3, with stalls. What was never written reads as garbage,
 // as in a real DRAM, so a page that is not cleared shows.
 `timescale 1ns / 1ps
-module dram_model #(parameter LOW = 0, UP = 500) (
+module dram_model #(parameter UP = 500) (
     input  logic         clk,
     output logic         ready = 0,
     input  logic         stb, we,
@@ -36,13 +36,6 @@ module dram_model #(parameter LOW = 0, UP = 500) (
 
     initial begin : preload
         string p;
-        logic [7:0] b [32768];
-        if ($value$plusargs("prog=%s", p)) begin
-            if (LOW == 0) $readmemh({p, "/dram.hex"}, mem);
-            else begin
-                $readmemh({p, "/mem.hex"}, b);
-                for (int i = 0; i < 32768; i++) mem[24'(i / 16)][8*(i % 16) +: 8] = b[i];
-            end
-        end
+        if ($value$plusargs("prog=%s", p)) $readmemh({p, "/dram.hex"}, mem);
     end
 endmodule

@@ -912,7 +912,18 @@ fn e6_a_result_count_that_does_not_fit() {
 #[test]
 fn an_empty_data_section_backs_no_page() {
     let a = assemble("\n.data 0x1800\n\n.func main(0) -> 0\n    f   retn\n").unwrap();
-    let l = millet_asm::board::layout(&a.image).unwrap();
+    let l = millet_asm::board::layout(&a.image, false).unwrap();
     let pages = &l.hex.iter().find(|(n, _)| *n == "pages").unwrap().1;
     assert!(!pages.contains('1'), "{pages}");
+}
+
+/// Data below the DRAM goes there anyway for the core that has its DRAM at 0.
+#[test]
+fn low_puts_all_data_in_the_dram() {
+    let a = assemble("\n.data 0x20000\n.u64 7\n\n.func main(0) -> 0\n    f   retn\n").unwrap();
+    assert!(millet_asm::board::layout(&a.image, false).is_err());
+    let l = millet_asm::board::layout(&a.image, true).unwrap();
+    let file = |name| &l.hex.iter().find(|(n, _)| *n == name).unwrap().1;
+    assert!(file("dram").contains("00000000000000000000000000000007"));
+    assert!(file("dpages").contains('1') && !file("pages").contains('1'));
 }

@@ -47,7 +47,7 @@ fn main() -> ExitCode {
 }
 
 fn run(prog: &str, path: &str) -> Result<ExitCode, Box<dyn Error>> {
-    let rsp = millet_asm::board::layout(&millet_asm::load(prog)?)?.rsp;
+    let rsp = millet_asm::board::layout(&millet_asm::load(prog)?, false)?.rsp;
     let mut port = File::options().read(true).write(true).open(path)?;
     // 115200 8N1, no flow control, bytes as they are; a read returns what
     // has arrived, or nothing after 0.1 s.

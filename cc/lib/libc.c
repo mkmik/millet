@@ -224,7 +224,11 @@ malloc(size_t n)
 		}
 	if (!brk)
 		brk = __heap;
+#ifdef __millet__
 	stack = *(union header **)0x1000; /* the stack pointer */
+#else /* bench/ compiles this for RISC-V, too */
+	stack = (union header *)((uintptr_t)&n & -16);
+#endif
 	if (stack - brk < n + 1024/sizeof *h) /* leave some room for calls */
 		return 0;
 	h = brk;

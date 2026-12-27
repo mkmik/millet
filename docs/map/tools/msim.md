@@ -49,4 +49,4 @@ note = "mview already steps through the whole run, forwards and backwards"
 +++
 
 It counts bundles, not clocks. How many clocks a program takes on the FPGA
-comes from the Verilog simulation (`make -C hw test`).
+comes from the Verilog simulation (`make -C hw test`, and t8y:/tools/bench for C programs).
