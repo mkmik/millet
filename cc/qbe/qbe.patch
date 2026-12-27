@@ -8,25 +8,26 @@
  	void (*emitfin)(FILE *);
  	char asloc[4];
  	char assym[4];
-@@ -470,6 +471,7 @@
- /* main.c */
- extern Target T;
- extern char debug['Z'+1];
-+extern int inputno; /* counts the input files */
- 
- /* util.c */
- typedef enum {
+--- a/gcm.c
++++ b/gcm.c
+@@ -344,6 +344,14 @@
+ 	vins = vnew(0, sizeof vins[0], PHeap);
+ 	for (b=fn->start; b; b=b->link) {
+ 		nins = 0;
++		/* the pinned ones first, so that they stay in order: an
++		 * instruction from a killed block may be in front of the
++		 * call that makes its operand */
++		for (i=b->ins; i<&b->ins[b->nins];)
++			if (pinned(i))
++				i = schedins(fn, b, i, &vins, &nins);
++			else
++				i++;
+ 		for (i=b->ins; i<&b->ins[b->nins];)
+ 			i = schedins(fn, b, i, &vins, &nins);
+ 		idup(b, vins, nins);
 --- a/main.c
 +++ b/main.c
-@@ -4,6 +4,7 @@
- #include <getopt.h>
- 
- Target T;
-+int inputno;
- 
- char debug['Z'+1] = {
- 	['P'] = 0, /* parsing */
-@@ -25,6 +26,7 @@
+@@ -25,6 +25,7 @@
  extern Target T_arm64;
  extern Target T_arm64_apple;
  extern Target T_rv64;
@@ -34,7 +35,7 @@
  
  static Target *tlist[] = {
  	&T_amd64_sysv,
-@@ -33,6 +35,7 @@
+@@ -33,6 +34,7 @@
  	&T_arm64,
  	&T_arm64_apple,
  	&T_rv64,
@@ -42,7 +43,7 @@
  	0
  };
  static FILE *outf;
-@@ -43,9 +46,13 @@
+@@ -43,9 +45,13 @@
  {
  	if (dbg)
  		return;
@@ -58,7 +59,7 @@
  		freeall();
  	}
  }
-@@ -100,12 +107,14 @@
+@@ -100,12 +106,14 @@
  	fillcfg(fn);
  	filllive(fn);
  	fillloop(fn);
@@ -79,7 +80,7 @@
  	assert(fn->rpo[0] == fn->start);
  	for (n=0;; n++)
  		if (n == fn->nblk-1) {
-@@ -115,7 +124,8 @@
+@@ -115,7 +123,8 @@
  			fn->rpo[n]->link = fn->rpo[n+1];
  	if (!dbg) {
  		T.emitfn(fn, outf);
@@ -89,7 +90,7 @@
  	} else
  		fprintf(stderr, "\n");
  	freeall();
-@@ -124,7 +134,8 @@
+@@ -124,7 +133,8 @@
  static void
  dbgfile(char *fn)
  {
@@ -99,14 +100,6 @@
  }
  
  int
-@@ -190,6 +201,7 @@
- 		}
- 
- 	do {
-+		inputno++;
- 		f = av[optind];
- 		if (!f || strcmp(f, "-") == 0) {
- 			inf = stdin;
 --- a/Makefile
 +++ b/Makefile
 @@ -10,7 +10,8 @@

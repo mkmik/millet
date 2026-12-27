@@ -12,11 +12,8 @@
 ;
 ; Fixed point Q12 (4096 = 1.0). Each pixel runs 32 iterations of z = z^2 + c and
 ; counts the ones that started inside |z| < 2; the count picks a character.
-; A pixel's state lives in the scratchpad between iterations: x, y, its
-; count, its c.
-;
-; Scratchpad of `group`: s0..s3 x, s4..s7 y, s8..s11 count, s12..s15 cx,
-; s16 cy, s17 iteration, s18 output pointer.
+; What an iteration hands to the next one, x, y and the count of four pixels, is
+; more than the belt of this member holds: mspec keeps it in the scratchpad.
 
 .def W 64
 .def H 24
@@ -44,14 +41,14 @@
 .func main(0) -> 0
     con Y0 -> cy
     con H -> rows
-    conform %rows, %cy
+    br row(%rows, %cy)
 
 .ebb row(rows, cy)
     con X0 -> cx
     con BUF -> ptr
-    conform %ptr, %cx, %rows, %cy
+    br col(%ptr, %cx)
 
-.ebb col(ptr, cx, rows, cy)
+.ebb col(ptr, cx)
     call group, %ptr, %cy, %cx
     con 4 -> four
     add %ptr, %four -> ptr1
@@ -59,10 +56,7 @@
     add %cx, %dx4 -> cx1
     con END -> end
     ltu %ptr1, %end -> more
-    conform %ptr1, %cx1, %rows, %cy, %more   ; the condition rides along and is cut on entry
-    brt %more, col
-
-.ebb line(ptr, cx, rows, cy)
+    brt %more, col(%ptr1, %cx1)
     con 1 -> fd
     con BUF -> buf
     con LINE -> len
@@ -71,52 +65,25 @@
     sub %rows, %one -> rows1
     con DY -> dy
     add %cy, %dy -> cy1
-    conform %rows1, %cy1
-    brt %rows1, row
-
-.ebb fin(rows, cy)
+    brt %rows1, row(%rows1, %cy1)
     con 0 -> z
     sys 0, %z
 
 ; group(cx, cy, ptr): the characters of four pixels, cx, cx + DX, cx + 2DX and
 ; cx + 3DX on row cy, written to ptr .. ptr + 3.
-.func group(cx, cy, ptr) -> 0
-    spill s16, %cy
-    spill s18, %ptr
-    spill s12, %cx
+.func group(cx0, cy, ptr) -> 0
     con DX -> dx
-    add %cx, %dx -> cx1
-    spill s13, %cx1
+    add %cx0, %dx -> cx1
     add %cx1, %dx -> cx2
-    spill s14, %cx2
     add %cx2, %dx -> cx3
-    spill s15, %cx3
-    con 0 -> z                          ; a slot nothing spilled to reads as None
-    spill s0, %z
-    spill s1, %z
-    spill s2, %z
-    spill s3, %z
-    spill s4, %z
-    spill s5, %z
-    spill s6, %z
-    spill s7, %z
-    spill s8, %z
-    spill s9, %z
-    spill s10, %z
-    spill s11, %z
-    spill s17, %z
+    con 0 -> z
+    br it(%z, %z, %z, %z, %z, %z, %z, %z, %z, %z, %z, %z, %z)
 
-.ebb it(0)
-    fill s16 -> cy
-    fill s17 -> i
+.ebb it(i, x0, y0, cnt0, x1, y1, cnt1, x2, y2, cnt2, x3, y3, cnt3)
     con F -> f
     con F1 -> f1
     con LIM -> lim
-    fill s0 -> x0                      ; pixel 0
-    fill s4 -> y0
-    fill s12 -> cx0
-    fill s8 -> cnt0
-    mul %x0, %x0 -> xx0
+    mul %x0, %x0 -> xx0                ; pixel 0
     mul %y0, %y0 -> yy0
     mul %x0, %y0 -> xy0
     sar %xx0, %f -> xs0
@@ -124,20 +91,13 @@
     sar %xy0, %f1 -> xys0
     sub %xs0, %ys0 -> d0
     add %d0, %cx0 -> nx0
-    spill s0, %nx0
     add %xys0, %cy -> ny0
-    spill s4, %ny0
     add %xs0, %ys0 -> mag0
     lt %mag0, %lim -> in0
     eq %cnt0, %i -> al0                ; still inside on every iteration so far
     and %al0, %in0 -> ok0
     add %cnt0, %ok0 -> ncnt0
-    spill s8, %ncnt0
-    fill s1 -> x1                      ; pixel 1
-    fill s5 -> y1
-    fill s13 -> cx1
-    fill s9 -> cnt1
-    mul %x1, %x1 -> xx1
+    mul %x1, %x1 -> xx1                ; pixel 1
     mul %y1, %y1 -> yy1
     mul %x1, %y1 -> xy1
     sar %xx1, %f -> xs1
@@ -145,20 +105,13 @@
     sar %xy1, %f1 -> xys1
     sub %xs1, %ys1 -> d1
     add %d1, %cx1 -> nx1
-    spill s1, %nx1
     add %xys1, %cy -> ny1
-    spill s5, %ny1
     add %xs1, %ys1 -> mag1
     lt %mag1, %lim -> in1
     eq %cnt1, %i -> al1                ; still inside on every iteration so far
     and %al1, %in1 -> ok1
     add %cnt1, %ok1 -> ncnt1
-    spill s9, %ncnt1
-    fill s2 -> x2                      ; pixel 2
-    fill s6 -> y2
-    fill s14 -> cx2
-    fill s10 -> cnt2
-    mul %x2, %x2 -> xx2
+    mul %x2, %x2 -> xx2                ; pixel 2
     mul %y2, %y2 -> yy2
     mul %x2, %y2 -> xy2
     sar %xx2, %f -> xs2
@@ -166,20 +119,13 @@
     sar %xy2, %f1 -> xys2
     sub %xs2, %ys2 -> d2
     add %d2, %cx2 -> nx2
-    spill s2, %nx2
     add %xys2, %cy -> ny2
-    spill s6, %ny2
     add %xs2, %ys2 -> mag2
     lt %mag2, %lim -> in2
     eq %cnt2, %i -> al2                ; still inside on every iteration so far
     and %al2, %in2 -> ok2
     add %cnt2, %ok2 -> ncnt2
-    spill s10, %ncnt2
-    fill s3 -> x3                      ; pixel 3
-    fill s7 -> y3
-    fill s15 -> cx3
-    fill s11 -> cnt3
-    mul %x3, %x3 -> xx3
+    mul %x3, %x3 -> xx3                ; pixel 3
     mul %y3, %y3 -> yy3
     mul %x3, %y3 -> xy3
     sar %xx3, %f -> xs3
@@ -187,39 +133,28 @@
     sar %xy3, %f1 -> xys3
     sub %xs3, %ys3 -> d3
     add %d3, %cx3 -> nx3
-    spill s3, %nx3
     add %xys3, %cy -> ny3
-    spill s7, %ny3
     add %xs3, %ys3 -> mag3
     lt %mag3, %lim -> in3
     eq %cnt3, %i -> al3                ; still inside on every iteration so far
     and %al3, %in3 -> ok3
     add %cnt3, %ok3 -> ncnt3
-    spill s11, %ncnt3
     con 1 -> one
     add %i, %one -> i1
-    spill s17, %i1
     con MAXIT -> mx
     lt %i1, %mx -> more
-    brt %more, it
-
-.ebb out(0)
-    fill s18 -> ptr
+    brt %more, it(%i1, %nx0, %ny0, %ncnt0, %nx1, %ny1, %ncnt1, %nx2, %ny2, %ncnt2, %nx3, %ny3, %ncnt3)
     con RAMP -> ramp
-    fill s8 -> cnt                     ; pixel 0
-    add %ramp, %cnt -> at
+    add %ramp, %ncnt0 -> at            ; pixel 0
     load %at, 0, 1, zero, 3 -> ch
     store %ptr, 0, 1, %ch
-    fill s9 -> cnt                     ; pixel 1
-    add %ramp, %cnt -> at
+    add %ramp, %ncnt1 -> at            ; pixel 1
     load %at, 0, 1, zero, 3 -> ch
     store %ptr, 1, 1, %ch
-    fill s10 -> cnt                    ; pixel 2
-    add %ramp, %cnt -> at
+    add %ramp, %ncnt2 -> at            ; pixel 2
     load %at, 0, 1, zero, 3 -> ch
     store %ptr, 2, 1, %ch
-    fill s11 -> cnt                    ; pixel 3
-    add %ramp, %cnt -> at
+    add %ramp, %ncnt3 -> at            ; pixel 3
     load %at, 0, 1, zero, 3 -> ch
     store %ptr, 3, 1, %ch
     retn

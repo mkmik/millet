@@ -1,0 +1,434 @@
+//! The linker: puts `.gm` files that name functions and data by symbols
+//! together to one program. `mld` is its command line.
+//!
+//! It works on the text, so the output is `.gm`, too, and `mspec` goes on with
+//! it. What it knows, on top of what `mspec` does:
+//!
+//! - `.data @name 8`: data at an address that the linker picks, a multiple of
+//!   8. Without anything after it, all of it is zero: `.zero 100`.
+//! - `@name`, `@name+16`: where that is, in a `con` or a `.u64`. For a function
+//!   it is its index in the function table, which is what `calli` takes.
+//! - `.local name`: other files do not see this one, and may have their own.
+//! - `.init name`: this function runs before `main`.
+//!
+//! What `main` and those do not refer to, directly or not, is left out. If the
+//! program defines something that the library has, too, its own one counts.
+//!
+//! The program gets this memory:
+//!
+//! | address  |                                                               |
+//! |----------|---------------------------------------------------------------|
+//! | `0x1000` | the stack pointer, `@__sp`                                    |
+//! | `0x1008` | main's `argv`: an empty name and a null pointer               |
+//! | `0x1018` | data                                                          |
+//! | `@__heap` | what is free: the heap goes up, and the stack comes down     |
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
+
+use crate::asm::{parse_imm, parse_string, split_commas, split_first_word, strip_comment};
+
+const SP: i64 = 0x1000;
+const ARGV: i64 = 0x1008;
+const DATA: i64 = 0x1018;
+/// The board's block RAM ends here.
+const RAM: i64 = 0x8000;
+const PAGE: i64 = 0x1000;
+/// Heap and stack of a program too big for that.
+// ponytail: only msim has memory there. To run such a program on the board, put
+// all of it into the DRAM, at 0x10000000.
+const ARENA: i64 = 0x100000;
+
+/// A function, or data.
+struct Object {
+    name: String,
+    file: usize,
+    local: bool,
+    is_func: bool,
+    /// Without the `.data` line.
+    text: Vec<String>,
+    align: i64,
+    size: i64,
+}
+
+/// `files` are names and what is in there. From number `library` on they are the
+/// library.
+pub fn link(files: &[(String, String)], library: usize) -> Result<String, String> {
+    let mut all: Vec<Object> = Vec::new();
+    let mut roots: Vec<(usize, String)> = Vec::new();
+    for (file, (path, src)) in files.iter().enumerate() {
+        read(file, src, &mut all, &mut roots).map_err(|e| format!("{path}:{e}"))?;
+    }
+
+    // who sees what
+    let mut seen: HashMap<(Option<usize>, &str), usize> = HashMap::new();
+    for (i, o) in all.iter().enumerate() {
+        let mut twice = seen.insert((Some(o.file), &o.name), i);
+        if !o.local {
+            let first = *seen.entry((None, &o.name)).or_insert(i);
+            twice = twice.or((first != i && o.file < library).then_some(first));
+        }
+        if let Some(j) = twice {
+            let (a, b) = (&files[all[j].file].0, &files[o.file].0);
+            return Err(format!("`{}` is defined in {a} and in {b}", o.name));
+        }
+    }
+    let find = |file: usize, name: &str| {
+        let own = seen.get(&(Some(file), name));
+        own.or_else(|| seen.get(&(None, name))).copied()
+    };
+
+    // what the program needs
+    let inits = roots.len();
+    roots.push((0, "main".into()));
+    let mut live = vec![false; all.len()];
+    let mut missing: Vec<String> = Vec::new();
+    let mut work = roots.clone();
+    while let Some((file, name)) = work.pop() {
+        match find(file, &name) {
+            Some(i) if live[i] => {}
+            Some(i) => {
+                live[i] = true;
+                for l in &all[i].text {
+                    let names = refs(l)
+                        .into_iter()
+                        .map(|r| (all[i].file, r.name.to_string()));
+                    work.extend(names);
+                }
+            }
+            None if name == "__heap" || name == "__sp" => {}
+            None => missing.push(name),
+        }
+    }
+    if !missing.is_empty() {
+        missing.sort();
+        missing.dedup();
+        return Err(format!("nothing defines `{}`", missing.join("`, `")));
+    }
+
+    // Functions are numbered in the order they are written. `_start` is 0, so
+    // that no other function's address is a null pointer.
+    let mut used: HashSet<String> = HashSet::from(["_start".into()]);
+    let mut label: Vec<String> = Vec::new();
+    let (mut end, mut index) = (DATA, 1);
+    let mut addr = vec![0; all.len()];
+    for (i, o) in all.iter().enumerate() {
+        let mut names = (1..).map(|n| match n {
+            1 => o.name.clone(),
+            _ => format!("{}.{n}", o.name),
+        });
+        // one that others see keeps its name
+        let taken = |n: &String| used.contains(n) || o.local && seen.contains_key(&(None, n));
+        label.push(names.find(|n| !taken(n)).unwrap());
+        if !live[i] {
+            continue;
+        }
+        used.insert(label[i].clone());
+        if o.is_func {
+            addr[i] = index;
+            index += 1;
+        } else {
+            addr[i] = round(end, o.align);
+            end = addr[i] + o.size;
+        }
+    }
+    let heap = round(end, 16);
+    let top = match heap + PAGE <= RAM {
+        true => RAM,
+        false => round(heap + ARENA, PAGE),
+    };
+
+    let mut out = format!(
+        "; Linked by mld.\n\n.entry _start\n.def __sp {SP:#x}\n\n\
+         ; Memory up to {top:#x}: data, heap, stack. A byte in each page backs it.\n"
+    );
+    for a in (SP + PAGE..top).step_by(PAGE as usize) {
+        let _ = writeln!(out, ".data {a:#x}\n    .u8 0");
+    }
+    // the first byte of the null pointer is the empty name
+    let _ = writeln!(
+        out,
+        ".data {SP:#x} ; the stack pointer\n    .u64 {top:#x}\n\
+         .data {ARGV:#x} ; argv\n    .u64 {:#x}\n    .u64 0",
+        ARGV + 8
+    );
+    let print = |i: usize, out: &mut String| {
+        let o = &all[i];
+        for l in &o.text {
+            let mut from = 0;
+            for r in refs(l) {
+                *out += &l[from..r.from];
+                from = r.to;
+                *out += &match find(o.file, r.name) {
+                    None if r.name == "__sp" => (SP + r.plus).to_string(),
+                    None => (heap + r.plus).to_string(),
+                    Some(i) if !all[i].is_func => (addr[i] + r.plus).to_string(),
+                    Some(i) if !o.is_func => addr[i].to_string(),
+                    Some(i) if r.is_call => label[i].clone(),
+                    Some(i) => format!("@{}", label[i]),
+                };
+            }
+            *out += &l[from..];
+            out.push('\n');
+        }
+    };
+    for (i, o) in all.iter().enumerate() {
+        if live[i] && !o.is_func && !o.text.is_empty() {
+            let _ = writeln!(out, ".data {} ; {}", addr[i], label[i]);
+            print(i, &mut out);
+        }
+    }
+
+    out += "\n.func _start(0) -> 0\n";
+    for (file, name) in &roots[..inits] {
+        let _ = writeln!(out, "    call {}", label[find(*file, name).unwrap()]);
+    }
+    let main = &all[find(0, "main").unwrap()];
+    let params = main.text[0]
+        .split_once('(')
+        .and_then(|x| x.1.split_once(')'));
+    let params = params.map_or(0, |(p, _)| {
+        let p = split_commas(p);
+        p.iter().filter(|s| !s.is_empty() && **s != "0").count()
+    });
+    let args = [("argc", 1), ("argv", ARGV), ("envp", ARGV + 8)];
+    for (name, v) in &args[..params.min(3)] {
+        let _ = writeln!(out, "    con {v} -> {name}");
+    }
+    out += "    call main";
+    for (name, _) in args[..params.min(3)].iter().rev() {
+        let _ = write!(out, ", %{name}");
+    }
+    out += " -> status\n    sys 0, %status\n";
+    for (i, o) in all.iter().enumerate() {
+        if live[i] && o.is_func {
+            out.push('\n');
+            print(i, &mut out);
+        }
+    }
+    Ok(out)
+}
+
+fn round(n: i64, to: i64) -> i64 {
+    (n + to - 1) / to * to
+}
+
+fn read(
+    file: usize,
+    src: &str,
+    all: &mut Vec<Object>,
+    inits: &mut Vec<(usize, String)>,
+) -> Result<(), String> {
+    let first = all.len();
+    let mut locals: HashSet<&str> = HashSet::new();
+    for (i, raw) in src.lines().enumerate() {
+        let err = |e: String| format!("{}: {e}", i + 1);
+        let code = strip_comment(raw).trim();
+        let (word, rest) = split_first_word(code);
+        let rest = rest.trim();
+        match word {
+            ".local" => {
+                locals.insert(rest);
+            }
+            ".init" => inits.push((file, rest.into())),
+            ".func" | ".data" => {
+                let is_func = word == ".func";
+                let (name, align) = match rest.strip_prefix('@') {
+                    _ if is_func => (rest.split('(').next().unwrap(), 1),
+                    Some(r) => {
+                        let (name, n) = split_first_word(r);
+                        (
+                            name,
+                            parse_imm(n, &HashMap::new())
+                                .filter(|&n| n > 0)
+                                .unwrap_or(1),
+                        )
+                    }
+                    None => return Err(err("the linker places the data: `.data @name 8`".into())),
+                };
+                all.push(Object {
+                    name: name.trim().into(),
+                    file,
+                    local: false,
+                    is_func,
+                    text: if is_func {
+                        vec![raw.into()]
+                    } else {
+                        Vec::new()
+                    },
+                    align,
+                    size: 0,
+                });
+            }
+            "" if all.len() == first => {}
+            _ => {
+                let Some(o) = all[first..].last_mut() else {
+                    return Err(err(format!("`{word}` before the first `.func` or `.data`")));
+                };
+                if !o.is_func && !word.is_empty() {
+                    o.size += size(word, rest).map_err(err)?;
+                }
+                o.text.push(raw.into());
+            }
+        }
+    }
+    for o in &mut all[first..] {
+        o.local = locals.contains(&*o.name);
+        // memory is zero to begin with
+        let ends = |l: &String| l.trim().is_empty() || l.trim().starts_with(".zero");
+        while o.text.last().is_some_and(ends) {
+            o.text.pop();
+        }
+    }
+    Ok(())
+}
+
+/// The bytes that a line of data takes.
+fn size(word: &str, rest: &str) -> Result<i64, String> {
+    let n = |width: i64| Ok(split_commas(rest).len() as i64 * width);
+    match word {
+        ".u8" => n(1),
+        ".u16" => n(2),
+        ".u32" => n(4),
+        ".u64" => n(8),
+        ".ascii" => Ok(parse_string(rest)?.len() as i64),
+        ".asciiz" => Ok(parse_string(rest)?.len() as i64 + 1),
+        ".zero" => parse_imm(rest, &HashMap::new()).ok_or("`.zero` needs a number".into()),
+        _ => Err(format!("`{word}` is not data")),
+    }
+}
+
+/// Where a line names a symbol.
+struct Ref<'a> {
+    name: &'a str,
+    plus: i64,
+    is_call: bool,
+    from: usize,
+    to: usize,
+}
+
+fn refs(line: &str) -> Vec<Ref<'_>> {
+    let code = strip_comment(line);
+    let (word, rest) = split_first_word(code);
+    let ends = |s: &str| {
+        let part = |c: char| c.is_alphanumeric() || "_.$".contains(c);
+        s.find(|c| !part(c)).unwrap_or(s.len())
+    };
+    let mut out = Vec::new();
+    match word {
+        "call" => {
+            let from = code.len() - rest.trim_start().len();
+            let to = from + ends(&code[from..]);
+            out.push(Ref {
+                name: &code[from..to],
+                plus: 0,
+                is_call: true,
+                from,
+                to,
+            });
+        }
+        "con" | ".u64" => {
+            let mut at = 0;
+            while let Some(p) = code[at..].find('@') {
+                let from = at + p;
+                let name = from + 1..from + 1 + ends(&code[from + 1..]);
+                at = name.end;
+                let mut plus = 0;
+                if code[at..].starts_with(['+', '-']) {
+                    let n = 1 + ends(&code[at + 1..]);
+                    plus = code[at..at + n].parse().unwrap_or(0);
+                    at += n;
+                }
+                out.push(Ref {
+                    name: &code[name],
+                    plus,
+                    is_call: false,
+                    from,
+                    to: at,
+                });
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link;
+
+    fn run(files: &[&str]) -> Result<Vec<u8>, String> {
+        let files: Vec<(String, String)> = files
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (format!("{i}.gm"), s.to_string()))
+            .collect();
+        let gm = link(&files, 2)?;
+        let mil = crate::spec::specialize(&gm, Default::default())?.text;
+        let cfg = millet_core::Config::default();
+        let a = crate::assemble(&mil, &cfg).map_err(|e| format!("{:?}\n{mil}", e.diags))?;
+        Ok(a.image.data.iter().flat_map(|d| d.bytes.clone()).collect())
+    }
+
+    const MAIN: &str = "
+.local text
+.data @text 1
+    .ascii \"one;\"      ; not a comment
+.data @table 8
+    .u64 @text+1, @f
+.data @spare 8
+    .u64 @nowhere
+.init before
+.func before(0) -> 0
+    retn
+.func main(argc, argv) -> 1
+    con @table -> t
+    load %t, 8, 8, zero, 3 -> g
+    calli %g -> x
+    call f -> y
+    add %x, %y -> z
+    retn %z
+";
+    const OTHER: &str = "
+.local text
+.data @text 8
+    .zero 3
+.func f(0) -> 1
+    con @text -> t
+    retn %t
+.func unused(0) -> 1
+    call nowhere -> x
+    retn %x
+";
+
+    #[test]
+    fn two_files_make_a_program() {
+        let bytes = run(&[MAIN, OTHER]).unwrap();
+        // `table` has the address of the first `text` + 1, and f is the third
+        // function after `_start`
+        let table: Vec<u8> = [0x1019u64, 3]
+            .iter()
+            .flat_map(|n| n.to_le_bytes())
+            .collect();
+        assert!(bytes.windows(16).any(|w| w == table), "{bytes:?}");
+    }
+
+    #[test]
+    fn what_does_not_fit_together() {
+        assert!(run(&[MAIN]).unwrap_err().contains("nothing defines `f`"));
+        assert!(
+            run(&[OTHER, OTHER, MAIN])
+                .unwrap_err()
+                .contains("`f` is defined in")
+        );
+    }
+
+    #[test]
+    fn a_program_can_have_its_own_version() {
+        let f = |files: &[&str]| run(files).unwrap().len();
+        let library = OTHER
+            .replace("nowhere", "unused")
+            .replace(".zero 3", ".zero 99");
+        assert_eq!(f(&[MAIN, OTHER, &library]), f(&[MAIN, OTHER]));
+    }
+}

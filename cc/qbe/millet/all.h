@@ -5,35 +5,22 @@
  *
  *   abi.c   calls, arguments, stack frames
  *   isel.c  rewrites every instruction into ones Millet has
- *   emit.c  decides where values live across blocks, prints `.gm`
+ *   emit.c  prints `.gm`
  *
- * The output is `.gm`, code without bundles or belt positions. `mspec` makes
- * the `.mil` for one member of the family out of it.
+ * The output is `.gm`, code without bundles or belt positions. `mld` links it,
+ * and `mspec` makes the `.mil` for one member of the family out of it.
  */
 
 enum {
-	/* memory; see emitfin() */
-	SPcell  = 0x1000,  /* holds the stack pointer */
-	Argv    = 0x1008,  /* main's argv: an empty name and a null pointer */
-	Data    = 0x1018,  /* where the program's data starts */
-	Ram     = 0x8000,  /* the board's block RAM */
-	Page    = 0x1000,
-	/* Heap and stack of a program too big for that.
-	 * ponytail: only msim has memory there. To run such a program on the
-	 * board, put it all into the DRAM, at 0x10000000. */
-	Arena   = 0x100000,
-
-	Nbelt   = 3,  /* arguments a call passes on the belt */
+	Nbelt = 3, /* arguments a call passes on the belt */
 };
-
-/* All the files of a program go through qbe at once, so it is the linker,
- * too. The last file is the library: where it defines the same name as
- * another file, its definition gives way. */
 
 #define Nofp "floating point is not supported on millet"
 
 /* abi.c */
-extern Ref millet_sp; /* bottom of the frame, R if there is none */
+extern Ref millet_sp;  /* bottom of the frame */
+extern Ref millet_old; /* where the caller's begins */
+extern int64_t millet_frame; /* bytes, or -1 if it needs none of this */
 int millet_sys(Ref, Fn *); /* N if it is __sysN, or -1 */
 void millet_abi(Fn *);
 

@@ -1,46 +1,94 @@
 # C on Millet
 
-`mcc` compiles C programs to Millet programs.
+`mcc` compiles C programs to Millet programs. It uses clang and LLVM 22, with a
+Millet target for LLVM that is in `llvm/`.
 
 ```
-make -C cc                            # once: fetches and builds the compiler
+brew install llvm@22                  # Ubuntu: clang-22 and llvm-22-dev, from apt.llvm.org
+make -C cc                            # once: builds the target
 cc/mcc -o hello.mimg hello.c          # compiles
 target/release/msim hello.mimg        # runs
 ```
-
-It needs `cc`, `make`, `curl`, `git`, `patch`, `xz` and Rust.
 
 ## The steps
 
 | step | done by | what comes out |
 |---|---|---|
-| preprocess | the computer's own `cc -E` | C without `#include` and `#define` |
-| C to IL | [cproc](https://sr.ht/~mcf/cproc/) | `.ssa`: [QBE](https://c9x.me/compile/)'s language, simple operations on named values |
-| optimize, IL to Millet | `qbe -t millet`, the target in `qbe/millet/` | `.gm`: Millet operations, without bundles or belt positions |
-| schedule | `mspec` | `.mil`: bundles for one member of the family |
+| C to LLVM's language | `clang` | `.bc`, or `.ll` for people |
+| put the program and the library together, optimize | `llvm-link`, `opt` | the same |
+| LLVM's language to Millet | `llc`, with the target in `llvm/` | `.gm`: Millet operations on named values |
+| link | `mld` | one `.gm`, with only the functions and the data that the program uses |
+| specialize | `mspec` | `.mil`: bundles for one member of the family |
 | assemble | `mas` | `.mimg`: the program |
 
-`mcc` does all of them. The ending of the output file says where it stops, so
+The line is between `mld` and `mspec`. Everything before it knows nothing about how
+wide the machine is or how long its belt is. Only `mspec` does. The Mill does it
+the same way: compilers write code for all members of the family, and a
+specializer makes the code for the one that it will run on.
+
+`mcc` does all of the steps. The ending of the output file says where it stops, so
 this is how to look at what a step makes:
 
 ```
-cc/mcc -o x.ssa x.c
+cc/mcc -o x.ll  x.c
 cc/mcc -o x.gm  x.c
 cc/mcc -o x.mil x.c
 cc/mcc --member 4,2,32 -o x.mil x.c   # for a wider member; msim cannot run it
 ```
 
-Inputs can be `.c` and `.ssa` files, more than one of them.
+`-O0`, `-O1`, `-O2`, `-O3`, `-Os` and `-Oz` are the usual levels; the default is
+`-O2`. For the board use `-Os`: there every program in `tests/` fits into its
+1024 bundles, with `-O2` four of the eleven C programs do not.
+
+LLVM optimizes the program and the library together, as if they were one file.
+`--no-lto` makes it do one file after the other.
+
+The target is a plugin, a library that LLVM's own tools load. So LLVM does not
+have to be built, which would take hours. The plugin only fits the version of
+LLVM that it is written for, 22.
+
+## Other languages
+
+Inputs can also be `.ll` and `.bc` files. That is how other languages get in,
+if their compiler can write LLVM's language for this target:
+
+```
+clang++ --target=riscv64 -march=rv64im -mabi=lp64 -O2 -fno-exceptions -fno-rtti \
+	-S -emit-llvm -o x.ll x.cc
+cc/mcc -o x.mimg x.ll
+```
+
+It says riscv64 because clang does not know Millet. Of the machines it does
+know, this one has the same sizes and the same way to pass arguments. Use the
+clang of LLVM 22, it is in `cc/build/llvm/bin`. The library has no C++ part,
+not even `new`.
+
+## The small compiler: `--qbe`
+
+There is a second way from C to `.gm`, with [cproc](https://sr.ht/~mcf/cproc/)
+and [QBE](https://c9x.me/compile/). They are small, build in seconds, and
+optimize little: LLVM's code is 1.77 times as fast on the Embench programs.
+`../bench/README.md` has the measurements, and a comparison with RISC-V.
+
+```
+make -C cc qbe                        # once: fetches and builds both
+cc/mcc --qbe -o hello.mimg hello.c
+```
+
+This needs `cc`, `make`, `curl`, `git`, `patch` and `xz`, but no LLVM. From `.gm` on,
+all is the same. Inputs can be `.c` and `.ssa` files; `.ssa` is QBE's language, and
+an output that ends in `.ssa` shows what cproc makes.
 
 QBE and cproc are not copied into this repository. The `Makefile` downloads a
 fixed version of each and patches it. `qbe/qbe.patch` makes room for the Millet
-target. `cproc.patch` fixes a bug: a constant like `6 || 0` came out as 6, not
-as 1.
+target, and fixes a bug: QBE could change the order of two calls
+(`tests/order.c`). `cproc.patch` fixes another one: a constant like `6 || 0`
+came out as 6, not as 1.
 
 ## What works
 
-What cproc supports, except floating point. That is most of C11 and a part of
-C23.
+All of C that clang takes, except floating point. `volatile` and 128-bit
+integers work, too.
 
 The C library is `lib/libc.c`. It has `printf` and its family, `malloc`,
 `qsort`, the common functions on strings and characters, and not much more. A
@@ -51,38 +99,44 @@ function with the same name as one in the library, the program's is used.
 
 ## What does not
 
-The compiler stops with an error for each of these:
+You get an error for each of these:
 
-- `float` and `double`. The machine has no operations for them.
-- Writing to a `volatile` variable, and inline assembly. cproc does not have
-  them.
-- A function with too many values that are in use across branches at the same
-  time. The limit is about 48: there are 64 scratchpad slots to keep them in,
-  and `mspec` needs some. Arrays do not count, they are in memory.
-- A call with fewer arguments than the function has.
+- Calculating with `float` and `double`. The machine has no operations for them,
+  and the library has no functions that do it with integers.
+- Inline assembly, unless it is empty.
+- With `--qbe` also: writing to a `volatile` variable, and `__int128`.
 
 The FPGA has room for 1024 bundles and calls 63 deep. A program with `printf`
-in it starts at about 460 bundles, one with `puts` at 24. Data, heap and stack
+in it starts at about 510 bundles, one with `puts` at 14. Data, heap and stack
 have to fit into the 32 KB of block RAM at address 0: the compiler does not use
-the board's 256 MB of DRAM yet. Every program in `tests/` fits. The simulator
-does not have these limits: a program whose data does not fit into 32 KB gets a
-megabyte for its heap and stack there.
+the board's 256 MB of DRAM yet. The simulator does not have these limits: a
+program whose data does not fit into 32 KB gets a megabyte for its heap and stack
+there.
 
 ## How the code works
 
-Each file in `qbe/millet/` starts with a longer explanation.
+Each file in `llvm/` and `qbe/millet/` starts with a longer explanation. Both
+targets make the same kind of code, with the same calls and the same memory.
 
-**Blocks.** A block of the IL becomes an EBB. Up to six values go from one EBB
-to the next on the belt, those that are needed soonest. The others wait in the
-scratchpad.
+**Values.** A value has a name, and every operation says which ones it reads.
+There are as many as the program needs, and nobody has to say where they are.
+Where two ways meet, the block takes the values that are different as parameters,
+and each branch says which ones it brings: `br loop(%i1, %sum1)`.
+
+**Where they are is up to `mspec`.** What is needed soon stays on the belt.
+What is needed later is written to the scratchpad and read back in time. If its
+64 slots are not enough, the rest waits on the stack.
 
 **Calls.** The first three arguments are passed on the belt, the rest in
-memory. A function always returns one value. The machine saves the belt and
+memory. A function always returns one value; with LLVM, a struct of two or three
+values comes back on the belt, too. The machine saves the belt and
 the scratchpad of the caller, so the code around a call does not have to.
 
-**The stack.** Only arrays, structs and variables whose address is taken are in
+**The stack.** Arrays, structs and variables whose address is taken are in
 memory. The stack pointer is in memory too, at address 0x1000, because there is
-no register for it. Functions without such variables do not touch it.
+no register for it. A function that needs a part of the stack starts with
+`frame 48 -> sp, old`, and `mspec` makes the code for that. Most functions
+do not need one.
 
 **32-bit numbers.** All of Millet's operations work on 64 bits. After an `int`
 addition the upper half of the result can be wrong. The compiler puts that
@@ -92,14 +146,9 @@ index.
 
 **Divisions.** On the FPGA a division takes 17 to 41 clocks. The compiler gives
 each one a delay of 4 bundles, the shortest there is, and the core waits for the
-rest. A longer delay lets the core do other work meanwhile, but these programs
-have too little of it: with 8 or 17 bundles they take the same number of clocks,
-to within 1%, and more room.
+rest. `mspec` makes the delay longer if there is other work to do meanwhile.
 
-**Loops.** The test at the top of a loop is copied to the bottom, so that each
-time around takes one branch instead of two.
-
-**Memory.**
+**Memory.** `mld` decides which data goes where.
 
 | address | what |
 |---|---|
@@ -135,11 +184,13 @@ RISC-V core, and counts the exact clocks.
 ## Tests
 
 ```
-make -C cc test
+make -C cc test                       # at every -O level
+make -C cc test-qbe                   # with --qbe
 ```
 
 compiles each program in `tests/` and `bench/` twice: with the computer's own C compiler,
 and for Millet. Both have to print the same and return the same exit status.
+`llvm/test.c` has what only LLVM can compile, and the `.ssa` files are for QBE.
 
 To run one on the simulated hardware, and compare each step with `msim`:
 

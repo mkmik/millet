@@ -1,5 +1,5 @@
-//! `mspec` — the proto specializer: member-independent source (`.gm`) to
-//! `.mil` for one member of the family. See `millet_asm::spec`.
+//! `mspec` — the specializer: member-independent source (`.gm`) to `.mil` for
+//! one member of the family. See `millet_asm::spec`.
 
 use std::process::ExitCode;
 
@@ -67,15 +67,12 @@ fn run(path: &str, m: Member) -> Result<(), String> {
         belt: m.belt,
         ..Config::default()
     };
-    let diags = match millet_asm::assemble(&s.text, &cfg) {
-        Ok(a) => a.diags,
-        Err(e) => e.diags,
+    // the assembler's warnings are for people who write the code by hand
+    let Err(e) = millet_asm::assemble(&s.text, &cfg) else {
+        return Ok(());
     };
-    for d in &diags {
+    for d in e.diags.iter().filter(|d| !d.warning) {
         eprintln!("{}", d.render(&format!("{path} (specialized)")));
     }
-    match diags.iter().any(|d| !d.warning) {
-        true => Err("the specialized code does not assemble".into()),
-        false => Ok(()),
-    }
+    Err("the specialized code does not assemble".into())
 }

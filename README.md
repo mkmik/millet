@@ -4,12 +4,13 @@ Explorations on the Mill ISA — a minimum-viable Mill-like ISA with an
 assembler and a simulator. `PRD.md` is the specification; `docs/ISA.md` is the
 opcode table as built; this file is how to drive it. `hw/` runs the same
 images on an FPGA (an Alchitry Au); `hw/README.md` covers that. `cc/` compiles
-C programs for it; `cc/README.md` covers that.
+C programs for it, with LLVM; `cc/README.md` covers that.
 
 There are no registers. Every value lives on a 16-position belt and is named
 by how recently it was produced. You place every operation in a specific slot
 of a specific bundle, and you track the belt yourself — the assembler checks
-your offsets but never invents them.
+your offsets but never invents them. If you would rather not, write `.gm` and
+let `mspec` do it: see [Without slots and belt](#without-slots-and-belt).
 
 ## Build and run
 
@@ -38,6 +39,7 @@ msim --stats       prog.mimg ops per clock, and what the core would wait for
 msim --cache 16k   prog.mimg the same with a data cache and a slow memory
 msim --ilp         prog.mil  bundles the same run needs on wider members
 
+mld a.gm b.gm -l lib.gm      put member-independent files together to one
 mspec prog.gm                schedule member-independent source into .mil
 mspec --member 4,2,32 prog.gm  the same for another member (ALU, memory, belt)
 mspec --table it prog.gm     bundles of the EBB `it` on a range of members
@@ -86,22 +88,23 @@ many, and says what the core waited for:
 $ cc/mcc -o paths.mimg cc/bench/paths.c
 $ msim --cache 16k paths.mimg
 to the other corner 843, to the farthest field 843, 10859 pushes
-msim: 4750370 bundles, 58220 calls, max depth 4, slot occupancy 40.4% (a0 2741512 a1 1770237 m 2185759 f 977859)
-ops per bundle   1.62
-ops per clock    0.97  (effective ILP; 0.75 without spill, fill, conform, rescue, retire)
-clocks           7908901  (estimate, 1.66 per bundle)
-stalled          3158531  (39.9% of the clocks)
-       2219928   28.1%  memory
-        433318    5.5%  division
-        343240    4.3%  mispredicted branch
-         47387    0.6%  call and return copies
-        114482    1.4%  store address from the same bundle
-           176    0.0%  sys
-branches         406753, 68648 mispredicted (16.9%)
+msim: 2974696 bundles, 3 calls, max depth 3, slot occupancy 62.7% (a0 2187184 a1 2039052 m 1008786 f 2223504)
+ops per bundle   2.51
+ops per clock    2.21  (effective ILP; 1.53 without spill, fill, conform, rescue, retire)
+clocks           3367339  (estimate, 1.13 per bundle)
+stalled          392643  (11.7% of the clocks)
+        252576    7.5%  memory
+        131960    3.9%  mispredicted branch
+             2    0.0%  call and return copies
+             1    0.0%  store address from the same bundle
+            11    0.0%  several old results at once
+          7869    0.2%  no free register
+           224    0.0%  sys
+branches         335375, 26392 mispredicted (7.9%)
 cache            16384 bytes, 1-way, 64-byte lines; a miss takes 25 clocks
-  loads          626569, 77424 missed (12.4%)
-  stores         284621, 11897 missed (4.2%)
-  written back   51283 lines
+  loads          400600, 9934 missed (2.5%)
+  stores         146108, 1001 missed (0.7%)
+  written back   4787 lines
 ```
 
 - *Ops per bundle* is how well the program fills the bundles. *Ops per clock*,
@@ -120,16 +123,17 @@ end. All addresses go through the cache, also those below 32 KB, which on the
 board are block RAM.
 
 It is an estimate. The rules are the core's (`millet-sim/src/clock.rs`). Left
-out are saving registers of deep calls, running out of registers, DRAM refresh,
-and clearing new DRAM pages. Code is always there at once: the core has no
-instruction cache.
+out are saving registers of deep calls, DRAM refresh, and clearing new DRAM
+pages. Code is always there at once: the core has no instruction cache.
 
 It was compared with the Verilog simulation on the 13 programs from `examples/`
-and `cc/tests` that take over 5000 clocks. It is at most 8% off, and mostly
-within 3%. With all data behind a cache of two lines (`make -C hw test-low`) it
-is at most 6% off, with `--mem-latency 29` to match the DRAM model of that test,
-which is slower than the real one. Short programs are further off, because
-starting the core takes some clocks too.
+and `cc/tests` that take over 5000 clocks. It is mostly within 3%, and 11% off for
+`recurse`, which calls so deep that the core has to save registers. The programs
+in `bench/`, with the board's cache, are mostly within 3%, too, and at most 9% off.
+With all data behind a cache of two lines (`make -C hw test-low`) it is up to 11%
+too low, with `--mem-latency 29` to match the DRAM model of that test, which is
+slower than the real one. Short programs are further off, because starting the
+core takes some clocks too.
 
 ## Watching it run
 
@@ -327,6 +331,49 @@ An ALU op cannot use the result of the other ALU op in its bundle, and a store
 cannot see what a `call` in its bundle returns. The full rule is in
 [`docs/ISA.md`](docs/ISA.md).
 
+### Without slots and belt
+
+A compiler has no reason to think about any of this, and neither do you if you
+only want a program that works. `mspec` reads `.gm` files. They say what to
+compute, with a name for each value, and nothing about bundles, belt positions
+or the scratchpad:
+
+```
+.func sum(n, ptr) -> 1                  ; call sum, %ptr, %n
+    con 0 -> zero
+    br loop(%ptr, %n, %zero)
+
+.ebb loop(p, left, total)
+    load %p, 0, 8, zero, 3 -> x
+    add %total, %x -> total1
+    con 8 -> eight
+    add %p, %eight -> p1
+    con 1 -> one
+    sub %left, %one -> left1
+    brt %left1, loop(%p1, %left1, %total1)
+    br done
+
+.ebb done(0)
+    retn %total1
+```
+
+`loop` has three parameters, because three values differ each time around. Every
+branch to it says what they are. A value that is made once, like `%total1` for
+`done`, can be read from everywhere after it. `call` and `retn` are as in `.mil`:
+the value that is listed last is the first one on the other side.
+
+`mspec` finds the bundles: which operations go together, what stays on the
+belt, and what waits in the scratchpad. It does that for one member of the family, so
+the same file also works for a machine with more slots or a longer belt. The
+Mill has such a step, too, and calls it the specializer. `mspec` never lets two
+iterations of a loop overlap. That still takes a person, and the next section
+shows how.
+
+`mld` puts several `.gm` files together, and gives data their addresses. The C
+compiler in `cc/` is made of these parts. The comments at the top of
+`millet-asm/src/spec/mod.rs` and `millet-asm/src/link.rs` describe the
+language.
+
 ### Loops whose iterations overlap
 
 A loop does not have to finish one iteration before it starts the next.
@@ -466,13 +513,15 @@ against the one written at the call site.
 ```
 millet-core/   ISA definitions, encoding/decoding, the binary image format
 millet-asm/    assembler + static belt model + disassembler   (binary: mas)
-               and the proto specializer                     (binary: mspec)
+               the specializer                               (binary: mspec)
+               the linker                                    (binary: mld)
 millet-sim/    the simulator                                  (binary: msim)
 millet-view/   the trace viewer, and the web page            (binary: mview)
 examples/      hand-written .mil programs
 examples/ilp/  programs with ILP, member-independent .gm and their .mil
-cc/            the C compiler: cproc, and QBE with a Millet target;
-               C programs in cc/tests (small) and cc/bench (larger)
+cc/            the C compiler: clang, and a Millet target for LLVM; or, small and
+               quick to build, cproc and QBE with a Millet target; C programs in
+               cc/tests (small) and cc/bench (larger)
 hw/            the core in SystemVerilog, and the FPGA board
 bench/         C programs on Millet and on a RISC-V core, clock by clock
 tests/golden/  committed --trace-json traces (MILLET_BLESS=1 to regenerate)
@@ -502,9 +551,9 @@ belt-8 variant is a parameter change rather than a fork.
   had live when it executed it;
 - golden `--trace-json` traces for the small programs.
 
-`make -C cc test` compiles the programs in `cc/tests` and `cc/bench` for this computer and for
-Millet, and compares what they print. `hw/README.md` has the tests of the
-hardware.
+`make -C cc test` compiles the programs in `cc/tests` and `cc/bench` for this
+computer and for Millet, and compares what they print; `make -C cc test-qbe`
+does it with the small compiler. `hw/README.md` has the tests of the hardware.
 
 `make -C bench` measures how fast Millet is, next to a RISC-V core that fits on
 the same FPGA. `bench/README.md` has the results.

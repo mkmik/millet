@@ -4,6 +4,7 @@ pub mod asm;
 pub mod board;
 pub mod check;
 pub mod disasm;
+pub mod link;
 pub mod spec;
 
 pub use asm::{Assembled, assemble};

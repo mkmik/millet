@@ -15,9 +15,9 @@ note = "make -C bench. The DRAM keeps its own clock, so a faster core waits more
 
 [[feature]]
 id = "compilers"
-title = "RISC-V twice: with Millet's compiler, and with clang -O2"
+title = "Both cores with two compilers: qbe, and LLVM -O2"
 status = "done"
-note = "The first compares the processors, the second also the compilers"
+note = "qbe optimizes little, LLVM a lot"
 
 [[feature]]
 id = "fit"
@@ -44,6 +44,8 @@ on = "/mem/dram"
 why = "The programs' data is in there, for both cores"
 +++
 
-With the same compiler and at the same 50 MHz, Millet is 12% faster on Embench.
-With clang for the RISC-V core, Millet is 0.4 times as fast. So what helps
-most now is t8y:/tools/cc, and then a second way in t8y:/mem/dram.
+At the same 50 MHz and with qbe for both, Millet is 35% faster on Embench. With
+LLVM for both, Millet is 0.87 times as fast: LLVM's code keeps more values in use
+than the belt holds, and the core's search for free registers costs 4% of the
+clocks (t8y:/core/pipeline). With the memory in play, a second way in
+t8y:/mem/dram helps most.

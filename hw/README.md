@@ -101,7 +101,7 @@ A right guess, a jump, a call and a return cost none.
 | a division was given too few bundles, or another one starts before it is done | what is missing, up to 37 for one division |
 | a load from the DRAM was given too few bundles (see *Memory*) | what is missing, about 25 for a delay under 8 |
 | a division or a load from the DRAM is done, but every bundle writes a result of its slot | 1 |
-| no free register is found in time: some values of a slot live long, and every bundle makes a new one | 1, now and then |
+| no free register is found in time: some values of a slot live long, and every bundle makes a new one | 1 for each such value, every 16 bundles |
 | `bri`, `calli` | 6 |
 | `sys`, and returning to a frame that was spilled | until the pipeline is empty, then a few steps |
 
@@ -255,12 +255,13 @@ design has not run on a board yet. If it misbehaves there,
 | program | bundles | operations | clocks | time at 50 MHz |
 |---|---|---|---|---|
 | `examples/fib.mil` (recursive calls) | 65,727 | 153,291 | 121,561 | 2.4 ms |
-| `examples/ilp/life.mil` | 55,566 | 104,508 | 59,795 | 1.2 ms |
-| `examples/ilp/mandel.mil` | 789,674 | 1,408,902 | 794,305 | 15.9 ms |
+| `examples/ilp/life.mil` | 40,910 | 118,947 | 47,013 | 0.9 ms |
+| `examples/ilp/mandel.mil` | 608,789 | 1,856,217 | 638,764 | 12.8 ms |
 
-`life` and `mandel` are written for two ALUs, and finish 1.7 and 1.8
-operations per clock. The times leave out the serial port, which sends a
-character in 87 µs.
+`life` and `mandel` have enough to do for two ALUs, and finish 2.5 and 2.9
+operations per clock. 1.7 and 1.4 of them are the program's own. The others,
+`rescue`, `spill` and `fill`, keep its values within reach. The times leave out
+the serial port, which sends a character in 87 µs.
 
 `bench/README.md` compares Millet's speed on C programs with a RISC-V core on the
 same FPGA and the same DRAM.
@@ -299,7 +300,7 @@ also needs Icarus Verilog, and `make load` and `make flash` need openFPGALoader.
 From `hw/`:
 
 ```
-make test                             # 1. core RTL vs msim, all 54 programs; the cache; the monitor's protocol
+make test                             # 1. core RTL vs msim, all 55 programs; the cache; the monitor's protocol
 make page PROG=../examples/miss.mil   #    open a web page that shows the run clock by clock (LOW=1: with the small cache)
 make fuzz                             #    the same on 300 random programs (SEED=, N=)
 make ddr                              #    the cache and the DRAM controller on a model of the DDR3 chip

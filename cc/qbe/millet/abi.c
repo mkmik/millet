@@ -12,21 +12,20 @@
  *   gets a pointer to the room for it as an extra first argument.
  * - A call to __sysN is not a call: it is the instruction `sys N`.
  * - The belt and the scratchpad are private to a call, so there is nothing
- *   to save, and no register to keep the stack pointer in. It lives in memory
- *   at SPcell. A function that needs a frame moves it down on entry and puts
- *   it back on return; one that does not never touches it.
+ *   to save, and no register to keep the stack pointer in. It lives in memory,
+ *   at __sp. A function that needs a frame says so with `frame`, and mspec
+ *   does the rest. Only alloca looks at the stack pointer itself.
  *
  * A frame, from its lowest address: `out` bytes for the arguments of the
  * calls it makes, then its local variables.
  */
 
-Ref millet_sp;
+Ref millet_sp, millet_old;
+int64_t millet_frame;
 
-static Ref sp0;       /* the stack pointer on entry */
 static int64_t out;   /* bytes of arguments */
 static int64_t frame; /* bytes of variables */
-static int framed;    /* moves the stack pointer */
-static int dyn;       /* alloca: moves it again, later */
+static int dyn;       /* alloca moves the stack pointer */
 
 int
 millet_sys(Ref r, Fn *fn)
@@ -66,16 +65,14 @@ mem(int op, int k, Ref r, Ref base, int64_t off, Fn *fn)
 	emit(Oadd, Kl, a, base, getcon(off, fn));
 }
 
-static void
-setsp(Ref r, Fn *fn)
+/* where the stack pointer is */
+static Ref
+spcell(Fn *fn)
 {
-	emit(Ostorel, 0, R, r, getcon(SPcell, fn));
-}
+	Con c;
 
-static void
-getsp(Ref r, Fn *fn)
-{
-	emit(Oload, Kl, r, getcon(SPcell, fn), R);
+	c = (Con){.type = CAddr, .sym = {.id = intern("__sp")}};
+	return newcon(&c, fn);
 }
 
 /* bytes of arguments in memory */
@@ -151,7 +148,7 @@ selcall(Fn *fn, Ins *i0, Ins *call)
 			off += 8;
 		}
 	if (dyn && off)
-		getsp(base, fn);
+		emit(Oload, Kl, base, spcell(fn), R);
 
 	for (i=i0; i<call; i++)
 		if (i->op == Oargc) {
@@ -185,10 +182,10 @@ selalloc(Fn *fn, Blk *b, Ins *i)
 	r1 = newtmp("abi", Kl, fn);
 	r2 = newtmp("abi", Kl, fn);
 	emit(Oadd, Kl, i->to, r0, getcon(out, fn));
-	setsp(r0, fn);
+	emit(Ostorel, 0, R, r0, spcell(fn));
 	emit(Oand, Kl, r0, r1, getcon(-16, fn));
 	emit(Osub, Kl, r1, r2, i->arg[0]);
-	getsp(r2, fn);
+	emit(Oload, Kl, r2, spcell(fn), R);
 }
 
 static void
@@ -196,8 +193,6 @@ selret(Fn *fn, Blk *b)
 {
 	if (!isret(b->jmp.type))
 		return;
-	if (framed)
-		setsp(sp0, fn);
 	if (b->jmp.type == Jretc) {
 		emit(Oblit1, 0, R, INT(typ[fn->retty].size), R);
 		emit(Oblit0, 0, R, b->jmp.arg, fn->retr);
@@ -212,11 +207,12 @@ millet_abi(Fn *fn)
 	Blk *b;
 	Ins *i, *i0, *par;
 	Ref p, q;
-	int n, npar;
+	int n, npar, framed;
 	int64_t sz, nstk;
 
 	/* what kind of frame it needs */
-	out = frame = framed = dyn = 0;
+	out = frame = 0;
+	framed = dyn = 0;
 	for (b=fn->start; b; b=b->link)
 		for (i=i0=b->ins; i<&b->ins[b->nins]; i++) {
 			if (i->op == Ocall) {
@@ -240,8 +236,8 @@ millet_abi(Fn *fn)
 				i0 = i + 1;
 		}
 	out = (out + 15) & -16;
-	millet_sp = framed ? newtmp("sp", Kl, fn) : R;
-	sp0 = newtmp("sp", Kl, fn);
+	millet_sp = newtmp("sp", Kl, fn);
+	millet_old = newtmp("sp", Kl, fn);
 
 	for (par=fn->start->ins; par<&fn->start->ins[fn->start->nins]; par++)
 		if (!ispar(par->op))
@@ -279,7 +275,7 @@ millet_abi(Fn *fn)
 			case Ovastart:
 				p = newtmp("abi", Kl, fn);
 				emit(Ostorel, 0, R, p, i->arg[0]);
-				emit(Oadd, Kl, p, sp0, getcon(8*nstk, fn));
+				emit(Oadd, Kl, p, millet_old, getcon(8*nstk, fn));
 				break;
 			case Ovaarg:
 				p = newtmp("abi", Kl, fn);
@@ -294,22 +290,18 @@ millet_abi(Fn *fn)
 			idup(b, curi, &insb[NIns]-curi);
 	} while (b != fn->start);
 
-	/* parameters and the frame */
+	/* parameters */
 	n = npar;
 	for (i=par; i!=b->ins;) {
 		--i;
 		if (i->op == Opare)
 			err("env parameters are not supported on millet");
 		if (--n >= Nbelt)
-			mem(Oload, i->cls, i->to, sp0, 8*(n-Nbelt), fn);
+			mem(Oload, i->cls, i->to, millet_old, 8*(n-Nbelt), fn);
 	}
-	if (framed) {
-		sz = (out + frame + 15) & -16;
-		setsp(millet_sp, fn);
-		emit(Oadd, Kl, millet_sp, sp0, getcon(-sz, fn));
-	}
+	millet_frame = -1;
 	if (framed || nstk || fn->vararg)
-		getsp(sp0, fn);
+		millet_frame = (out + frame + 15) & -16;
 	n = npar;
 	for (i=par; i!=b->ins;) {
 		--i;

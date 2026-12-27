@@ -2,10 +2,21 @@
 # Compiles every program in tests/ and bench/ twice, for this computer and for Millet:
 # both have to print the same and return the same. `make test` runs it.
 #
-#   run_tests.sh [program ...]
+#   run_tests.sh [option of mcc ...] [program ...]
 set -eu
 here=$(dirname "$0")
-[ $# -gt 0 ] || set -- "$here"/tests/*.c "$here"/tests/*.ssa "$here"/bench/*.c
+options='' more=$here/llvm/test.c
+while :; do
+	case ${1-} in
+	--qbe) more="$here/tests/*.ssa" ;;
+	-*) ;;
+	*) break ;;
+	esac
+	options="$options $1"
+	shift
+done
+# shellcheck disable=SC2086 # $more is a pattern
+[ $# -gt 0 ] || set -- "$here"/tests/*.c "$here"/bench/*.c $more
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -28,7 +39,8 @@ check() { # test directory
 	esac
 	cc -w -funsigned-char -o "$2/native" "$native"
 	run "$2/want" "$2/native"
-	"$here/mcc" -o "$2/prog.mimg" "$1"
+	# shellcheck disable=SC2086 # $options is more than one
+	"$here/mcc" $options -o "$2/prog.mimg" "$1"
 	run "$2/got" "$here/../target/release/msim" --stats --max-bundles 20000000 "$2/prog.mimg"
 	diff "$2/want" "$2/got" || cat "$2/got.err"
 	cmp -s "$2/want" "$2/got"

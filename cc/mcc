@@ -1,12 +1,21 @@
 #!/bin/sh
-# Compiles C and qbe files to one Millet program.
+# Compiles C to a Millet program.
 #
-#   mcc [-o output] [--member ALU,MEM,BELT] [-I dir] [-D name] file.c|file.ssa ...
+#   mcc [-O0|-O1|-O2|-O3|-Os|-Oz] [--no-lto] [-I dir] [-D name]
+#       [--member ALU,MEM,BELT] [-o output] file.c|file.ll|file.bc ...
+#   mcc --qbe [as above, without -O and --no-lto] file.c|file.ssa ...
 #
-# -I and -D are for the files after them. The ending of the output says where
-# to stop:
+# -O2 is the default; -Os makes a shorter program. The program and the library
+# are optimized as one, or each file alone with --no-lto.
 #
-#   .ssa    what cproc makes of a C file, without the library
+# --qbe compiles with cproc and qbe, not with clang and LLVM. They are small
+# and quick to build, and optimize little.
+#
+# Options are for the files after them. The ending of the output says where to
+# stop:
+#
+#   .ll     what LLVM's optimizer makes of the program and the library
+#   .ssa    what cproc makes of the program (--qbe)
 #   .gm     Millet code for any member of the family
 #   .mil    the code for one member
 #   .mimg   the assembled program; the default is a.mimg
@@ -14,55 +23,105 @@ set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 rust=$here/../target/release
+llvm=$here/build/llvm
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-n=0 out=a.mimg member=2,1,16 flags='-D__millet__'
+mkdir "$tmp/user" "$tmp/lib"
+to=user n=0 out=a.mimg member=2,1,16 flags='-D__millet__' with=llvm level=-O2 lto=1
 
 usage() {
 	sed -n '2,/^set/{/^set/d;s/^# \{0,1\}//;p;}' "$0" >&2
 	exit 2
 }
 
-# the assembler's warnings are for people who write the code by hand
-quiet() { # output command...
-	to=$1; shift
-	"$@" > "$to" 2> "$tmp/err" || { cat "$tmp/err" >&2; exit 1; }
+add() { # one more file, options for clang
+	n=$((n+1))
+	new=$tmp/$to/$(printf %04d $n).${1##*/} # so that a glob has them in order
+	case $with:$1 in
+	llvm:*.c)
+		# clang has no Millet. riscv64 without floating point is like it:
+		# va_list is a pointer, char is unsigned, and `double` goes in an
+		# ordinary argument.
+		# shellcheck disable=SC2086 # $flags is more than one
+		"$llvm/bin/clang" --target=riscv64 -march=rv64im -mabi=lp64 -nostdinc $flags \
+			-I "$here/lib/include" "$level" -Xclang -disable-llvm-passes \
+			${2-} -emit-llvm -c -o "$new.bc" "$1" ;;
+	llvm:*.ll|llvm:*.bc) cp "$1" "$new.bc" ;;
+	qbe:*.c)
+		# shellcheck disable=SC2086
+		cc -E -undef -nostdinc $flags -I "$here/lib/include" "$1" > "$new"
+		"$here/build/cproc/cproc-qbe" -t riscv64 < "$new" > "$new.ssa" ;;
+	qbe:*.ssa) cp "$1" "$new.ssa" ;;
+	*) usage ;;
+	esac
 }
 
-add() { # one more input for qbe
-	n=$((n+1))
-	il=$tmp/$(printf %04d $n).${1##*/} # so that *.ssa has them in order
-	case $1 in
-	*.c)
-		# shellcheck disable=SC2086 # $flags is more than one
-		cc -E -undef -nostdinc $flags -I "$here/lib/include" "$1" > "$il"
-		# riscv64: va_list is a pointer, char is unsigned
-		"$here/build/cproc/cproc-qbe" -t riscv64 < "$il" > "$il.ssa" ;;
-	*) cp "$1" "$il.ssa" ;;
-	esac
+# The target is a plugin. Its triple has the name of an architecture that LLVM
+# knows, but has no code for any more.
+millet() { # opt or llc, its arguments
+	tool=$1; shift
+	"$llvm/bin/$tool" -load "$llvm/Millet.so" -mtriple=renderscript64-millet "$@"
+}
+
+built() { # file, how to make it
+	[ -e "$1" ] || { echo "mcc: this needs \`make -C $here $2\` first" >&2; exit 1; }
 }
 
 while [ $# -gt 0 ]; do
 	case $1 in
 	-o) out=${2?}; shift ;;
 	--member) member=${2?}; shift ;;
+	--qbe) with=qbe ;;
+	-O[0123sz]) level=$1 ;;
+	--no-lto) lto='' ;;
 	-[ID]) flags="$flags $1${2?}"; shift ;;
 	-[ID]*) flags="$flags $1" ;;
-	*.c|*.ssa) add "$1" ;;
-	*) usage ;;
+	-*) usage ;;
+	*)
+		case $with in
+		llvm) built "$llvm/Millet.so" llvm ;;
+		qbe) built "$here/build/qbe/qbe" qbe ;;
+		esac
+		add "$1" ;;
 	esac
 	shift
 done
 [ $n -gt 0 ] || usage
-
-case $out in
-*.ssa) cat "$tmp"/*.ssa > "$out"; exit ;;
-*.gm|*.mil|*.mimg) ;;
+case $with$lto:$out in
+*.gm|*.mil|*.mimg|llvm1:*.ll) ;;
+qbe*.ssa) cat "$tmp"/user/*.ssa > "$out"; exit ;;
 *) usage ;;
 esac
-add "$here/lib/libc.c"
-"$here/build/qbe/qbe" -t millet -o "$tmp/gm" "$tmp"/*.ssa
+
+to=lib
+# LLVM must not find out that the library's memcpy() is a memcpy()
+add "$here/lib/libc.c" -fno-builtin
+if [ $with = qbe ]; then
+	for i in "$tmp"/*/*.ssa; do
+		"$here/build/qbe/qbe" -t millet -o "$i.gm" "$i"
+	done
+else
+	add "$here/llvm/runtime.c" -fno-builtin
+	if [ $lto ]; then
+		"$llvm/bin/llvm-link" -o "$tmp/user.bc" "$tmp"/user/*.bc
+		"$llvm/bin/llvm-link" -o "$tmp/lib.bc" "$tmp"/lib/*.bc
+		rm "$tmp"/*/*.bc
+		"$llvm/bin/llvm-link" -o "$tmp/user/all.bc" "$tmp/lib.bc" --override="$tmp/user.bc"
+		# LLVM can still put in calls to functions of the library later
+		keep=$("$llvm/bin/llvm-nm" --defined-only --extern-only -j "$tmp/lib.bc" | tr '\n' ,)
+		first=internalize,
+		: > "$tmp/lib/none.gm" # all of it is with the program now
+	fi
+	for i in "$tmp"/*/*.bc; do
+		millet opt ${lto:+-internalize-public-api-list="${keep}main"} \
+			-passes="${first-}default<${level#-}>" -o "$i" "$i"
+		case $out in *.ll) "$llvm/bin/llvm-dis" -o "$out" "$i"; exit ;; esac
+		millet llc -o "$i.gm" "$i"
+	done
+fi
+"$rust/mld" "$tmp"/user/*.gm -l "$tmp"/lib/*.gm > "$tmp/gm"
 case $out in *.gm) mv "$tmp/gm" "$out"; exit ;; esac
-quiet "$tmp/mil" "$rust/mspec" --member "$member" "$tmp/gm"
+"$rust/mspec" --member "$member" "$tmp/gm" > "$tmp/mil"
 case $out in *.mil) mv "$tmp/mil" "$out"; exit ;; esac
-quiet "$tmp/log" "$rust/mas" -o "$out" "$tmp/mil"
+# its warnings are for people who write the code by hand
+"$rust/mas" -o "$out" "$tmp/mil" 2> "$tmp/err" || { cat "$tmp/err" >&2; exit 1; }
