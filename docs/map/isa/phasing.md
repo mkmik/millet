@@ -4,53 +4,64 @@ summary = "Constant, add and store in one bundle, each using the one before"
 aka = ["reader phase", "op phase", "writer phase", "pick phase", "call phase"]
 kind = "isa"
 intent = "goal"
-research = "outline"
+research = "done"
 milestone = "m2"
-refs = ["https://millcomputing.com/pptx/execution.02.pptx", "PRD.md section 11"]
+refs = ["docs/ISA.md", "https://millcomputing.com/pptx/execution.02.pptx", "MILL-NOTES.md Q4", "hw/tests/phases.mil"]
 
 [[feature]]
 id = "reader"
-title = "con and fill are visible to the ALU ops of their own bundle"
-status = "todo"
+title = "con and none are visible to the ALU ops and loads of their own bundle"
+status = "done"
 
 [[feature]]
 id = "writer"
-title = "store, spill and branches see the ALU results of their own bundle"
+title = "Stores, spills and slot F see everything that lands in their own bundle"
+status = "done"
+note = "Slot F is branches, calls, returns, conform, rescue and sys"
+
+[[feature]]
+id = "fill"
+title = "fill is visible to the ALU ops of its own bundle"
 status = "todo"
+note = "On the Mill the scratchpad is read before the ALU ops. Here a fill lands 3 bundles later"
 
 [[feature]]
 id = "pick"
 title = "pick takes no time: it sits between the ALU ops and the store or branch"
 status = "todo"
 needs = ["#writer"]
+note = "Today a pick takes an ALU slot, and what it picks from has to be there the bundle before"
 
 [[feature]]
 id = "call"
-title = "A call sees its bundle's results, and the bundle's store sees the call's"
+title = "The store of a bundle sees what the call of the bundle returns"
 status = "todo"
 needs = ["#writer"]
+note = "Today the store is done before the called function starts"
 
 [[needs]]
 on = "/core/pipeline"
-why = "The phases of one bundle run in different clocks, so they become pipeline stages"
-
-[[needs]]
-fuzzy = "how many clocks a wrong branch guess costs once branches run a stage later"
-why = "It may eat part of the gain on code with many branches"
+why = "The phases of one bundle run in different clocks, so they are pipeline stages"
 +++
 
-Today no operation can see a result of its own bundle, so `a = b + 5` needs
-three bundles: `con`, `add`, `store`.
+A bundle has phases, and each sees what the ones before it made. First come
+the bundle's constants, then the ALU ops and loads, then stores, spills and
+slot F. So `a = b + 5` is one bundle, and so is "subtract, and branch on the
+result". The rule is in `docs/ISA.md`.
 
-On the Mill one bundle has phases, in this order: read constants and
-scratchpad; compute; call; pick; store and branch. Each phase sees what the
-phases before it produced. The clock does not get longer, because the phases
-of one bundle run in clocks that follow each other, while the bundle behind it
-is one phase back.
+The clock does not get longer, because the phases of one bundle run in clocks
+that follow each other, while the bundle behind it is one phase back.
 
-The talk (slides 27 to 29) says where this helps: next to branches and calls,
-where a scheduler cannot fill the gaps with other work. In long straight code
-it gains nothing.
+The Mill has five phases: read constants and scratchpad; compute; call; pick;
+store and branch. The features that are still `todo` are what is missing.
 
-`PRD.md` names this as the next extension. It changes what every program
-means, so it is cheaper to do before there is a lot of code.
+**What it brings.** `fib` needs 65,727 bundles instead of 175,188, and 38%
+fewer clocks. The C programs in `cc/tests` take 2 to 11% fewer clocks. The
+Mill's talk (slides 27 to 29) says why it is not more: it helps next to
+branches and calls, where a scheduler cannot fill the gaps with other work. In
+long straight code it gains nothing.
+
+**What it costs.** A branch finds out one stage later if it was guessed right,
+so a wrong guess costs 5 clocks instead of 4. A store whose *address* is made
+in its own bundle takes one clock more, and so does a call that passes on such a
+result.

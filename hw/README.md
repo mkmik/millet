@@ -34,9 +34,10 @@ clock each, with up to six bundles inside at once:
 2. **D, decode.** Work out which value each belt position stands for, and
    what the belt looks like after this bundle.
 3. **R, read.** Read the operands.
-4. **X, execute.** Both ALUs compute, the memory address is added up, and a
-   branch finds out whether it was predicted right.
-5. **Y, memory.** Loads read, stores write, faults stop the program.
+4. **X, execute.** Both ALUs compute, and the memory address is added up. The
+   operands of stores, spills and slot F are read here.
+5. **Y, memory.** Loads read, stores write, faults stop the program. A branch
+   finds out whether it was predicted right.
 6. **Z, write.** Results go to the registers.
 
 **No scheduling hardware.** A processor that finds parallel instructions by
@@ -46,6 +47,17 @@ The bundle says which operations run together, and the ISA says how many
 bundles later each result lands. The core only has to have each result ready
 by then. An ALU result is ready for the next bundle: it goes from one ALU
 straight to the input of either ALU, without waiting to be written first.
+
+**One bundle, several steps.** The operations of a bundle can use each other's
+results (*phases*, `docs/ISA.md`): first the constants, then the ALUs, then the
+store, the spill and slot F. The clock does not have to be slower for this,
+because the steps are in different stages. The core has a bundle's constants
+at decode, before the ALUs need them. The store and the branch read their
+operands one stage after the ALUs did, and get the ALU's result straight from
+its output. Only one thing does not fit: a store's *address* is added up in
+stage X, so it cannot use a result that lands in the same bundle in time. The
+same goes for a value that a call or return copies. The core then handles the
+bundle in two steps, which costs a clock.
 
 **Slow operations run in the background.** A load, a `fill` and a `mul` take 3
 clocks, a division takes 17 to 41, and a load of something only the DRAM has
@@ -72,15 +84,17 @@ that frame.
 
 **Branches.** Fetch guesses which way a conditional branch goes from what it
 did before (1024 two-bit counters, chosen by the address and the last eight
-branches). A wrong guess costs 4 clocks. A right guess, a jump, a call and a
-return cost none.
+branches). A wrong guess costs 5 clocks. It was 4 before a branch could use a
+result of its own bundle: the branch now looks at its condition one stage later.
+A right guess, a jump, a call and a return cost none.
 
 **Clocks in which no bundle starts:**
 
 | reason | clocks |
 |---|---|
-| a branch was guessed wrong | 4 |
+| a branch was guessed wrong | 5 |
 | a call or return has more to copy than its bundle has empty A slots | 1 or 2 |
+| the address of a store, or what a call or return copies, is a result that lands in the same bundle | 1 |
 | a return right behind a call | 1 or 2 |
 | two or more old results (loads of delay 4 and up, divisions) land in one bundle | 1, and 2 for each one more; with a `retire` 2 on top |
 | `retire` drops Nones, in the first passes of an overlapped loop | 2, and 1 for each None |
@@ -88,7 +102,7 @@ return cost none.
 | a load from the DRAM was given too few bundles (see *Memory*) | what is missing, about 25 for a delay under 8 |
 | a division or a load from the DRAM is done, but every bundle writes a result of its slot | 1 |
 | no free register is found in time: some values of a slot live long, and every bundle makes a new one | 1, now and then |
-| `bri`, `calli` | 3 |
+| `bri`, `calli` | 6 |
 | `sys`, and returning to a frame that was spilled | until the pipeline is empty, then a few steps |
 
 `make test` prints how many clocks each program took, and
@@ -208,8 +222,8 @@ off, the DRAM did not come up. The reset button works even then.
 
 | resource | used | XC7A35T |
 |---|---|---|
-| LUTs | 25.2k | 20,800 |
-| flip-flops | 8.5k | 41,600 |
+| LUTs | 26.7k | 20,800 |
+| flip-flops | 7.6k | 41,600 |
 | block RAM (36 Kb) | 41.5 | 50 |
 | DSP | 14 | 90 |
 
@@ -232,17 +246,18 @@ nextpnr's result depends on the random positions it starts from: with some
 starts the same netlist is too slow, and with some routing never ends. `make
 bit` starts six at once and takes the first in which the core reaches 50 MHz
 and the DRAM controller its 78.1 MHz. The last build reached 51.5 and
-87.5 MHz, so the margin is small. That is nextpnr's estimate, and the
+87.5 MHz, so the margin is small. That build was before the phases, and place
+and route has not been repeated since. These are nextpnr's estimates, and the
 design has not run on a board yet. If it misbehaves there,
 `make bit CLKDIV=2` builds the core for 25 MHz.
 
 | program | bundles | operations | clocks | time at 50 MHz |
 |---|---|---|---|---|
-| `examples/fib.mil` (recursive calls) | 175,188 | 186,127 | 196,731 | 3.9 ms |
-| `examples/ilp/life.mil` | 57,866 | 104,668 | 61,013 | 1.2 ms |
-| `examples/ilp/mandel.mil` | 914,115 | 1,408,892 | 918,314 | 18.4 ms |
+| `examples/fib.mil` (recursive calls) | 65,727 | 153,291 | 121,561 | 2.4 ms |
+| `examples/ilp/life.mil` | 55,566 | 104,508 | 59,795 | 1.2 ms |
+| `examples/ilp/mandel.mil` | 789,674 | 1,408,902 | 794,305 | 15.9 ms |
 
-`life` and `mandel` are written for two ALUs, and finish 1.7 and 1.5
+`life` and `mandel` are written for two ALUs, and finish 1.7 and 1.8
 operations per clock. The times leave out the serial port, which sends a
 character in 87 µs.
 
@@ -276,14 +291,14 @@ also needs Icarus Verilog, and `make load` and `make flash` need openFPGALoader.
 From `hw/`:
 
 ```
-make test                             # 1. core RTL vs msim, all 50 programs; the cache; the monitor's protocol
+make test                             # 1. core RTL vs msim, all 53 programs; the cache; the monitor's protocol
 make fuzz                             #    the same on 300 random programs (SEED=, N=)
 make ddr                              #    the cache and the DRAM controller on a model of the DDR3 chip
 make top  PROG=../examples/fib.mil    # 2. the whole board design: load through the monitor, run, in RTL
 make reload                           #    two programs in a row
 make pty                              #    the board RTL on a pseudo-terminal, for mdb
 make gls  PROG=tests/alu.mil          # 3. the same on the synthesized netlist
-make gls-quick                        #    the same for the seven programs CI runs
+make gls-quick                        #    the same for the eight programs CI runs
 make gls-all                          #    every program but io.mil, byteio.mil and fib.mil
 make bit                              # 4. place, route, bitstream (CLKDIV=2: 25 MHz)
 make flash                            #    write it to the board's flash (`make load`: until power-off)
@@ -312,7 +327,8 @@ The levels:
    `make fuzz` (`sim/fuzz.py`) makes the same comparison on random programs.
    They do what the assembler would refuse, or what nobody would write:
    results that land after a branch, a call or a return, operands that are not
-   there, faults on paths that were guessed wrong. Four in ten also follow
+   there, faults on paths that were guessed wrong, and every way for the
+   operations of a bundle to use each other's results. Four in ten also follow
    addresses through the DRAM.
    `hw/tests/` holds the inline programs from `millet-sim/tests/semantics.rs`
    plus ALU, memory, I/O and call-frame programs written for this.
@@ -399,7 +415,7 @@ baud: each byte travels as two hex digits, and the largest program here,
 
 ### The monitor
 
-`mon.mil` is 228 bundles of Millet assembly in 14 functions, and it keeps
+`mon.mil` is 213 bundles of Millet assembly in 14 functions, and it keeps
 nothing in RAM: its state lives on the belt, and a packet's bytes wait in a
 256-byte buffer of their own until its checksum is known to be good. A packet
 that arrived damaged changes nothing. It reads and writes the serial port one

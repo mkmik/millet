@@ -15,8 +15,7 @@
     f   sys 1
 
     a0  con '$'
-
     f   sys 4
-    a0  con 0
 
+    a0  con 0
     f   sys 0

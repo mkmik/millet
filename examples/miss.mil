@@ -58,6 +58,7 @@
     a0  nop
 
     a0  nop
+
                                         ; the first one has landed
     a0  add   %s, %a -> s
 

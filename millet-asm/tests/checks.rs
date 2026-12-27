@@ -579,7 +579,7 @@ fn names_encode_exactly_like_the_positions_they_stand_for() {
 .ebb fib_rec(2)
     a0  con 1
 
-    a0  sub b2, b0
+    a0  sub b3, b1                 ; this bundle's constant is b0
     a1  con 2
 
     a0  sub b4, b0
@@ -707,34 +707,86 @@ fn a_name_that_fell_off_the_belt_says_when() {
     assert!(m.contains("`%x` fell off the belt 1 bundle(s) ago"), "{m}");
 }
 
-/// Rule 2 of "the three things that will bite you", now with a name on it.
+/// The phases of a bundle: constants, then the ALU ops and a load, then
+/// stores, spills and slot F.
 #[test]
-fn a_name_dropped_by_this_bundle_is_not_readable_in_it() {
+fn a_name_is_readable_in_the_later_phases_of_its_bundle() {
+    let bundle = |ops: &str| {
+        format!(
+            "\n.func main(0) -> 0\n    a0  con 1 -> x\n\n{ops}\n\n    f   retn\n\n.func f(1) -> 1\n    f   retn b0\n"
+        )
+    };
+    assert_clean(&bundle(
+        "    a0  con 2 -> y\n    a1  add %y, %x -> z\n    m   store %y, 0, 8, %z\n    f   call f, %z -> r",
+    ));
+    assert_clean(&bundle(
+        "    a0  none -> y\n    m   load %y, 0, 8, zero, 3 -> z\n    f   conform %y\n\n    a0  nop\n\n    m   spill s0, %z",
+    ));
+    for (ops, sees) in [
+        (
+            "    a0  add %x, %x -> y\n    a1  add %y, %x",
+            "ALU ops and loads see the bundle's constants",
+        ),
+        (
+            "    a0  add %x, %x -> y\n    m   load %y, 0, 8, zero, 3",
+            "ALU ops and loads see",
+        ),
+        (
+            "    m   spill s0, %r\n    f   call f, %x -> r",
+            "not a call's results",
+        ),
+    ] {
+        let m = message(&bundle(ops));
+        assert!(
+            m.contains("dropped by this same bundle") && m.contains(sees),
+            "{m}"
+        );
+    }
+}
+
+/// An ALU op cannot read a result in the bundle it lands in, a store can.
+#[test]
+fn e4_in_the_bundle_a_load_lands_in() {
+    let src = |op: &str| {
+        format!(
+            "\n.func main(0) -> 0\n    a0  con 0x1000 -> p\n    m   load %p, 0, 8, zero, 3\n\n    f   conform %p\n\n{op}\n\n    f   retn\n"
+        )
+    };
+    assert_error(&src("    a0  add b0, b1"), "E4");
+    assert_clean(&src("    m   store b1, 0, 8, b0"));
+}
+
+#[test]
+fn a_constant_can_push_an_old_value_out_of_reach() {
     let m = message(
         "
 .func main(0) -> 0
-    a0  con 1 -> x
-    a1  add %x, %x
+    a0  con 0 -> x
+
+    f   rescue 1
+
+    a0  con 1
+    a1  con 2
+
+    f   br full
+
+.ebb full(x, a, b, c, d, e, f, g, h, i, j, k, l, m, n, old)
+    a0  con 1
+    a1  add %old, %x
 
     f   retn
 ",
     );
-    assert!(m.contains("dropped by this same bundle"), "{m}");
+    assert!(
+        m.contains("`%old` falls off the belt in this bundle"),
+        "{m}"
+    );
 }
 
-/// A reshape does read the belt after this bundle's drops, so there the same
-/// name resolves.
 #[test]
-fn a_reshape_sees_this_bundle_s_names() {
-    assert_clean(
-        "
-.func main(0) -> 0
-    a0  con 1 -> x
-    f   conform %x
-
-    f   retn
-",
-    );
+fn a_comment_does_not_end_a_bundle() {
+    let src = "\n.func main(0) -> 0\n    a0  con 1\n    ; and\n    f   sys 0\n";
+    assert_eq!(assemble(src).unwrap().image.bundles.len(), 1);
 }
 
 #[test]

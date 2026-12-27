@@ -10,7 +10,7 @@ refs = ["hw/README.md"]
 +++
 
 1024 two-bit counters, chosen by the address and the last eight branches. A
-wrong guess costs 4 clocks. Jumps, calls and returns that are fetched right
-cost none; `bri` and `calli` cost 3.
+wrong guess costs 5 clocks. Jumps, calls and returns that are fetched right
+cost none; `bri` and `calli` cost 6.
 
 This is the ordinary method. The Mill's own is t8y:/core/exit-prediction.

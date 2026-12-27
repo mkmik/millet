@@ -1,10 +1,10 @@
 //! Text (`.mil`) to binary image.
 //!
 //! Syntax (PRD §9.2): one op per line prefixed by its slot tag (`a0`, `a1`,
-//! `m`, `f`); a blank line or a directive ends the bundle. Comments start
-//! with `;`. Belt operands are literal positions `b0..b15` — the assembler
-//! never invents them, it only checks them (see `check.rs`). They can also be
-//! written `%name` against a `-> name` earlier in the EBB, which is notation
+//! `m`, `f`); a blank line or a directive ends the bundle, a comment does not.
+//! Comments start with `;`. Belt operands are literal positions `b0..b15` — the
+//! assembler never invents them, it only checks them (see `check.rs`). They can
+//! also be written `%name` against a `-> name` earlier in the EBB, which is notation
 //! over the very same positions: `check.rs` resolves it while it walks the
 //! belt it already models.
 //!
@@ -376,7 +376,10 @@ impl<'a> Parser<'a> {
             let text = strip_comment(raw);
             let text = text.trim();
             if text.is_empty() {
-                flush(&mut cur, &mut items);
+                // a line with only a comment does not end the bundle
+                if raw.trim().is_empty() {
+                    flush(&mut cur, &mut items);
+                }
                 continue;
             }
             if let Some(rest) = text.strip_prefix('.') {

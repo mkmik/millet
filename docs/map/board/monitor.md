@@ -9,5 +9,5 @@ status = "done"
 refs = ["hw/mon.mil", "hw/README.md"]
 +++
 
-215 bundles of Millet assembly. It speaks a subset of GDB's protocol over the
+213 bundles of Millet assembly. It speaks a subset of GDB's protocol over the
 USB serial port, so one bitstream runs every program.

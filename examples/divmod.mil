@@ -16,10 +16,9 @@
     f   call divmod, b0, b1         ; callee sees b0=100 b1=7
                                 ; belt: b0=rem b1=quot b2=7 b3=100
 
-    a0  con 10
+    a0  con 10                      ; the ALU ops of this bundle read it already:
                                 ; belt: b0=10 b1=rem b2=quot ...
-
-    a0  mul b2, b0                  ; latency 3
+    a1  mul b2, b0                  ; latency 3
 
     a0  nop
 
@@ -27,7 +26,6 @@
                                 ; belt: b0=quot*10 b1=10 b2=rem b3=quot
 
     a0  add b0, b2
-
     f   sys 0                       ; exit(142)
 
 ; ---------------------------------------------------------------------------
@@ -48,7 +46,6 @@
 
     a0  nop
 
-    a0  nop
+                                ; they land in this bundle, and slot F sees that
                                 ; belt: b0=rem b1=quot b2=a b3=b
-
     f   retn b1, b0                 ; caller gets b0=rem b1=quot

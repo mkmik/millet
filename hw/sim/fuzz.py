@@ -37,10 +37,14 @@ class Gen:
     def __init__(self, seed):
         r = self.r = random.Random(seed)
         self.bundles, self.ebbs, self.funcs = [], [], []
+        self.free = 0                               # the first bundle that may still be changed
         # the flavour of this program: how often each thing happens
         self.p_call = r.choice([0.05, 0.2, 0.5])
         self.p_long = r.choice([0.0, 0.2, 0.7])     # loads that take 4 to 63
         self.p_div = r.choice([0.0, 0.03, 0.2])
+        self.plain = r.random() < 0.3               # nothing takes longer than 3, so what lands when is known
+        if self.plain:
+            self.p_long = self.p_div = 0.0
         self.p_ret = r.choice([0.0, 0.05, 0.3])     # retire
         self.p_a = r.choice([0.3, 0.7, 0.95])
         self.p_m = r.choice([0.1, 0.5, 0.9])
@@ -123,29 +127,64 @@ class Gen:
         if not 0x30 <= b[3] >> 24 <= 0x32:
             b[3] = 0
 
-    def dram(self, sys):
-        """Make the bundles before leave a DRAM address in b1: where a page
-        starts, or a 32 KB block, or where the DRAM starts or ends. For a sys,
-        b2 is a length, and half of the time that many bytes end there."""
+    def delay(self, *some):
+        return 3 if self.plain else self.r.choice(some)
+
+    def shift(self, b, i):
+        """How much further down slot F and a store of b, the i-th bundle of
+        its EBB, see what was on the belt before. None if there is no telling."""
+        if not self.plain or i < 2:
+            return None
+        ops = [w >> 24 for w in b[:2]]
+        two = [w >> 24 for w in self.bundles[-2]]
+        lands = sum(op == MUL for op in two[:2]) + (two[2] in (LOAD, FILL))
+        missing = sum(max(0, (w >> 20 & 15) - lands) for w in b[:2] if w >> 24 == RETIRE)
+        return lands + missing + sum(op not in (0, MUL, RETIRE) for op in ops)
+
+    def last(self, b, i, a1):
+        """Where slot F of b finds a1's result: it is an op of b, or of the bundle before."""
+        old = self.r.random() < 0.4 and self.shift(b, i) is not None and self.free < len(self.bundles)
+        self.free = len(self.bundles) + 1
+        if old:
+            self.before(a1)
+            if self.shift(b, i) < 16:
+                return self.shift(b, i)
+        if self.r.random() < 0.3 and b[1] >> 24 not in (MUL, RETIRE):
+            b[0] = a1
+            return int(b[1] != 0)
+        b[1] = a1
+        return 0
+
+    def dram(self, b, i, sys):
+        """Make b and the bundles before leave a DRAM address for a load of b
+        in b1: where a page starts, or a 32 KB block, or where the DRAM starts
+        or ends. For a sys, it is b's own op, b2 is a length, and half of the
+        time that many bytes end there."""
         r = self.r
-        pre = self.bundles[-3:] if sys else self.bundles[-2:]
-        for b in pre:
-            b[2] = 0
-            if not 0x30 <= b[3] >> 24 <= 0x32:
-                b[3] = 0
+        pre = self.bundles[-2:]
+        self.free = len(self.bundles) + 1
+        for x in pre:
+            x[2] = 0
+            if not 0x30 <= x[3] >> 24 <= 0x32:
+                x[3] = 0
         page = r.choice([0x10000, 0x10001, 0x10008, 0x10010, 0x20000])
         pre[0][0], pre[0][1] = self.con(page), self.con(12)
-        pre[1][0] = SHL << 24 | 1 << 20 | 0 << 16
+        pre[1][0] = SHL << 24 | 2 << 20 | 1 << 16       # b0 is the constant beside it
         if sys:
             pre[1][1] = self.con(r.choice([0, 1, 3, 7, 8, 9, 30, 200]))
-            pre[2][0] = SUB << 24 | 1 << 20 if page == 0x20000 or page != 0x10000 and r.random() < 0.5 \
-                else OR << 24 | 1 << 20 | 1 << 16
-            pre[2][1] = self.con(sys - 1)
+            b[2] = 0
+            b[0], b[1] = 0, self.con(sys - 1)
+            sure = self.shift(b, i) == 1        # only then is b2 that length
+            # b's own constant is b0 for its ALU op
+            b[0] = SUB << 24 | 2 << 20 | 1 << 16 if page == 0x20000 or sure and page != 0x10000 and r.random() < 0.5 \
+                else OR << 24 | 2 << 20 | 2 << 16
+            if page == 0x20000 and not sure:
+                b[0] = OR << 24 | 1 << 20 | 1 << 16     # the end, and no telling how far: no address at all
         else:
             pre[1][1] = self.con(r.getrandbits(16))
         return page
 
-    def call(self, f):
+    def call(self, f, b, i):
         """A call to a later function (so that every chain ends)."""
         r = self.r
         if f + 1 >= len(self.sig):
@@ -153,8 +192,7 @@ class Gen:
         t = min(len(self.sig) - 1, f + r.randint(1, 1 if self.deep else 3))
         ar, nr = self.sig[t]
         if r.random() < 0.15:       # through the belt
-            self.before(self.con(t))
-            return 0x3F << 24 | ar << 22 | nr << 20 | self.operands(ar, 16) | 0 << 4
+            return 0x3F << 24 | ar << 22 | nr << 20 | self.operands(ar, 16) | self.last(b, i, self.con(t)) << 4
         return 0x33 << 24 | ar << 22 | self.operands(ar, 18) | t
 
     def func(self, f):
@@ -178,76 +216,94 @@ class Gen:
                     if self.risk(0.02):
                         b[0] = b[1] = RETIRE << 24 | r.randrange(3) << 20     # two, or none at all
                 k = r.random()
+                can = min(i, len(self.bundles) - self.free)     # so many before it may be changed for it
                 if e == n - 1 and (last or i > 1 and k > 0.95):
                     k = nr ^ self.risk(0.01)      # sometimes the wrong count
                     b[3] = 0x34 << 24 | k << 22 | self.operands(k, 18)
                 elif i > 0 and k < self.p_call:
-                    b[3] = self.call(f)
+                    b[3] = self.call(f, b, i)
                 elif last or e < n - 1 and len(self.bundles) > 2 and k < self.p_call + 0.15:
-                    # b0 is A1's result of the bundle before: use it as the condition
                     t = first + r.randint(min(n - 1, e + 1), n - 1)
-                    if i > 0 and not self.risk(0.1):
-                        self.before(r.choice([self.con(r.getrandbits(1)), ISNONE << 24 | self.pos() << 20,
-                                              ISNAR << 24 | self.pos() << 20]))
-                        c = 0
-                    else:
-                        c = self.pos()
                     kind = r.random()
                     if kind < 0.8 and not self.deep and r.random() < 0.15:
                         t = first + r.randrange(n)      # perhaps a loop
-                    if kind < 0.8 and (i > 0 or self.risk(0.1)):
+                    if kind < 0.8:
+                        c = self.pos() if self.risk(0.1) else self.last(b, i, r.choice([
+                            self.con(r.getrandbits(1)), ISNONE << 24 | self.pos() << 20, ISNAR << 24 | self.pos() << 20]))
                         b[3] = r.choice([0x31, 0x32]) << 24 | c << 20 | t
-                    elif kind < 0.98 or i == 0:
+                    elif kind < 0.98:
                         b[3] = 0x30 << 24 | t
                     else:
-                        self.before(self.con(t))
-                        b[3] = 0x3E << 24
+                        b[3] = 0x3E << 24 | self.last(b, i, self.con(t)) << 20
                 elif k < self.p_call + 0.30:
                     m = r.randint(1, 6)
                     b[3] = (0x34 + m) << 24 | self.operands(m, 20) if r.random() < 0.6 \
                         else 0x3B << 24 | r.getrandbits(16) << 8
-                elif not LOW and i > 1 and k < self.p_call + 0.36 and r.random() < 0.7:
-                    page = self.dram(False)
+                elif not LOW and can > 1 and k < self.p_call + 0.36 and r.random() < 0.7:
+                    page = self.dram(b, i, False)
                     off = r.choice([-9, -8, -4, -2, -1, 0, 1, 2, 60, 64, r.randrange(-1020, 1020)])
                     w = r.randrange(4)
                     # no store outside the DRAM
                     there = off >= 0 if page == 0x10000 else page != 0x20000 or off + (1 << w) <= 0
                     b[0] = b[1] = 0
                     if there and r.random() < 0.7:
-                        b[2] = STORE << 24 | 1 << 20 | w << 14 | (off & 0x1FFF) << 1    # b0 at b1
+                        down = self.shift(b, i)
+                        if down is None or down > 14 or r.random() < 0.5:     # its own ops make the address and the value
+                            pre = self.bundles[-1]
+                            pre[0], pre[1], b[1] = self.con(page), self.con(12), pre[1]
+                            b[0], down = SHL << 24 | 2 << 20 | 1 << 16, 0
+                        b[2] = STORE << 24 | 1 + down << 20 | down << 16 | w << 14 | (off & 0x1FFF) << 1    # b0 at b1
                     else:
-                        b[2] = LOAD << 24 | 1 << 20 | r.choice([3, 8, r.randint(3, 63)]) << 14 | w << 12 | off & 0x7FF
+                        b[2] = LOAD << 24 | 1 << 20 | self.delay(3, 8, r.randint(3, 63)) << 14 | w << 12 | off & 0x7FF
                     again = off + r.choice([0, 0, 1, -1, 2])
-                elif not LOW and i > 2 and k < self.p_call + 0.40:
+                elif not LOW and can > 1 and k < self.p_call + 0.40:
                     sys = r.choice([1, 2, 2])               # read, write, write; sys 2 and 1
-                    self.dram(sys)
+                    self.dram(b, i, sys)
                     b[3] = 0x3C << 24 | (3 - sys) << 16
-                elif i > 0 and k < self.p_call + 0.33 and not self.risk(0.3):
-                    self.before(self.con(r.getrandbits(7)), self.con(r.choice([0x1000, 0x1FFB, 0x7FF8])))
-                    if self.far and i > 1:      # an address in the DRAM, which con cannot make
-                        self.bundles[-2][:3] = [self.con(1), self.con(28), 0]
+                elif can > 0 and k < self.p_call + 0.33 and not self.risk(0.3):
+                    self.free = len(self.bundles) + 1
+                    value, addr = self.con(r.getrandbits(7)), self.con(r.choice([0x1000, 0x1FFB, 0x7FF8]))
+                    if self.far and can > 1:      # an address in the DRAM, which con cannot make
+                        self.bundles[-1][:3] = [self.con(1), self.con(28), 0]
+                        if not 0x30 <= self.bundles[-1][3] >> 24 <= 0x32:
+                            self.bundles[-1][3] = 0
+                        b[0], b[1] = SHL << 24 | 2 << 20 | 1 << 16, value
+                        off = r.choice([0, 8, 0x3D, 0x40, r.randrange(4096)])
+                        b[2] = r.choice([STORE << 24 | 1 << 20 | r.randrange(4) << 14 | off << 1,
+                                         LOAD << 24 | 1 << 20 | self.delay(3, 8, r.randint(3, 63), 60) << 14 | 3 << 12 | off & 0x3F8])
+                    elif can > 1 and r.random() < 0.3:      # a store to an address that lands in its bundle
+                        self.bundles[-2][1] = self.con(0x3010 + 8 * r.randrange(16))
+                        self.bundles[-2][2] = LOAD << 24 | 3 << 14 | 3 << 12
                         if not 0x30 <= self.bundles[-2][3] >> 24 <= 0x32:
                             self.bundles[-2][3] = 0
-                        self.bundles[-1][0] = SHL << 24 | 1 << 20
-                        self.bundles[-1][2] = 0
-                        off = r.choice([0, 8, 0x3D, 0x40, r.randrange(4096)])
-                        d = r.choice([3, 8, r.randint(3, 63), 60])
-                        b[2] = r.choice([STORE << 24 | 1 << 20 | r.randrange(4) << 14 | off << 1,
-                                         LOAD << 24 | 1 << 20 | d << 14 | 3 << 12 | off & 0x3F8])
+                        b[0], b[1] = r.choice([0, value, RETIRE << 24 | r.randint(1, 4) << 20]), value
+                        b[2] = STORE << 24 | 1 + (b[0] == value) << 20 | r.randrange(4) << 14
                     elif r.random() < 0.7:      # a store that has its operands, or putc, getc
-                        self.bundles[-1][2] = 0
-                        b[2] = STORE << 24 | 1 << 20 | r.randrange(4) << 14
+                        k = r.randrange(3)
+                        if k == 0:              # both are its own constants
+                            b[0], b[1], at = addr, value, 0
+                        elif k == 1:            # the address is an ALU op's
+                            self.before(self.con(0), addr)
+                            b[0], b[1], at = ADD << 24 | 2 << 20 | 1 << 16, value, 0
+                        else:
+                            self.before(value, addr)
+                            at = self.shift(b, i)
+                            if at is None or at > 14:
+                                b[0], b[1], at = addr, value, 0
+                        b[2] = STORE << 24 | 1 + at << 20 | at << 16 | r.randrange(4) << 14
                     else:
                         b[3] = 0x3C << 24 | r.choice([3, 4]) << 16
-                elif i > 1 and k < self.p_call + 0.33:
-                    self.bundles[-2][1] = self.con(r.choice([0, 1, 7, 8, 9, 30]))
-                    self.before(self.con(1), self.con(r.choice([0x1000, 0x1FFB, 0x1003])))
-                    self.bundles[-1][2] = 0
+                elif can > 1 and k < self.p_call + 0.33:
+                    self.free = len(self.bundles) + 1
+                    # where, how much and what: b1 and b0 are its own, b2 perhaps the length
+                    self.before(self.con(r.choice([0, 1, 7, 8, 9, 30])))
+                    b[0], b[1] = self.con(r.choice([0x1000, 0x1FFB, 0x1003])), self.con(1)
                     b[3] = 0x3C << 24 | r.choice([1, 1, 3, 4, 5]) << 16
                 elif self.risk(0.005):
                     b[3] = r.choice([0x3D << 24, 0x3C << 24, 0x3C << 24 | 9 << 16])
                 if again is not None and b[0] | b[1]:       # the bundle after: the same place
-                    b[2] = LOAD << 24 | 1 << 20 | r.choice([3, 3, r.randint(3, 63)]) << 14 | r.randrange(4) << 12 | r.getrandbits(1) << 11 | again & 0x7FF
+                    own = sum(w >> 24 in (CON, NONE) for w in b[:2])
+                    b[2] = LOAD << 24 | 1 + own << 20 | self.delay(3, 3, r.randint(3, 63)) << 14 | r.randrange(4) << 12 | r.getrandbits(1) << 11 | again & 0x7FF
                     again = None
                 for s in range(4):
                     if r.random() < self.p_bad:
@@ -257,11 +313,13 @@ class Gen:
     def image(self):
         r = self.r
         data = [(0x1000, bytes(r.getrandbits(8) for _ in range(4096))), (0x3000, bytes(range(1, 17)))]
+        # where to store to
+        data += [(0x3010, b"".join(struct.pack("<Q", 0x1000 + r.randrange(0x2000)) for _ in range(16)))]
         if self.far:                # 17 lines that share a place in the cache, and two pages in a row
             near = lambda: 0x10000000 + r.choice([r.randrange(0x2100), r.randrange(17) * 0x4000 + r.randrange(64)])
             data = [(a, b"".join(struct.pack("<Q", near()) for _ in range(n)))
                     for a, n in [(0x1000, 512), (0x10000000, 512)] + [(0x10000000 + 0x4000 * i, 8) for i in range(1, 17)]]
-        out = b"MILT" + struct.pack("<6I", 2, len(self.bundles), len(self.ebbs), len(self.funcs), len(data), 0)
+        out = b"MILT" + struct.pack("<6I", 3, len(self.bundles), len(self.ebbs), len(self.funcs), len(data), 0)
         for b in self.bundles:
             out += struct.pack("<4I", *b)
         for bundle, arity in self.ebbs:

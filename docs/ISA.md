@@ -82,12 +82,50 @@ belt being a static property (PRD §3.2):
   simulator checks the entry arity when the branch lands instead. Nor can
   `mas` tell the target what is in flight, so nothing may be (E9).
 
+### Phases: which belt an operation reads
+
+The operations of one bundle do not all read the same belt. The bundle has
+three phases, and each phase sees what the ones before it made:
+
+| phase | operations | the belt they read |
+|---|---|---|
+| 1 | `con`, `none` | they read nothing |
+| 2 | all other ALU operations, `load`, `fill` | the belt before the bundle, with the bundle's own constants dropped on it |
+| 3 | `store`, `spill`, and everything in slot F | the belt after the bundle: all that lands at its end has dropped |
+
+So `a = b + 5` is one bundle, and so is "subtract, and branch on the result":
+
+```
+    a0  con 5                ; b0 for the add
+    a1  add b0, b1           ; b1 was b0 before the bundle
+    m   store b3, 0, 8, b0   ; b0 is the sum, b1 the 5
+```
+
+Three things to know when you count positions:
+
+- **A constant moves the others for its own bundle.** With one `con` next to
+  an `add`, what was `b0` is `b1` for the `add`. With two (and a `load`), A1's
+  is `b0` and A0's is `b1`.
+- **In phase 3 everything counts that lands at the end of the bundle**: the
+  results of its own ALU operations, and older results that are due, such as a
+  load from two bundles ago. Its own results of a longer latency do not.
+- **What slot F makes comes last.** The results of a `call` or a `sys` drop
+  after phase 3, so the store next to a `call` does not see them. The store is
+  done before the called function starts.
+
+The order in which results drop does not depend on the phases: oldest bundle
+first, then A0, A1, M, F.
+
+`mas` counts the positions for you if you give the values names.
+
 ### Latency convention
 
 Latency 1 means "retires at the end of the issuing bundle". An op issued in
-bundle `t` with latency `L` retires at the end of bundle `t + L - 1`. A load's
-`delay` is a latency on that same scale, so `delay 4` means the result is
-readable in bundle `t + 4`. Latencies count bundles of the issuing frame only.
+bundle `t` with latency `L` retires at the end of bundle `t + L - 1`. A store
+or slot F can read it in that bundle, an ALU op or a load in the next one. A
+load's `delay` is a latency on that same scale: with `delay 4` a store can use
+the result in bundle `t + 3`, and an `add` in `t + 4`. Latencies count bundles
+of the issuing frame only.
 
 A division's `delay` works the same way. How long a division takes depends on
 the machine, so the program says how many bundles it has other work for. An ALU
@@ -203,7 +241,8 @@ would be carried and never read.
 
 ## `sys`
 
-`sys` is the only op that does not name its operands — it reads `b0..b2`.
+`sys` is the only op that does not name its operands — it reads `b0..b2`, as
+they are at the end of its bundle.
 
 | code | operation | result |
 |------|-----------|--------|
@@ -229,7 +268,7 @@ monitor.
 
 ```
 magic   "MILT"
-version u32 = 2
+version u32 = 3
 counts  u32 × 4   bundles, ebbs, funcs, data segments
 entry   u32       index into the function table
 code    bundles × 4 × u32
@@ -238,9 +277,9 @@ funcs   each: u32 ebb index, u32 arity, u32 result count, name
 data    each: u64 load address, u32 length, bytes
 ```
 
-Version 2 gave the load word its longer `delay` and shorter `offset`. The tools
-refuse an image of version 1: its loads would mean something else. Assemble the
-program again.
+Version 2 gave the load word its longer `delay` and shorter `offset`. Version 3
+brought the phases, so the same belt positions mean other values. The tools
+refuse an image of an older version. Assemble the program again.
 
 Source labels are carried in the image so traces and disassembly can say
 `as_loop` rather than `ebb3`. They are debug information only — nothing in

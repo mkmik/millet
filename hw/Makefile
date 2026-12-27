@@ -12,7 +12,7 @@
 #   make synth              yosys: the netlist + utilisation
 #   make gls    PROG=x.mil  the same as top, on the synthesized netlist
 #   make gls-all            the same for every program but io, byteio and fib
-#   make gls-quick          the same for the seven programs CI runs
+#   make gls-quick          the same for the eight programs CI runs
 #   make bit                nextpnr-xilinx + prjxray: the bitstream (docker)
 #   make load               put the bitstream on the board's FPGA over USB (until power-off)
 #   make flash              write it to the board's configuration flash instead
@@ -189,9 +189,9 @@ gls: tools $(P)/obj_gls/Vtb_top
 # and fib.mil, which takes about two minutes at this level and uses nothing the
 # others don't.
 GLS_PROGS ?= $(filter-out %/io.mil %/byteio.mil %/fib.mil,$(wildcard $(ROOT)/examples/*.mil $(CURDIR)/tests/*.mil))
-# What CI runs: ALU and mul/div, loads and stores, calls and the scratchpad,
+# What CI runs: ALU and mul/div, loads and stores, calls and the scratchpad, phases,
 # indirect branches and calls, escaped output, and a fault.
-GLS_QUICK := tests/alu.mil tests/mem.mil tests/frames.mil $(ROOT)/examples/dispatch.mil \
+GLS_QUICK := tests/alu.mil tests/mem.mil tests/frames.mil tests/phases.mil $(ROOT)/examples/dispatch.mil \
              tests/dollar.mil tests/dram_edges.mil tests/sem_division_by_zero_faults.mil
 JOBS ?= 4                                  # programs simulated at once
 gls-all: tools $(P)/obj_gls/Vtb_top

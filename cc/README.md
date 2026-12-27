@@ -62,7 +62,7 @@ The compiler stops with an error for each of these:
 - A call with fewer arguments than the function has.
 
 The FPGA has room for 1024 bundles and calls 63 deep. A program with `printf`
-in it starts at about 540 bundles, one with `puts` at 30. Data, heap and stack
+in it starts at about 460 bundles, one with `puts` at 24. Data, heap and stack
 have to fit into the 32 KB of block RAM at address 0: the compiler does not use
 the board's 256 MB of DRAM yet. Every program in `tests/` fits. The simulator
 does not have these limits: a program whose data does not fit into 32 KB gets a

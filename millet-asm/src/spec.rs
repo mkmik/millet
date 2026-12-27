@@ -18,6 +18,9 @@
 //!
 //! For a member (ALU slots, memory slots, belt length) each op is placed as
 //! early as its operands, a free slot and these rules allow:
+//! - an ALU op or a load goes in a later bundle than its operands land in, or
+//!   the same one if they are constants; a store, a spill and a flow op go in
+//!   the same one (the phases of a bundle, PRD §5.3);
 //! - a flow op (branch, call, `sys`, `conform`, `retn`) waits until all ops
 //!   before it have retired, so nothing is in flight across an edge (PRD §4),
 //!   and the ops after it go in later bundles;
@@ -141,6 +144,21 @@ impl GOp {
                 Arg::Lit(_) => None,
             })
             .chain(self.sys.iter().copied())
+    }
+
+    /// `con` or `none`: the ALU ops and loads of its bundle see it.
+    fn is_const(&self) -> bool {
+        matches!(self.mnem.as_str(), "con" | "none")
+    }
+
+    /// It sees everything that lands in its bundle, as `Op::is_writer`.
+    fn is_writer(&self) -> bool {
+        self.class == Class::F || matches!(self.mnem.as_str(), "store" | "spill")
+    }
+
+    /// How many bundles after this op `reader` can go, if it reads the result.
+    fn gap(&self, reader: &GOp) -> usize {
+        self.lat - usize::from(self.is_const() || reader.is_writer())
     }
 
     /// A branch whose target is written in it.
@@ -633,7 +651,7 @@ fn reorder(ops: &[GOp], m: Member) -> Vec<GOp> {
                 let is = |x: &str, y: &str| a.mnem == x && b.mnem == y;
                 let same = a.slot.is_some() && a.slot == b.slot;
                 let gap = if b.reads().any(|v| a.res.contains(&v)) {
-                    a.lat
+                    a.gap(b)
                 } else if is("store", "load") || same && is("spill", "fill") {
                     1
                 } else if is("load", "store") || is("store", "store") || same {
@@ -730,7 +748,8 @@ fn place(ops: &[GOp], m: Member) -> Placement {
     let cap = [m.alu, m.mem, 1];
     let mut used: Vec<[usize; 3]> = Vec::new();
     let mut at = Vec::with_capacity(ops.len());
-    let mut ready: HashMap<usize, usize> = HashMap::new();
+    // who makes each value, and in which bundle it does
+    let mut made: HashMap<usize, (&GOp, usize)> = HashMap::new();
     // cur: no op goes before it; end: the bundle after everything retires
     let (mut cur, mut end) = (0, 0);
     let mut last_store: Option<usize> = None;
@@ -739,12 +758,8 @@ fn place(ops: &[GOp], m: Member) -> Placement {
     let mut lands: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     for o in ops {
         let mut t = cur;
-        // a conform reads the belt after its own bundle's drops; its fence
-        // already waits for them
-        if o.mnem != "conform" {
-            for v in o.reads() {
-                t = t.max(ready.get(&v).copied().unwrap_or(0));
-            }
+        for v in o.reads() {
+            t = t.max(made.get(&v).map_or(0, |(p, at)| at + p.gap(o)));
         }
         if o.fence {
             t = t.max(end.max(1) - 1);
@@ -785,7 +800,7 @@ fn place(ops: &[GOp], m: Member) -> Placement {
         used[t][c] += 1;
         cur = if o.class == Class::F { t + 1 } else { t };
         for &v in &o.res {
-            ready.insert(v, t + o.lat);
+            made.insert(v, (o, t));
         }
         end = end.max(t + o.lat);
         match o.mnem.as_str() {
@@ -835,19 +850,26 @@ fn deep_read(
         }
     }
     ev.sort_by_key(|e| e.0);
+    // each bundle's constants, in the order they drop
+    let mut consts = vec![Vec::new(); pl.len];
+    for (o, &(t, s)) in ops.iter().zip(&pl.at).filter(|(o, _)| o.is_const()) {
+        consts[t].push((s, o.res[0]));
+    }
+    consts.iter_mut().for_each(|c| c.sort());
     for (k, (o, &(t, _))) in ops.iter().zip(&pl.at).enumerate() {
         // its copies put what it reads on b0.. by construction
         if o.mnem == "sys" {
             continue;
         }
-        // a conform reads the belt after its own bundle's drops
-        let before = if o.mnem == "conform" {
-            (t, usize::MAX, 0, 0)
-        } else {
-            (t, 0, 0, 0)
+        // which drops it sees: all but slot F's own, or the constants on top of
+        // what there was at the bundle's entry
+        let (before, top) = match o.is_writer() {
+            true => ((t, t, m.alu + m.mem, 0), &[][..]),
+            false => ((t, 0, 0, 0), &consts[t][..]),
         };
         for v in o.reads() {
-            match position(&ev, entry, v, before) {
+            let own = top.iter().rev().position(|c| c.1 == v);
+            match own.or_else(|| Some(top.len() + position(&ev, entry, v, before)?)) {
                 Some(p) if p >= m.belt => return Ok(Some((k, v))),
                 Some(_) => {}
                 None => {
@@ -937,7 +959,7 @@ fn bring_back(
                 return Err(early(v, names));
             }
             let s = free.next().ok_or("no free scratchpad slot to spill to")?;
-            let ready = p.map_or(0, |p| pl.at[p].0 + ops[p].lat);
+            let ready = p.map_or(0, |p| pl.at[p].0 + ops[p].lat - 1);
             let at = (p.map_or(0, |p| p + 1)..=r)
                 .find(|&i| {
                     gap(ops, i) && (i == r || pl.at[i].0 >= ready || ops[i].class == Class::F)
@@ -966,7 +988,7 @@ fn bring_back(
         .rev()
         .find(|&i| ops[i].mnem == "conform")
         .map_or(from, |i| i + 1);
-    let target = pl.at[r].0.saturating_sub(new.lat);
+    let target = pl.at[r].0.saturating_sub(new.gap(&ops[r]));
     let at = (lo..=r)
         .find(|&i| gap(ops, i) && (i == r || pl.at[i].0 >= target))
         .ok_or_else(|| early(v, names))?;
@@ -1141,7 +1163,7 @@ mod tests {
         };
         // the adds take 30 bundles anyway, so a long division is free
         let none = bundles("    con 1 -> q\n");
-        assert!(bundles("    div %x, %x, 30 -> q\n") <= none);
+        assert!(bundles("    div %x, %x, 29 -> q\n") <= none);
         // a slot has one division at a time (E10), so the third one waits
         let three = "    div %x, %x, 20 -> a\n    div %x, %x, 20 -> b\n    div %x, %x, 4 -> q\n";
         assert!(bundles(three) > none + 15);
@@ -1149,6 +1171,21 @@ mod tests {
         let loads = |n| "    load %x, 0, 8, zero, 30 -> q\n".repeat(n);
         assert!(bundles(&loads(8)) <= none + 10);
         assert!(bundles(&loads(9)) > none + 25);
+    }
+
+    #[test]
+    fn a_bundle_has_phases() {
+        // constant, add, store; constant, compare, branch
+        let s = spec(
+            ".func main(0) -> 0\n    con 4096 -> p\n    load %p, 0, 8, zero, 3 -> v\n\
+             \x20   add %v, %v -> w\n    store %p, 0, 8, %w\n    con 10 -> k\n    lt %w, %k -> c\n\
+             \x20   brt %c, small\n    sys 0, %w\n.ebb small(0)\n    halt\n",
+            Member::default(),
+        );
+        assembles(&s.text);
+        // con and load, two to wait, add and store, con lt and brt
+        let (main, _) = s.text.split_once("    f   brt").unwrap();
+        assert_eq!(main.matches("\n\n").count() - 1, 4, "{}", s.text);
     }
 
     #[test]

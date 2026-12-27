@@ -4,7 +4,7 @@
 .func main(0) -> 0
     a0  con 0x7f0000
 
-    m   load b0, 0, 8, zero, 3
+    m   load b1, 0, 8, zero, 3  ; the None below is b0 already
     a0  none
                                 ; b0=None b1=addr
 

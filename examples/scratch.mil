@@ -12,11 +12,9 @@
     a0  con 6
     a1  con 7
                                 ; belt: b0=7 b1=6
-
     m   spill s3, b0                ; stash 7; visible to fills from the next bundle
-    a0  add   b0, b1                ; 13
-                                ; belt: b0=13 b1=7 b2=6
 
+    a0  add   b0, b1                ; 13
     m   fill  s3                    ; latency 3: retires at the end of +2
                                 ; belt: b0=13 b1=7 b2=6
 
@@ -30,7 +28,5 @@
 
     a0  nop
 
-    a0  nop
-                                ; belt: b0=91 ...
-
+                                ; the product lands: b0=91 ...
     f   sys 0                       ; exit(91)

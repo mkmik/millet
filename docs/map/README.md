@@ -28,7 +28,7 @@ In comments, commit messages and docs, refer to a component as
 | NaR and None | the same | `data/metadata` |
 | Loads with a declared delay | the same, but a load misses stores made during its delay. Decided: take the Mill's rule, where it sees them | `isa/latency`, `mem/load-as-landing` |
 | Retire stations: other work goes on during a cache miss | the same for one miss at a time | `mem/retire-stations` |
-| Phasing: operations of one bundle use each other's results | no operation sees its own bundle's results | `isa/phasing` |
+| Phasing: operations of one bundle use each other's results | the same for constants, computations, stores and branches; not for `fill`, `pick`, and a store of what a call returns | `isa/phasing` |
 | Loops whose iterations overlap, without extra code | the same, in loops written by hand | `loops/pipelined` |
 | Branches that reorder the belt | `conform` or `rescue` in the bundle before | `loops/carrying-branch` |
 | Width and vectors in the value's tag | every value is 64 bits | `data/width`, `data/vectors` |

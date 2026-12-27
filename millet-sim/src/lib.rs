@@ -1,9 +1,10 @@
 //! millet-sim — a bundle-accurate, deterministic Millet simulator.
 //!
-//! One bundle per cycle, never stalls. All operand reads observe the belt as
-//! it exists at bundle entry; all drops happen at bundle end in
-//! (issuing bundle, slot) order; `conform`/`rescue` rewrite the post-drop
-//! belt last (PRD §3.1, §5.3, §7.2).
+//! One bundle per cycle, never stalls. Results drop at bundle end in (issuing
+//! bundle, slot) order. ALU ops and loads read the belt before the bundle with
+//! the bundle's own constants on it; stores, spills and slot F read it after
+//! the drops (`docs/ISA.md`, "Phases"). `conform`/`rescue` rewrite the belt
+//! last (PRD §3.1, §5.3, §7.2).
 //!
 //! Every belt and scratchpad value carries its metadata tag (PRD §8.6): a
 //! failed operation drops a NaR rather than stopping the machine, and the
@@ -134,6 +135,44 @@ impl Frame {
             self.belt[i] = Value::NONE;
         }
         self.live &= mask(k);
+    }
+}
+
+/// The belt as the ops of one phase see it.
+struct View {
+    belt: Vec<Value>,
+    /// As `Frame::prov` and `Frame::region_drops`.
+    prov: Vec<u32>,
+    drops: usize,
+}
+
+impl View {
+    fn of(f: &Frame) -> View {
+        View {
+            belt: f.belt.clone(),
+            prov: f.prov.clone(),
+            drops: f.region_drops,
+        }
+    }
+    fn push(&mut self, v: Value, id: u32) {
+        self.belt.rotate_right(1);
+        self.belt[0] = v;
+        self.prov.rotate_right(1);
+        self.prov[0] = id;
+        self.drops += 1;
+    }
+    /// What each operand of `op` came from, for `ilp`.
+    fn deps(&self, op: &Op) -> Vec<Dep> {
+        let read = match op {
+            Op::Conform(list) => list.clone(),
+            Op::Rescue(m) => (0..16).filter(|i| m >> i & 1 != 0).collect(),
+            _ => op.belt_reads(),
+        };
+        let dep = |&p: &u8| Dep {
+            id: self.prov[p as usize],
+            pos: (p as usize).saturating_sub(self.drops) as u8,
+        };
+        read.iter().map(dep).collect()
     }
 }
 
@@ -320,14 +359,6 @@ impl<'a> Machine<'a> {
             f.region = self.regions;
             f.region_drops = 0;
         }
-        // What each position held at entry, as `ilp` dependences.
-        let dep = |f: &Frame, p: u8| Dep {
-            id: f.prov[p as usize],
-            pos: (p as usize).saturating_sub(f.region_drops) as u8,
-        };
-        let deps_of = |f: &Frame, op: &Op| -> Vec<Dep> {
-            op.belt_reads().iter().map(|&p| dep(f, p)).collect()
-        };
         let entry_belt = self.frames[depth].belt.clone();
         let live_in = self.frames[depth].live;
         self.points.push(TracePoint {
@@ -352,18 +383,34 @@ impl<'a> Machine<'a> {
             );
         }
 
-        let b = |p: u8| entry_belt[p as usize];
         let mut stores: Vec<(u64, u8, u64)> = Vec::new();
         let mut skipped: Vec<u64> = Vec::new();
         let mut spills: Vec<(usize, Value)> = Vec::new();
         let mut spill_deps: Vec<(usize, (Dep, u32))> = Vec::new();
         let mut retire: Option<(usize, Slot)> = None;
+        let mut drops: Vec<(Value, Slot, usize)> = Vec::new();
 
         // -- slots A0, A1, M -------------------------------------------------
-        for slot in [Slot::A0, Slot::A1, Slot::M] {
+        // In phases (PRD §5.3). First the constants. Then the ALU ops and a
+        // load, which read the entry belt with those constants on it. Then
+        // everything drops that lands at the end of this bundle, and a store or
+        // spill, like slot F after it, reads the belt as that left it.
+        let mut view = View::of(&self.frames[depth]);
+        let mut order = [Slot::A0, Slot::A1, Slot::M];
+        order.sort_by_key(|s| match &ops[s.index()] {
+            Some(op) if op.is_const() => 0,
+            Some(op) if op.is_writer() => 2,
+            _ => 1,
+        });
+        for slot in order {
             let Some(op) = ops[slot.index()].clone() else {
                 continue;
             };
+            if op.is_writer() {
+                self.land(depth, retire.take(), &mut drops);
+                view = View::of(&self.frames[depth]);
+            }
+            let b = |p: u8| view.belt[p as usize];
             self.stats.slot_ops[slot.index()] += 1;
             if self.opts.trace {
                 let line = format!("       {:<3} {}", slot.tag(), self.render(&op));
@@ -465,7 +512,7 @@ impl<'a> Machine<'a> {
                     Op::Fill { slot: s } => Some((ilp::SCRATCH + *s as u64 * 8, 8, false)),
                     _ => None,
                 };
-                let deps = deps_of(f, &op);
+                let deps = view.deps(&op);
                 // the id this op is about to get
                 let me = self.ilp_ops.len() as u32 + 1;
                 let (spill, alias) = match &op {
@@ -496,6 +543,9 @@ impl<'a> Machine<'a> {
                 id = self.ilp_ops.len() as u32;
             }
             if let Some(v) = val {
+                if op.is_const() {
+                    view.push(v, id);
+                }
                 let lat = op.latency().unwrap_or(1) as usize;
                 if let Some(room) = op.room() {
                     // no place left: it takes the oldest one's
@@ -518,8 +568,13 @@ impl<'a> Machine<'a> {
             }
         }
 
-        // Stores and spills take effect at the issuing bundle's end; nothing
-        // in this bundle can observe them (loads and fills sampled at issue).
+        self.land(depth, retire, &mut drops);
+        let view = View::of(&self.frames[depth]);
+        let b = |p: u8| view.belt[p as usize];
+
+        // Nothing in this bundle can observe its store or spill: it has no
+        // load or fill, and a callee has a scratchpad of its own. A callee does
+        // see the store.
         for (a, w, v) in &stores {
             let bytes = v.to_le_bytes();
             self.store_bytes(*a, &bytes[..*w as usize]);
@@ -567,7 +622,7 @@ impl<'a> Machine<'a> {
                     class: Class::F,
                     lat: 1,
                     drops: 0,
-                    deps: deps_of(f, op),
+                    deps: view.deps(op),
                     mem: None,
                     ctl,
                     spill: false,
@@ -724,60 +779,8 @@ impl<'a> Machine<'a> {
             }
         }
 
-        // -- retire ----------------------------------------------------------
-        let mut retiring: Vec<Pending> = Vec::new();
-        let f = &mut self.frames[depth];
-        let mut i = 0;
-        while i < f.pending.len() {
-            if f.pending[i].retire_at <= t {
-                retiring.push(f.pending.remove(i));
-            } else {
-                i += 1;
-            }
-        }
-        retiring.sort_by_key(|p| (p.issue, p.slot));
-        let mut drops: Vec<(Value, Slot, usize)> = Vec::new();
-        // `retire`: Nones for the results that did not come. The missing ones
-        // are the oldest, so theirs is the first place in the order of drops.
-        // (If more come than it says, it does nothing; mas rejects that.)
-        if let Some((n, slot)) = retire {
-            let old = retiring.iter().filter(|p| p.issue < t);
-            let landed: usize = old.map(|p| p.vals.len()).sum();
-            for _ in landed..n {
-                self.frames[depth].drop_value(Value::NONE, 0);
-                drops.push((Value::NONE, slot, 0));
-                if self.opts.trace {
-                    let line = format!("       drop <- None  (slot {} retire)", slot.tag());
-                    let _ = writeln!(self.log, "{line}");
-                }
-            }
-        }
-        for p in &retiring {
-            for v in &p.vals {
-                self.frames[depth].drop_value(*v, p.id);
-                drops.push((*v, p.slot, t - p.issue));
-                if self.opts.trace {
-                    let line = format!(
-                        "       drop <- {v}  (slot {} issued at {:+})",
-                        p.slot.tag(),
-                        p.issue as i64 - t as i64
-                    );
-                    let _ = writeln!(self.log, "{line}");
-                }
-            }
-        }
-
-        if fid != 0 {
-            let read: Vec<u8> = match &fop {
-                Some(Op::Conform(list)) => list.clone(),
-                Some(Op::Rescue(m)) => (0..16).filter(|i| m >> i & 1 != 0).collect(),
-                _ => Vec::new(),
-            };
-            let f = &self.frames[depth];
-            self.ilp_ops[fid as usize - 1]
-                .deps
-                .extend(read.iter().map(|&p| dep(f, p)));
-        }
+        // What the call or `sys` returned.
+        self.land(depth, None, &mut drops);
 
         // -- reshape (post-drop, applied last) --------------------------------
         match &fop {
@@ -957,6 +960,49 @@ impl<'a> Machine<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// Everything that lands at the end of the bundle being run drops, oldest
+    /// first. After slot F it is called again, for a call's results.
+    fn land(
+        &mut self,
+        depth: usize,
+        retire: Option<(usize, Slot)>,
+        drops: &mut Vec<(Value, Slot, usize)>,
+    ) {
+        let f = &mut self.frames[depth];
+        let t = f.time;
+        let mut retiring: Vec<Pending> = f.pending.extract_if(.., |p| p.retire_at <= t).collect();
+        retiring.sort_by_key(|p| (p.issue, p.slot));
+        // `retire`: Nones for the results that did not come. The missing ones
+        // are the oldest, so theirs is the first place in the order of drops.
+        // (If more come than it says, it does nothing; mas rejects that.)
+        if let Some((n, slot)) = retire {
+            let old = retiring.iter().filter(|p| p.issue < t);
+            let landed: usize = old.map(|p| p.vals.len()).sum();
+            for _ in landed..n {
+                self.frames[depth].drop_value(Value::NONE, 0);
+                drops.push((Value::NONE, slot, 0));
+                if self.opts.trace {
+                    let line = format!("       drop <- None  (slot {} retire)", slot.tag());
+                    let _ = writeln!(self.log, "{line}");
+                }
+            }
+        }
+        for p in &retiring {
+            for v in &p.vals {
+                self.frames[depth].drop_value(*v, p.id);
+                drops.push((*v, p.slot, t - p.issue));
+                if self.opts.trace {
+                    let line = format!(
+                        "       drop <- {v}  (slot {} issued at {:+})",
+                        p.slot.tag(),
+                        p.issue as i64 - t as i64
+                    );
+                    let _ = writeln!(self.log, "{line}");
+                }
+            }
+        }
     }
 
     fn render(&self, op: &Op) -> String {

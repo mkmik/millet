@@ -13,7 +13,8 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
     typedef struct packed {
         logic        own, call, back;    // write this bundle; remember it; write the caller's
         logic        ret;                // it returns, or tries to
-        logic        w0, w1, wm;         // the bundle's own results
+        logic        w0, w1, wm;         // its own results are written with it, and not before
+        logic        pre;                // not a bundle: the first two of three copies
         logic [15:0] pc, depth;
         logic [15:0] li, lo, lc;         // live before, after; the caller's, after
         logic [15:0][8:0] bo, bc;        // the belts, as register names
@@ -30,7 +31,7 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
 
     always_comb begin
         automatic logic ends = `C.step_done;
-        li = `C.ds == `C.D_RUN ? `C.el : li_q;
+        li = `C.ds == `C.D_RUN && !`C.sent ? `C.el : li_q;
         d = '0;
         d.pc    = 16'(`C.ir_pc);
         d.depth = 16'(`C.depth);
@@ -39,7 +40,8 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
         d.own   = `C.fin && !`C.fk_sys && !`C.fin_call || ends && `C.fk_sys;
         d.back  = `C.fin_ret && !`C.last || ends && `C.fk_ret;
         d.ret   = `C.fk_ret;
-        {d.wm, d.w1, d.w0} = `C.fin ? {`C.mres, `C.a1r, `C.a0r} : 3'd0;
+        d.pre   = `C.d_pre;
+        {d.wm, d.w1, d.w0} = `C.fin && !`C.sent ? {`C.mres, `C.a1r, `C.a0r} : 3'd0;
         d.lo    = ends ? `C.ml : `C.shap;
         d.lc    = ends ? `C.ml : `C.retl;
         for (int i = 0; i < 16; i++) begin
@@ -50,14 +52,10 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
 
     // A return's copies may go to registers the dying frame still names. What
     // was in them, for the copies made in clocks of their own before the rest.
-    struct packed { logic v0, v1; logic [5:0] t0, t1; logic [65:0] o0, o1; } was1, was2;
-    always @(posedge clk) begin
-        if (z.own || z.call || z.back) {was1.v0, was1.v1, was2.v0, was2.v1} <= '0;
-        else if (`C.z_we0 || `C.z_we1) begin
-            was1 <= {`C.z_we0, `C.z_we1, `C.z_t0, `C.z_t1, `C.rf0[`C.z_t0], `C.rf1[`C.z_t1]};
-            was2 <= was1;
-        end
-    end
+    struct packed { logic v; logic [5:0] t0, t1; logic [65:0] o0, o1; } was;
+    always @(posedge clk)
+        if (z.pre) was <= {1'b1, `C.z_t0, `C.z_t1, `C.rf0[`C.z_t0], `C.rf1[`C.z_t1]};
+        else if (z.own || z.call || z.back) was.v <= 0;
 
     // What a name stands for, while the results of the record in Z are being
     // written: `own` picks the bundle's own ones, otherwise what it copied.
@@ -65,12 +63,8 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
         if (!n[8]) return {2'd1, 64'd0};
         if (own && n[7:0] == {2'd0, `C.z_t0} && z.w0) return `C.zr0;
         if (own && n[7:0] == {2'd1, `C.z_t1} && z.w1) return `C.zr1;
-        if (own && z.ret) begin
-            if (was2.v0 && n[7:0] == {2'd0, was2.t0}) return was2.o0;
-            if (was2.v1 && n[7:0] == {2'd1, was2.t1}) return was2.o1;
-            if (was1.v0 && n[7:0] == {2'd0, was1.t0}) return was1.o0;
-            if (was1.v1 && n[7:0] == {2'd1, was1.t1}) return was1.o1;
-        end
+        if (own && z.ret && was.v && n[7:0] == {2'd0, was.t0}) return was.o0;
+        if (own && z.ret && was.v && n[7:0] == {2'd1, was.t1}) return was.o1;
         case (n[7:6])
             2'd0: return n[5:0] == `C.z_t0 && !own && `C.z_we0 ? `C.zr0 : `C.rf0[n[5:0]];
             2'd1: return n[5:0] == `C.z_t1 && !own && `C.z_we1 ? `C.zr1 : `C.rf1[n[5:0]];
@@ -125,20 +119,21 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
         if (`C.flush) why = "mispredicted branch";
         else if (`C.fin) why = "a bundle";
         else if (`C.ds == `C.D_BOOT || `C.ds == `C.D_HALT || `C.ds == `C.D_DONE) why = "start and stop";
-        else if (`C.lr_bg && `C.bg_act && `C.ds inside {`C.D_RUN, `C.D_HELD, `C.D_LRX}) why = "a load from the DRAM";
+        else if (`C.lr_bg && `C.bg_act && `C.ds inside {`C.D_RUN, `C.D_LRX}) why = "a load from the DRAM";
         else if (`C.ds != `C.D_RUN)
-            why = `C.ds inside {`C.D_RTC, `C.D_RTP} || `C.ds == `C.D_HELD && `C.ir_rt ? "missing results (retire)"
-                : `C.ds inside {`C.D_HELD, `C.D_LRX, `C.D_LRN} ? "several old results at once, or a division"
+            why = `C.ds inside {`C.D_RTC, `C.D_RTP} ? "missing results (retire)"
+                : `C.ds inside {`C.D_LRX, `C.D_LRN} ? "several old results at once, or a division"
                 : `C.ds inside {`C.D_SPILL, `C.D_SPILL1, `C.D_SPILL2, `C.D_SPILL3, `C.D_ROOM} ? "spill"
                 : `C.ds == `C.D_CALLI ? "calli"
                 : `C.fk_ret ? "slow return" : "sys";
         else if (!`C.ir_v) why = `C.f_v ? "fetch: redirect" : "fetch: nothing there yet";
-        else if (`C.d_pre) why = "copies that do not fit the bundle";
-        else if (`C.d_rd) why = "calli, sys";
+        else if (`C.d_rd) why = "calli";
+        else if (`C.d_pre || `C.d_send && 32'(`C.ir_n) > 32'(!`C.a0r) + 32'(!`C.a1r) + 32'(`C.ir_n == 3)) why = "copies that do not fit the bundle";
         else if (`C.d_slow) why = "slow return";
         else if (`C.fk_call && `C.tight) why = "spill";
         else if (`C.d_held && `C.ir_rt) why = "missing results (retire)";
         else if (`C.d_held) why = "several old results at once, or a division";
+        else if (`C.d_send) why = "an address or a copy of what lands in the bundle";
         else if ((`C.ir_dv || `C.lr_dv) && `C.div_act) why = "a division";
         else if (`C.jam) why = "a late result needs its slot";
         else if (`C.no_reg) why = "no free register";
