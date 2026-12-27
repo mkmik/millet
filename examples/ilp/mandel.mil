@@ -132,12 +132,13 @@
     m   spill s13, %z
 
     m   spill s14, %z
-    f   conform %z, %z, %z, %z, %z
+    f   conform %z, %z, %z, %z, %z, %z
 
-.ebb it(x0, y0, i, cnt0, x1)
+.ebb it(x0, y0, cnt0, x1, _, i)
     a0  mul %x0, %x0 -> xx0             ; pixel 0
     a1  mul %y0, %y0 -> yy0
     m   spill s6, %i
+    f   rescue 0x2f
 
     a0  mul %x0, %y0 -> xy0
     a1  con F -> f
@@ -181,7 +182,7 @@
     a0  add %cnt0, %ok0 -> ncnt0
     a1  mul %x1, %y1 -> xy1
     m   spill s9, %ncnt0
-    f   rescue 0xef7
+    f   rescue 0x26f7
 
     a0  sar %xx1, %f -> xs1
     a1  eq %cnt1, %i -> al1             ; still inside on every iteration so far
@@ -228,80 +229,81 @@
     f   rescue 0x1ffb
 
     a0  sar %yy2, %f -> ys2
-    m   spill s12, %ny2
+    m   fill s13 -> y3
     f   rescue 0x3bf7
 
     a0  sub %xs2, %ys2 -> d2
     a1  add %xs2, %ys2 -> mag2
-    m   fill s13 -> y3
-    f   rescue 0xbf2f
+    m   fill s14 -> cnt3
+    f   rescue 0xf96f
 
     a0  add %d2, %cx2 -> nx2
     a1  lt %mag2, %lim -> in2
     m   spill s6, %nx2
-    f   rescue 0x3ff3
+    f   rescue 0x7fc7
 
     a0  eq %cnt2, %i -> al2             ; still inside on every iteration so far
-    a1  sar %xx3, %f -> xs3
-    m   fill s14 -> cnt3
-    f   rescue 0x7f8f
-
-    a0  and %al2, %in2 -> ok2
     a1  mul %y3, %y3 -> yy3
     m   fill s9 -> ncnt0
-    f   rescue 0x1feb
+    f   rescue 0x37f7
+
+    a0  and %al2, %in2 -> ok2
+    a1  mul %x3, %y3 -> xy3
+    m   fill s11 -> ncnt1
+    f   rescue 0x1be5
 
     a0  add %cnt2, %ok2 -> ncnt2
-    a1  mul %x3, %y3 -> xy3
-    f   rescue 0x1bab
-
-    a0  eq %cnt3, %i -> al3             ; still inside on every iteration so far
-    a1  con F1 -> f1
+    a1  sar %xx3, %f -> xs3
     m   fill s5 -> cx3
-    f   rescue 0x1eff
+    f   rescue 0x1daf
 
     a0  sar %yy3, %f -> ys3
-    f   rescue 0x1fdf
+    a1  eq %cnt3, %i -> al3             ; still inside on every iteration so far
+    m   fill s1 -> cy
+    f   rescue 0x1f7f
 
     a0  sar %xy3, %f1 -> xys3
-    a1  sub %xs3, %ys3 -> d3
-    f   rescue 0x3fcf
+    f   rescue 0x1fdf
 
-    a0  add %d3, %cx3 -> nx3
-    a1  add %xys3, %cy -> ny3
-    m   fill s11 -> ncnt1
+    f   rescue 0x1eff
+
+    a0  add %xys3, %cy -> ny3
+    a1  add %xs3, %ys3 -> mag3
     f   rescue 0x3ff3
 
-    a0  add %xs3, %ys3 -> mag3
+    a0  sub %xs3, %ys3 -> d3
     a1  con LIM -> lim
-    f   rescue 0x3bdf
+    f   rescue 0x3ebf
 
-    a0  lt %mag3, %lim -> in3
-    a1  con 1 -> one
-    f   rescue 0x5f6f
+    a0  add %d3, %cx3 -> nx3
+    a1  lt %mag3, %lim -> in3
+    m   fill s9 -> ncnt0
+    f   rescue 0x3fe7
 
     a0  and %al3, %in3 -> ok3
-    a1  add %i, %one -> i1
-    f   rescue 0x2ef7
+    a1  con 1 -> one
+    f   rescue 0x3f7b
 
     a0  add %cnt3, %ok3 -> ncnt3
-    a1  con MAXIT -> mx
-    f   rescue 0x17f7
+    a1  add %i, %one -> i1
+    f   rescue 0x67ef
 
-    a0  lt %i1, %mx -> more
-    a1  con RAMP -> ramp
+    a0  con MAXIT -> mx
+    a1  lt %i1, %mx -> more
     f   brt %more, it_to_it
 
-    a0  add %ramp, %ncnt0 -> at         ; pixel 0
-    a1  add %ramp, %ncnt1 -> at_2       ; pixel 1
-    f   rescue 0x2027
+    a0  con RAMP -> ramp
+    a1  add %ramp, %ncnt0 -> at         ; pixel 0
+    f   rescue 0x3023
 
-    a0  add %ramp, %ncnt2 -> at_3       ; pixel 2
-    a1  add %ramp, %ncnt3 -> at_4       ; pixel 3
+    a0  add %ramp, %ncnt1 -> at_2       ; pixel 1
+    a1  add %ramp, %ncnt2 -> at_3       ; pixel 2
     m   load %at, 0, 1, zero, 3 -> ch
-    f   rescue 0x7
+    f   rescue 0x1b
 
+    a0  add %ramp, %ncnt3 -> at_4       ; pixel 3
     m   fill s2 -> ptr
+    f   rescue 0x7
 
     a0  nop
 
@@ -332,29 +334,27 @@
     m   store %ptr, 3, 1, %ch_4
     f   retn
 
-.ebb it_to_it(ramp, _, mx, ncnt3, i1, one, ncnt1, lim, ny3, nx3, ncnt0, ncnt2, nx1)
+.ebb it_to_it(_, mx, i1, ncnt3, ncnt0, one, nx3, lim, ny3, cx3, ncnt1, ncnt2, ny2, nx1)
     m   fill s10 -> ny1
-    f   rescue 0x1f58
+    f   rescue 0x3d5c
 
     m   fill s6 -> nx2
-
-    m   fill s12 -> ny2
 
     m   fill s7 -> nx0
 
     m   fill s8 -> ny0
 
     m   spill s7, %ny1
-    f   rescue 0xff7
+    f   rescue 0xffb
 
     m   spill s8, %ncnt1
-    f   rescue 0xfbf
+    f   rescue 0xeff
 
     m   spill s9, %nx2
-    f   rescue 0x7f7
+    f   rescue 0x7fb
 
     m   spill s10, %ny2
-    f   rescue 0x3fb
+    f   rescue 0x2ff
 
     m   spill s11, %ncnt2
     f   rescue 0x17f
@@ -363,10 +363,10 @@
     f   rescue 0xdf
 
     m   spill s13, %ny3
-    f   rescue 0x6f
+    f   rescue 0x5f
 
     m   spill s14, %ncnt3
-    f   conform %nx0, %ny0, %i1, %ncnt0, %nx1
+    f   conform %nx0, %ny0, %ncnt0, %nx1, %ny0, %i1
 
     f   br it
 

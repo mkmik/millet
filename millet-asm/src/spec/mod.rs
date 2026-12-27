@@ -1117,6 +1117,19 @@ mod tests {
         assert!(!s.contains("spill"), "{s}");
     }
 
+    /// This is for the time it takes: with twice as many it was four times as
+    /// long, and this many took minutes.
+    #[test]
+    fn a_long_ebb() {
+        let mut s = ".func main(0) -> 0\n    con 0x4000 -> p\n    con 0x8000 -> q\n".to_string();
+        for i in 0..4000 {
+            let at = i % 100 * 8;
+            s += &format!("    load %p, {at}, 8, zero, 3 -> x\n    store %q, {at}, 8, %x\n");
+        }
+        let s = spec(&(s + "    halt\n"), M);
+        assert!(s.ebbs[0].1 < 8010, "{} bundles", s.ebbs[0].1);
+    }
+
     #[test]
     fn the_address_of_an_ebb_that_has_no_bundles() {
         let s = "

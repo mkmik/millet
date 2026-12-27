@@ -32,6 +32,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::ops::RangeFrom;
 
 use crate::asm::{parse_imm, parse_string, split_commas, split_first_word, strip_comment};
 
@@ -325,14 +326,14 @@ fn read(
             ".def" => {} // see `define`
             ".align" => {
                 let (name, n) = split_first_word(rest);
-                aligns.insert(name, number(n, 1, defs).map_err(err)?);
+                aligns.insert(name, number(n, 1.., 1, defs).map_err(err)?);
             }
             ".weak" => {
                 weak.insert((file, rest.into()));
             }
             ".init" => {
                 let (name, order) = split_first_word(rest);
-                let order = number(order, i64::MAX, defs).map_err(err)?;
+                let order = number(order, 0.., i64::MAX, defs).map_err(err)?;
                 inits.push((order, file, name.into()));
             }
             ".func" | ".data" | ".alias" => {
@@ -347,7 +348,7 @@ fn read(
                     }
                     Some(r) => {
                         let (name, n) = split_first_word(r);
-                        (name, number(n, 1, defs).map_err(err)?)
+                        (name, number(n, 1.., 1, defs).map_err(err)?)
                     }
                     None => return Err(err("the linker places the data: `.data @name 8`".into())),
                 };
@@ -405,12 +406,17 @@ fn define(line: &str, defs: &mut HashMap<String, i64>) -> Result<(), String> {
 }
 
 /// The number at the end of a line, or `none` if there is nothing.
-fn number(s: &str, none: i64, defs: &HashMap<String, i64>) -> Result<i64, String> {
+fn number(
+    s: &str,
+    can_be: RangeFrom<i64>,
+    none: i64,
+    defs: &HashMap<String, i64>,
+) -> Result<i64, String> {
     match s.trim() {
         "" => Ok(none),
         s => {
-            let n = parse_imm(s, defs).filter(|&n| n > 0);
-            n.ok_or(format!("`{s}` is not a number above 0"))
+            let n = parse_imm(s, defs).filter(|n| can_be.contains(n));
+            n.ok_or(format!("`{s}` is not a number from {} on", can_be.start))
         }
     }
 }
@@ -512,7 +518,7 @@ mod tests {
     .u64 @text+1, @f
 .data @spare 8
     .u64 @nowhere
-.init before
+.init before 0
 .func before(0) -> 0
     retn
 .func main(argc, argv) -> 1
@@ -598,7 +604,7 @@ mod tests {
         let e = run(&[main, &other(3), &other(4)]).unwrap_err();
         assert!(e.contains("2.gm:2: `N` has another value"), "{e}");
         let e = run(&[main, &other(3).replace("@d SIZE", "@d SIZES")]).unwrap_err();
-        assert_eq!(e, "1.gm:4: `SIZES` is not a number above 0");
+        assert_eq!(e, "1.gm:4: `SIZES` is not a number from 1 on");
     }
 
     #[test]

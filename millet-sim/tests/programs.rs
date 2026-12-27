@@ -179,7 +179,7 @@ fn estimated_clocks_are_close_to_the_hardware() {
     for (name, hw) in [
         ("fib", 121_561),
         ("ilp/life", 47_013),
-        ("ilp/mandel", 638_764),
+        ("ilp/mandel", 602_284),
     ] {
         let img = millet_asm::load(examples_dir().join(format!("{name}.mil")).to_str().unwrap());
         let r = run_capture(&img.unwrap(), Options::default());

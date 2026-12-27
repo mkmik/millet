@@ -47,7 +47,7 @@ on = "/mem/ram"
 why = "Loads and stores"
 +++
 
-Clocks per bundle: `fib` 1.85, `life` 1.15, `mandel` 1.05. `fib` was at 1.12
+Clocks per bundle: `fib` 1.85, `life` 1.15, `mandel` 1.03. `fib` was at 1.12
 before t8y:/isa/phasing, but then it needed 2.7 times as many bundles. The aim is to be
 faster than the open486 core. The estimate says yes, but clearly only for
 `life`, and nobody has run that core to check. t8y:/tools/bench has measured times

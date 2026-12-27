@@ -280,6 +280,9 @@ impl<'a> Scheduler<'a> {
                 if let Some(c) = call {
                     self.link(c, i, 1);
                 }
+                // those further back are done when the window gets here
+                loads.retain(|&l| l + WINDOW > i);
+                stores.retain(|&s| s + WINDOW > i);
                 for &s in &stores {
                     if self.overlap(s, i) {
                         self.link(s, i, 1);
@@ -560,10 +563,21 @@ impl<'a> Scheduler<'a> {
         }
     }
 
-    /// The next use of a value, and who that is.
+    /// Who still needs it. Of those after the window it is only the first one.
+    fn waiting(&self, v: Val) -> impl Iterator<Item = usize> {
+        let users = &self.users[v];
+        let first = users.partition_point(|&i| i < self.window.start);
+        let end = users.partition_point(|&i| i < self.window.end) + 1;
+        let users = users[first..end.min(users.len())].iter().copied();
+        users.filter(|&i| !self.nodes[i].done)
+    }
+
+    /// When a value is used next.
     fn next_use(&self, v: Val) -> usize {
-        let users = self.users[v].iter().filter(|&&i| !self.nodes[i].done);
-        users.map(|&i| self.start(i)).min().unwrap_or(NEVER)
+        self.waiting(v)
+            .map(|i| self.start(i))
+            .min()
+            .unwrap_or(NEVER)
     }
 
     /// When node `i` can go at the earliest.
@@ -898,7 +912,12 @@ impl<'a> Scheduler<'a> {
                 if done {
                     break;
                 }
-                if self.make_room(t + 5, Some(i)) {
+                // Two values must not take each other's place all the time.
+                let after = match fill {
+                    Some(_) if !self.wish.is_empty() => self.start(i),
+                    _ => 0,
+                };
+                if self.make_room(after.max(t + 5), Some(i)) {
                     done = match fill {
                         None => self.try_issue(i),
                         Some(v) => self.fill(v),
@@ -918,8 +937,7 @@ impl<'a> Scheduler<'a> {
         // It must not keep a way out waiting that does not need it. One that is
         // `careful` only fills what comes next.
         if let Some(x) = self.next_exit().filter(|_| !self.how.careful) {
-            let due = |&i: &usize| !self.nodes[i].done && self.is_due(i);
-            if !self.users[v].iter().any(due) && self.now + 2 > self.start(x) {
+            if !self.waiting(v).any(|i| self.is_due(i)) && self.now + 2 > self.start(x) {
                 return false;
             }
         }

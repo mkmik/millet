@@ -71,6 +71,15 @@ NOINLINE static long vla(int n) {
 	}
 	return sum;
 }
+// The function for `%` gets a part of its arguments on the stack, too.
+NOINLINE static long divide(int n, u128 x) {
+	for (int i = 1; i < n; i++) {
+		char a[i * 9];
+		fill(a, i);
+		x = x * a[i / 2] + x % (x >> 70 | i);
+	}
+	return x ^ x >> 64;
+}
 NOINLINE static int aligned(int n) {
 	_Alignas(128) char a[100];
 	_Alignas(64) long b[3];
@@ -278,7 +287,7 @@ int main(void) {
 		more[i] = i * 2654435761u;
 	printf("crowd %u %u\n", crowd(1, 10, more), crowd(12345, 7, more));
 	printf("guarded %u %u\n", guarded(100, 7, 9, more, (volatile int[10]){1, 0, 1, 1, 1}), guarded(100, 0, 9, more, (volatile int[10]){0}));
-	printf("vla %ld %ld %d\n", vla(40), nest(20), aligned(1));
+	printf("vla %ld %ld %d %lx\n", vla(40), nest(20), aligned(1), divide(50, (u128)77 << 90));
 
 	struct two t = pointer(14);
 	struct three s = three((struct three){1, 2, 3}, t.b);

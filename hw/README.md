@@ -256,9 +256,9 @@ design has not run on a board yet. If it misbehaves there,
 |---|---|---|---|---|
 | `examples/fib.mil` (recursive calls) | 65,727 | 153,291 | 121,561 | 2.4 ms |
 | `examples/ilp/life.mil` | 40,910 | 118,947 | 47,013 | 0.9 ms |
-| `examples/ilp/mandel.mil` | 608,789 | 1,856,217 | 638,764 | 12.8 ms |
+| `examples/ilp/mandel.mil` | 584,597 | 1,796,313 | 602,284 | 12.0 ms |
 
-`life` and `mandel` have enough to do for two ALUs, and finish 2.5 and 2.9
+`life` and `mandel` have enough to do for two ALUs, and finish 2.5 and 3.0
 operations per clock. 1.7 and 1.4 of them are the program's own. The others,
 `rescue`, `spill` and `fill`, keep its values within reach. The times leave out
 the serial port, which sends a character in 87 µs.

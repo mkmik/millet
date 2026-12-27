@@ -27,7 +27,7 @@ Bundles for one pass of the inner loop with 16 belt positions
 
 | member | life | mandel |
 |---|---|---|
-| 2 ALU + 1 memory (today) | 42 | 49 |
+| 2 ALU + 1 memory (today) | 42 | 48 |
 | 3 ALU + 2 memory | 31 | 37 |
 | 4 ALU + 2 memory | 27 | 37 |
 

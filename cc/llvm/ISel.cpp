@@ -118,6 +118,13 @@ SDValue MilletLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
   auto GetSP = [&](SDValue Chain) {
     return DAG.getNode(MilletISD::GETSP, DL, {MVT::i64, MVT::Other}, Chain);
   };
+  // Not between a call and the arguments that it has on the stack. LLVM keeps
+  // what looks like two calls apart.
+  auto SetSP = [&](SDValue Chain, SDValue To) {
+    Chain = DAG.getCALLSEQ_START(Chain, 0, 0, DL);
+    Chain = DAG.getNode(MilletISD::SETSP, DL, MVT::Other, Chain, To);
+    return DAG.getCALLSEQ_END(Chain, 0, 0, SDValue(), DL);
+  };
   switch (Op.getOpcode()) {
   case ISD::GlobalAddress:
   case ISD::GlobalTLSAddress: { // there is one thread
@@ -147,15 +154,12 @@ SDValue MilletLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
     P = DAG.getNode(ISD::AND, DL, MVT::i64, P,
                     DAG.getSignedConstant(-Al, DL, MVT::i64));
     SDValue New = DAG.getNode(ISD::SUB, DL, MVT::i64, P, Out);
-    SDValue Chain =
-        DAG.getNode(MilletISD::SETSP, DL, MVT::Other, SP.getValue(1), New);
-    return DAG.getMergeValues({P, Chain}, DL);
+    return DAG.getMergeValues({P, SetSP(SP.getValue(1), New)}, DL);
   }
   case ISD::STACKSAVE:
     return GetSP(Op.getOperand(0));
   case ISD::STACKRESTORE:
-    return DAG.getNode(MilletISD::SETSP, DL, MVT::Other, Op.getOperand(0),
-                       Op.getOperand(1));
+    return SetSP(Op.getOperand(0), Op.getOperand(1));
   }
   // LLVM asks for some operations even though nobody said they are there
   reportFatalUsageError(Twine(Op->getOperationName(&DAG)) +
