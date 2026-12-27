@@ -9,7 +9,10 @@
 //! change it.
 //!
 //! `mspec` uses it, too: if a function has more values than the scratchpad has
-//! room for, some of them wait here.
+//! room for, some of them wait here. Memory cannot hold a None or a NaR, the
+//! scratchpad can. So in such a function every load and division must be one
+//! that is meant to work: one that fails is a fault, also if nobody looks at
+//! its result.
 
 use std::collections::HashMap;
 
@@ -117,6 +120,14 @@ impl Func {
         if self.stack.is_none() {
             return Err(format!(
                 "{TOO_MANY}, and no `.def __sp` says where a stack is"
+            ));
+        }
+        let mut ops = self.ebbs.iter().flat_map(|e| &e.ops);
+        let mut cons = self.vals.iter().filter_map(|v| v.con.as_ref());
+        if ops.any(|o| o.is("isnar") || o.is("isnone")) || cons.any(|c| c.text.starts_with("none"))
+        {
+            return Err(format!(
+                "{TOO_MANY}, and memory cannot hold a None or a NaR"
             ));
         }
         if flow::ways_in(&self.ebbs)[0] > 1 {

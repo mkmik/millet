@@ -53,7 +53,7 @@ Inputs can also be `.ll` and `.bc` files. That is how other languages get in,
 if their compiler can write LLVM's language for this target:
 
 ```
-clang++ --target=riscv64 -march=rv64im -mabi=lp64 -O2 -fno-exceptions -fno-rtti \
+clang++ --target=riscv64 -march=rv64ima -mabi=lp64 -O2 -fno-exceptions -fno-rtti \
 	-S -emit-llvm -o x.ll x.cc
 cc/mcc -o x.mimg x.ll
 ```

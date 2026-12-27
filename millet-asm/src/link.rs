@@ -11,7 +11,9 @@
 //! - `.local name`: other files do not see this one, and may have their own.
 //! - `.weak name`: if another file defines this one, too, that one counts. If
 //!   none does, its address is 0.
-//! - `.init name`: this function runs before `main`.
+//! - `.alias name other`: one more name for something in this file.
+//! - `.init name 101`: this function runs before `main`. Those with lower
+//!   numbers run first, and those without one last.
 //!
 //! What `main` and those do not refer to, directly or not, is left out. If the
 //! program defines something that the library has, too, its own one counts, also
@@ -49,6 +51,8 @@ struct Object {
     local: bool,
     weak: bool,
     is_func: bool,
+    /// It is only another name for this.
+    alias: Option<String>,
     /// Without the `.data` line.
     text: Vec<String>,
     align: i64,
@@ -59,11 +63,13 @@ struct Object {
 /// library.
 pub fn link(files: &[(String, String)], library: usize) -> Result<String, String> {
     let mut all: Vec<Object> = Vec::new();
-    let mut roots: Vec<(usize, String)> = Vec::new();
+    let mut inits: Vec<(i64, usize, String)> = Vec::new();
     let mut weak: HashSet<(usize, String)> = HashSet::new();
     for (file, (path, src)) in files.iter().enumerate() {
-        read(file, src, &mut all, &mut roots, &mut weak).map_err(|e| format!("{path}:{e}"))?;
+        read(file, src, &mut all, &mut inits, &mut weak).map_err(|e| format!("{path}:{e}"))?;
     }
+    inits.sort_by_key(|i| i.0);
+    let mut roots: Vec<_> = inits.into_iter().map(|i| (i.1, i.2)).collect();
 
     // who sees what
     let mut seen: HashMap<(Option<usize>, &str), usize> = HashMap::new();
@@ -71,10 +77,12 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
         let mut twice = seen.insert((Some(o.file), &o.name), i);
         if !o.local {
             let first = seen.entry((None, &o.name)).or_insert(i);
-            if *first != i && o.file < library && !o.weak {
-                match all[*first].weak {
-                    true => *first = i,
-                    false => twice = twice.or(Some(*first)),
+            let old = &all[*first];
+            if *first != i && !o.weak && (o.file < library || old.file >= library) {
+                if old.weak {
+                    *first = i;
+                } else if o.file < library {
+                    twice = twice.or(Some(*first));
                 }
             }
         }
@@ -83,9 +91,20 @@ pub fn link(files: &[(String, String)], library: usize) -> Result<String, String
             return Err(format!("`{}` is defined in {a} and in {b}", o.name));
         }
     }
-    let find = |file: usize, name: &str| {
+    let look = |file: usize, name: &str| {
         let own = seen.get(&(Some(file), name)).filter(|&&i| all[i].local);
         own.or_else(|| seen.get(&(None, name))).copied()
+    };
+    let find = |file: usize, name: &str| {
+        let mut i = look(file, name)?;
+        // an alias can lead to another one, but not back to itself
+        for _ in &all {
+            let Some(to) = &all[i].alias else {
+                return Some(i);
+            };
+            i = look(all[i].file, to)?;
+        }
+        None
     };
 
     // what the program needs
@@ -237,7 +256,7 @@ fn read(
     file: usize,
     src: &str,
     all: &mut Vec<Object>,
-    inits: &mut Vec<(usize, String)>,
+    inits: &mut Vec<(i64, usize, String)>,
     weak: &mut HashSet<(usize, String)>,
 ) -> Result<(), String> {
     let first = all.len();
@@ -254,11 +273,21 @@ fn read(
             ".weak" => {
                 weak.insert((file, rest.into()));
             }
-            ".init" => inits.push((file, rest.into())),
-            ".func" | ".data" => {
+            ".init" => {
+                let (name, order) = split_first_word(rest);
+                let order = parse_imm(order, &HashMap::new()).unwrap_or(i64::MAX);
+                inits.push((order, file, name.into()));
+            }
+            ".func" | ".data" | ".alias" => {
                 let is_func = word == ".func";
+                let mut alias = None;
                 let (name, align) = match rest.strip_prefix('@') {
                     _ if is_func => (rest.split('(').next().unwrap(), 1),
+                    _ if word == ".alias" => {
+                        let (name, to) = split_first_word(rest);
+                        alias = Some(to.trim().to_string());
+                        (name, 1)
+                    }
                     Some(r) => {
                         let (name, n) = split_first_word(r);
                         (
@@ -276,6 +305,7 @@ fn read(
                     local: false,
                     weak: false,
                     is_func,
+                    alias,
                     text: if is_func {
                         vec![raw.into()]
                     } else {

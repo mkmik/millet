@@ -26,7 +26,7 @@ constexpr unsigned MaxArgs = 3;
 
 struct MilletFunctionInfo : MachineFunctionInfo {
   unsigned Args = 0;    // that arrive on the belt
-  unsigned Results = 1; // see Lowering::LowerReturn
+  unsigned Results = 1; // see LowerFormalArguments
   int VarArgs = 0;      // the frame index of the first one after the `...`
 
   MilletFunctionInfo(const Function &, const TargetSubtargetInfo *) {}

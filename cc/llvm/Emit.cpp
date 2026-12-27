@@ -36,11 +36,7 @@ std::string label(StringRef Name) {
   return S;
 }
 
-// The name of what this stands for in the end.
 std::string label(const GlobalValue *G) {
-  if (auto *A = dyn_cast<GlobalAlias>(G))
-    if (auto *To = A->getAliaseeObject())
-      G = To;
   return label(G->getName()); // doInitialization() has given it one
 }
 
@@ -370,10 +366,19 @@ public:
     for (GlobalValue &G : M.global_values()) {
       if (!G.hasName())
         G.setName("unnamed");
-      if (G.hasLocalLinkage() && !isa<GlobalAlias>(G))
+    }
+    for (GlobalValue &G : M.global_values()) {
+      if (G.hasLocalLinkage())
         OS << ".local " << label(&G) << "\n";
       if (G.isWeakForLinker())
         OS << ".weak " << label(&G) << "\n";
+      if (auto *A = dyn_cast<GlobalAlias>(&G)) {
+        auto *To = dyn_cast<GlobalValue>(A->getAliasee()->stripPointerCasts());
+        if (!To)
+          reportFatalUsageError("an alias for a part of something is not "
+                                "supported on millet");
+        OS << ".alias " << label(A) << " " << label(To) << "\n";
+      }
     }
     constructors(M);
     return true;
@@ -405,85 +410,98 @@ public:
   }
 
 private:
+  // The data that is being printed: how many bytes there are so far, and how
+  // many zeros at their end are not printed yet.
+  uint64_t Pos = 0, Zeros = 0;
+
   void data(std::string Name, const Constant *Init, Align Al,
             const DataLayout &DL) {
     OS << "\n.data @" << Name << " " << Al.value() << "\n";
-    const uint64_t Size = DL.getTypeAllocSize(Init->getType());
-    uint64_t Zeros = 0; // not printed yet
-    auto Skip = [&] {
-      if (Zeros)
-        OS << "    .zero " << Zeros << "\n";
-      Zeros = 0;
-    };
-    if (auto *S = dyn_cast<ConstantDataSequential>(Init); S && S->isString(8)) {
+    Pos = Zeros = 0;
+    value(Name, Init, DL);
+    line(0);
+  }
+
+  // A line for the next Size bytes begins.
+  raw_ostream &line(uint64_t Size) {
+    if (Zeros)
+      OS << "    .zero " << Zeros << "\n";
+    Zeros = 0;
+    Pos += Size;
+    return OS;
+  }
+
+  void zeros(uint64_t N) {
+    Pos += N;
+    Zeros += N;
+  }
+
+  void value(StringRef Name, const Constant *C, const DataLayout &DL) {
+    const uint64_t Start = Pos, Size = DL.getTypeAllocSize(C->getType());
+    if (isa<ConstantFP, ConstantExpr>(C)) { // is it a number?
+      auto *Int = Type::getIntNTy(C->getContext(), Size * 8);
+      auto *N = ConstantFoldLoadFromConst(const_cast<Constant *>(C), Int, DL);
+      C = isa_and_nonnull<ConstantInt>(N) ? N : C;
+    }
+    if (C->isNullValue() || isa<UndefValue>(C)) {
+      zeros(Size);
+    } else if (auto *I = dyn_cast<ConstantInt>(C)) {
+      APInt V = I->getValue().zext(Size * 8);
+      for (uint64_t At = 0, Width; At < Size; At += Width) {
+        Width = bit_floor(std::min<uint64_t>(Size - At, 8));
+        line(Width) << "    .u" << Width * 8 << " 0x"
+                    << utohexstr(V.extractBitsAsZExtValue(Width * 8, At * 8),
+                                 true)
+                    << "\n";
+      }
+    } else if (auto *S = dyn_cast<ConstantDataSequential>(C)) {
+      if (!S->isString(8)) {
+        for (unsigned I = 0; I < S->getNumElements(); I++)
+          value(Name, S->getElementAsConstant(I), DL);
+        return;
+      }
       StringRef Str = S->getRawDataValues().rtrim('\0');
-      Zeros = Size - Str.size();
-      if (!Str.empty())
-        OS << "    .ascii \"";
+      line(Str.size()) << "    .ascii \"";
       for (unsigned char C : Str)
         if (isPrint(C) && C != '"' && C != '\\')
           OS << C;
         else
           OS << "\\x" << hexdigit(C >> 4, true) << hexdigit(C & 15, true);
-      if (!Str.empty())
-        OS << "\"\n";
-      Skip();
-      return;
-    }
-    if (Init->isNullValue()) {
-      Zeros = Size;
-      Skip();
-      return;
-    }
-    LLVMContext &Ctx = Init->getContext();
-    auto *C = const_cast<Constant *>(Init);
-    for (uint64_t At = 0, Width; At < Size; At += Width) {
-      Width = Size - At >= 8 ? 8 : 1;
-      APInt Off(64, At);
-      Constant *Word =
-          ConstantFoldLoadFromConst(C, Type::getIntNTy(Ctx, Width * 8), Off, DL);
-      if (Word && isa<ConstantInt, UndefValue>(Word)) {
-        auto *Int = dyn_cast<ConstantInt>(Word);
-        if (!Int || Int->isZero()) {
-          Zeros += Width;
-          continue;
-        }
-        Skip();
-        OS << (Width == 8 ? "    .u64 0x" : "    .u8 0x")
-           << utohexstr(Int->getZExtValue(), true) << "\n";
-        continue;
+      OS << "\"\n";
+      zeros(Size - Str.size());
+    } else if (isa<ConstantAggregate>(C)) {
+      auto *S = dyn_cast<StructType>(C->getType());
+      for (unsigned I = 0; I < C->getNumOperands(); I++) {
+        if (S) // there can be a gap
+          zeros(Start + DL.getStructLayout(S)->getElementOffset(I) - Pos);
+        value(Name, cast<Constant>(C->getOperand(I)), DL);
       }
+      zeros(Start + Size - Pos);
+    } else {
       GlobalValue *G;
       APInt Plus;
-      if (Width == 8)
-        Word = ConstantFoldLoadFromConst(C, PointerType::get(Ctx, 0), Off, DL);
-      if (!Word || !IsConstantOffsetFromGlobal(Word, G, Plus, DL))
-        reportFatalUsageError("the initial value of " + Twine(Name) +
+      if (Size != 8 ||
+          !IsConstantOffsetFromGlobal(const_cast<Constant *>(C), G, Plus, DL))
+        reportFatalUsageError("the initial value of " + Name +
                               " is of a kind that is not supported on millet");
-      Skip();
-      OS << "    .u64 " << address(label(G), Plus.getSExtValue()) << "\n";
+      line(8) << "    .u64 " << address(label(G), Plus.getSExtValue()) << "\n";
     }
-    Skip();
   }
 
   // What runs before main: constructors of C++ objects.
   void constructors(const Module &M) {
-    std::vector<std::pair<uint64_t, std::string>> Fs;
     auto *G = M.getNamedGlobal("llvm.global_ctors");
     if (auto *A = G ? dyn_cast<ConstantArray>(G->getInitializer()) : nullptr)
       for (const Use &U : A->operands()) {
         auto *S = cast<ConstantStruct>(U);
         auto *F = dyn_cast<Function>(S->getOperand(1)->stripPointerCasts());
         if (F)
-          Fs.push_back(
-              {cast<ConstantInt>(S->getOperand(0))->getZExtValue(), label(F)});
+          OS << ".init " << label(F) << " "
+             << cast<ConstantInt>(S->getOperand(0))->getZExtValue() << "\n";
       }
     if (M.getNamedGlobal("llvm.global_dtors"))
       reportFatalUsageError("nothing runs after main() on millet, so a "
                             "function cannot be a destructor");
-    stable_sort(Fs, less_first());
-    for (auto &F : Fs)
-      OS << ".init " << F.second << "\n";
   }
 };
 char Emitter::ID;

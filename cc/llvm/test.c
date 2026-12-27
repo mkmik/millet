@@ -81,6 +81,10 @@ NOINLINE static struct big big(struct big b, int k) {
 	return b;
 }
 static struct two (*volatile pointer)(int) = two;
+NOINLINE static struct three never(int x) {
+	printf("never %d\n", x);
+	exit(x);
+}
 
 NOINLINE static u128 mul(u128 a, u128 b) { return a * b + (a >> 77) - (b << 13); }
 NOINLINE static long wide(int n, ...) {
@@ -106,6 +110,14 @@ static int sub(int a, int b) { return a - b; }
 static struct { const char *name; int (*f)(int, int); const int *arg; } table[] = {
 	{"add", add, (int[]){5}}, {"sub", sub, &(int[]){7, 8, 9}[1]}};
 static const char *const words[] = {"zero", "one", "two"};
+#ifdef __APPLE__ // its linker only takes addresses at multiples of 8
+#define PACKED
+#else
+#define PACKED __attribute__((packed))
+#endif
+static struct PACKED {
+	char c; int *p; short s; const char *name;
+} tight[] = {{1, &order, -2, "tight"}, {3, 0, 4, "er"}};
 static union { char c[8]; uint64_t x; } zero;
 
 NOINLINE static const char *name(int x) {
@@ -127,6 +139,28 @@ next:
 a:	n += 1; x /= 3; goto next;
 b:	n += 10; x -= 1; goto next;
 c:	n += 100; x /= 2; goto next;
+}
+
+// LLVM knows library functions for these. Ours does not have them.
+NOINLINE static long count(const int *p) {
+	const int *s = p;
+	while (*s)
+		s++;
+	return s - p;
+}
+NOINLINE static int copy(char *to, const char *s) {
+	int n = sprintf(to, "%s", s);
+	return n + (memcmp(to, words[n % 3], 4) == 0);
+}
+
+static _Atomic int ticks;
+NOINLINE static int tick(int n) {
+	long x = n, want = 3;
+	ticks += n;
+	ticks ^= 5;
+	__atomic_fetch_add(&x, 4, __ATOMIC_SEQ_CST);
+	int same = __atomic_compare_exchange_n(&x, &want, 9, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+	return ticks * 100 + x * 10 + same + want;
 }
 
 // a frame that is too big for the offsets of loads and stores
@@ -197,6 +231,11 @@ int main(void) {
 	for (int i = 0; i < 2; i++)
 		printf("%s %d\n", table[i].name, table[i].f(*table[i].arg, 3));
 	printf("%s %s %lu\n", words[order % 3], words[order % 2], (long)zero.x);
+	for (int i = 0; i < 2; i++)
+		printf("%d %d %d %s\n", tight[i].c, tight[i].p == &order, tight[i].s, tight[i].name);
+	char text[9];
+	printf("%ld %d %s\n", count((int[]){3, -1, 1 << 31, 0}), copy(text, words[more[0]]), text);
+	printf("%d\n", tick(more[0] + 7));
 	for (int i = -1; i < 14; i++)
 		printf("%s ", name(i));
 	printf("%s\n", name(1 << 30));
@@ -216,5 +255,5 @@ int main(void) {
 	once = fields(&f, 3);
 	printf("fields %ld %ld\n", once, fields(&f, 300));
 	__asm__ volatile("" : : : "memory");
-	return 5;
+	return never(5).b;
 }

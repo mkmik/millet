@@ -41,9 +41,10 @@ add() { # one more file, options for clang
 	llvm:*.c)
 		# clang has no Millet. riscv64 without floating point is like it:
 		# va_list is a pointer, char is unsigned, and `double` goes in an
-		# ordinary argument.
+		# ordinary argument. With `a` it writes atomic operations as such,
+		# and not as calls.
 		# shellcheck disable=SC2086 # $flags is more than one
-		"$llvm/bin/clang" --target=riscv64 -march=rv64im -mabi=lp64 -nostdinc $flags \
+		"$llvm/bin/clang" --target=riscv64 -march=rv64ima -mabi=lp64 -nostdinc $flags \
 			-I "$here/lib/include" "$level" -Xclang -disable-llvm-passes \
 			${2-} -emit-llvm -c -o "$new.bc" "$1" ;;
 	llvm:*.ll|llvm:*.bc) cp "$1" "$new.bc" ;;
@@ -61,6 +62,10 @@ add() { # one more file, options for clang
 millet() { # opt or llc, its arguments
 	tool=$1; shift
 	"$llvm/bin/$tool" -load "$llvm/Millet.so" -mtriple=renderscript64-millet "$@"
+}
+
+defined() { # file: the names that others can use
+	"$llvm/bin/llvm-nm" --defined-only --extern-only -j "$1"
 }
 
 built() { # file, how to make it
@@ -107,13 +112,17 @@ else
 		"$llvm/bin/llvm-link" -o "$tmp/lib.bc" "$tmp"/lib/*.bc
 		rm "$tmp"/*/*.bc
 		"$llvm/bin/llvm-link" -o "$tmp/user/all.bc" "$tmp/lib.bc" --override="$tmp/user.bc"
-		# LLVM can still put in calls to functions of the library later
-		keep=$("$llvm/bin/llvm-nm" --defined-only --extern-only -j "$tmp/lib.bc" | tr '\n' ,)
+		# LLVM can still put in calls to functions of the library later, or
+		# to those of the program that have a name like __adddf3
+		keep=$({ defined "$tmp/lib.bc"; defined "$tmp/user.bc" | grep ^__; } | tr '\n' ,)
 		first=internalize,
 		: > "$tmp/lib/none.gm" # all of it is with the program now
 	fi
+	# LLVM likes to call these four, but the library does not have them
 	for i in "$tmp"/*/*.bc; do
 		millet opt ${lto:+-internalize-public-api-list="${keep}main"} \
+			-disable-builtin=bcmp -disable-builtin=memrchr \
+			-disable-builtin=stpcpy -disable-builtin=wcslen \
 			-passes="${first-}default<${level#-}>" -o "$i" "$i"
 		case $out in *.ll) "$llvm/bin/llvm-dis" -o "$out" "$i"; exit ;; esac
 		millet llc -o "$i.gm" "$i"

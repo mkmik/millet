@@ -237,6 +237,13 @@ SDValue MilletLowering::LowerFormalArguments(
   if (VarArg)
     Info->VarArgs =
         MF.getFrameInfo().CreateFixedObject(8, State.getStackSize(), true);
+  // a function that never returns has no `retn` that would say it
+  const Function &F = MF.getFunction();
+  SmallVector<ISD::OutputArg, 4> Outs;
+  GetReturnInfo(CC, F.getReturnType(), F.getAttributes(), Outs, *this,
+                DAG.getDataLayout());
+  if (!Outs.empty() && Outs.size() <= MaxArgs)
+    Info->Results = Outs.size();
   return Chain;
 }
 
@@ -335,8 +342,6 @@ MilletLowering::LowerReturn(SDValue Chain, CallingConv::ID, bool,
   Ops.append(OutVals.begin(), OutVals.end());
   if (OutVals.empty())
     Ops.push_back(DAG.getConstant(0, DL, MVT::i64));
-  DAG.getMachineFunction().getInfo<MilletFunctionInfo>()->Results =
-      Ops.size() - 1;
   return DAG.getNode(MilletISD::RETN, DL, MVT::Other, Ops);
 }
 

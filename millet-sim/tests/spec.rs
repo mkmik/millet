@@ -9,22 +9,28 @@ use millet_sim::{Options, Stop, run_capture};
 
 /// The program ends with `sys 0, %x`, and `x` has to be `want`.
 fn check(src: &str, want: i32) {
-    for belt in [16, 12, 9, 7] {
-        let m = Member {
-            belt,
-            ..Member::default()
-        };
-        let mil = specialize(src, m).unwrap_or_else(|e| panic!("belt {belt}: {e}"));
-        let cfg = Config {
-            belt,
-            ..Config::default()
-        };
-        let a = millet_asm::assemble(&mil.text, &cfg);
-        let a = a.unwrap_or_else(|e| panic!("belt {belt}: {:?}\n{}", e.diags, mil.text));
-        let r = run_capture(&a.image, Options::default());
-        let ok = matches!(r.stop, Stop::Exit(c) if c == want);
-        assert!(ok, "belt {belt}: {:?}, not {want}\n{}", r.stop, mil.text);
-    }
+    std::thread::scope(|s| {
+        for belt in [16, 12, 9, 7] {
+            s.spawn(move || check_belt(src, belt, want));
+        }
+    });
+}
+
+fn check_belt(src: &str, belt: usize, want: i32) {
+    let m = Member {
+        belt,
+        ..Member::default()
+    };
+    let mil = specialize(src, m).unwrap_or_else(|e| panic!("belt {belt}: {e}"));
+    let cfg = Config {
+        belt,
+        ..Config::default()
+    };
+    let a = millet_asm::assemble(&mil.text, &cfg);
+    let a = a.unwrap_or_else(|e| panic!("belt {belt}: {:?}\n{}", e.diags, mil.text));
+    let r = run_capture(&a.image, Options::default());
+    let ok = matches!(r.stop, Stop::Exit(c) if c == want);
+    assert!(ok, "belt {belt}: {:?}, not {want}\n{}", r.stop, mil.text);
 }
 
 /// The same for files that the linker puts together: two of the program, and
@@ -228,11 +234,17 @@ fn values_wait_in_memory_if_there_is_no_other_place() {
     for n in [30, 100, 300] {
         check(&format!("{STACK}{}", many(n)), 100 + turned(n as i32));
     }
-    let e = specialize(&many(100), Member::default()).err().unwrap();
+    let error = |src: &str| specialize(src, Member::default()).err().unwrap();
+    let e = error(&many(100));
     assert!(
         e.contains("in `f`: more values") && e.contains("__sp"),
         "{e}"
     );
+    let e = error(&format!(
+        "{STACK}{}",
+        many(100).replace("con 0 -> s0", "isnar %x -> s0")
+    ));
+    assert!(e.contains("memory cannot hold a None or a NaR"), "{e}");
 }
 
 #[test]
@@ -362,6 +374,46 @@ fn a_weak_definition_is_a_spare() {
     check_linked(&[&with(&weak), &weak], 1);
     // the library's is not better than the program's
     check_linked(&[&with(&weak), "", &strong], 1);
+    check_linked(&[main, "", &weak, &strong], 2);
+}
+
+#[test]
+fn an_alias_is_one_more_name() {
+    let main = ".alias h g
+.init second 200
+.init last
+.init first 101
+.func main(0) -> 1
+    con @x -> p
+    load %p, 0, 8, zero, 3 -> x
+    call h -> y
+    add %x, %y -> x
+    retn %x
+";
+    let init = |name: &str, op: &str, n: i32| {
+        format!(
+            ".func {name}(0) -> 0
+    con @x -> p
+    load %p, 0, 8, zero, 3 -> a
+    con {n} -> n
+    {op} %a, %n -> a
+    store %p, 0, 8, %a
+    retn
+"
+        )
+    };
+    let more = init("last", "mul", 3) + &init("first", "add", 1) + &init("second", "mul", 3);
+    let other = ".init third 150
+.local real
+.alias g real
+.data @x 8
+    .zero 8
+"
+    .to_string()
+        + &returns("real", 5)
+        + &init("third", "add", 4);
+    // ((0 + 1) + 4) * 3 * 3 + 5
+    check_linked(&[&format!("{main}{more}"), &other], 50);
 }
 
 #[test]
