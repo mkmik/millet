@@ -117,20 +117,25 @@ else
 		rm "$tmp"/*/*.bc
 		"$llvm/bin/llvm-link" -o "$tmp/user/all.bc" "$tmp/lib.bc" --override="$tmp/user.bc"
 		# LLVM can still put in calls to functions of the library later, or
-		# to those of the program that have a name like __adddf3
-		keep=$({ defined "$tmp/lib.bc"; defined "$tmp/user.bc" | grep ^__; } | tr '\n' ,)
+		# to those of the program that have a name like __adddf3 or floor
+		math='a?(cos|sin|tan)h?|atan2|sincos|sqrt|cbrt|exp(2|10)?|log(2|10)?|pow'
+		math="$math|fmod|fma|f(min|max)(imum(_num)?)?|copysign|ldexp|frexp|modf"
+		math="$math|floor|ceil|trunc|nearbyint|roundeven|l?l?(rint|round)"
+		keep=$({ defined "$tmp/lib.bc"
+			defined "$tmp/user.bc" | grep -E "^(__.*|($math)[fl]?)\$"; } | tr '\n' ,)
 		first=internalize,
 		: > "$tmp/lib/none.gm" # all of it is with the program now
 	fi
-	# LLVM likes to call the first four, but the library does not have them.
-	# The other two it has, but LLVM is sure that they write nothing that a
-	# program can see. With what it finds out about their code, that makes
-	# functions that do nothing.
+	# LLVM likes to call these, but the library does not have them.
+	off='bcmp fputc fputs fwrite memrchr stpcpy strdup wcslen'
+	# These it has, but LLVM is sure that they write nothing that a program can
+	# see. With what it finds out about their code, that makes functions that
+	# do nothing.
+	off="$off malloc calloc"
 	for i in "$tmp"/*/*.bc; do
+		# shellcheck disable=SC2046,SC2086 # one option for each
 		millet opt ${lto:+-internalize-public-api-list="${keep}main"} \
-			-disable-builtin=bcmp -disable-builtin=memrchr \
-			-disable-builtin=stpcpy -disable-builtin=wcslen \
-			-disable-builtin=malloc -disable-builtin=calloc \
+			$(printf ' -disable-builtin=%s' $off) \
 			-passes="${first-}default<${level#-}>" -o "$i" "$i"
 		case $out in *.ll) "$llvm/bin/llvm-dis" -o "$out" "$i"; exit ;; esac
 		millet llc -o "$i.gm" "$i"

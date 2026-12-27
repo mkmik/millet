@@ -57,8 +57,10 @@ MilletLowering::MilletLowering(const TargetMachine &TM,
   addRegisterClass(MVT::i64, &Millet::BeltRegClass);
   computeRegisterProperties(ST.getRegisterInfo());
   setBooleanContents(ZeroOrOneBooleanContent);
-  // what is made last is what a belt has in reach
-  setSchedulingPreference(Sched::Hybrid);
+  // mspec finds the order that counts. With another one here, LLVM can take
+  // forever for a block with many calls: to keep the arguments of two calls
+  // apart, it follows all ways through the loads and stores before them.
+  setSchedulingPreference(Sched::Source);
 
   // LLVM writes these with the operations that Millet has.
   // ponytail: a switch becomes a tree of branches. `bri` and a table of EBBs

@@ -88,23 +88,23 @@ many, and says what the core waited for:
 $ cc/mcc -o paths.mimg cc/bench/paths.c
 $ msim --cache 16k paths.mimg
 to the other corner 843, to the farthest field 843, 10859 pushes
-msim: 2974696 bundles, 3 calls, max depth 3, slot occupancy 62.7% (a0 2187184 a1 2039052 m 1008786 f 2223504)
-ops per bundle   2.51
-ops per clock    2.21  (effective ILP; 1.53 without spill, fill, conform, rescue, retire)
-clocks           3367339  (estimate, 1.13 per bundle)
-stalled          392643  (11.7% of the clocks)
-        252576    7.5%  memory
-        131960    3.9%  mispredicted branch
+msim: 2875991 bundles, 3 calls, max depth 3, slot occupancy 63.2% (a0 2084231 a1 2006151 m 1015271 f 2161283)
+ops per bundle   2.53
+ops per clock    2.18  (effective ILP; 1.51 without spill, fill, conform, rescue, retire)
+clocks           3338364  (estimate, 1.16 per bundle)
+stalled          462373  (13.9% of the clocks)
+        255949    7.7%  memory
+        132180    4.0%  mispredicted branch
              2    0.0%  call and return copies
              1    0.0%  store address from the same bundle
             11    0.0%  several old results at once
-          7869    0.2%  no free register
+         74006    2.2%  no free register
            224    0.0%  sys
-branches         335375, 26392 mispredicted (7.9%)
+branches         335375, 26436 mispredicted (7.9%)
 cache            16384 bytes, 1-way, 64-byte lines; a miss takes 25 clocks
-  loads          400600, 9934 missed (2.5%)
-  stores         146108, 1001 missed (0.7%)
-  written back   4787 lines
+  loads          403886, 10057 missed (2.5%)
+  stores         146108, 1026 missed (0.7%)
+  written back   4805 lines
 ```
 
 - *Ops per bundle* is how well the program fills the bundles. *Ops per clock*,

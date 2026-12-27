@@ -80,6 +80,20 @@ NOINLINE static long divide(int n, u128 x) {
 	}
 	return x ^ x >> 64;
 }
+// This is for the time it takes: LLVM can need twice as long for each more call.
+static volatile unsigned notes;
+NOINLINE static void note(int n, ...) {
+	va_list ap;
+	va_start(ap, n);
+	while (n--)
+		notes = notes * 5 + va_arg(ap, int);
+	va_end(ap);
+}
+NOINLINE static u128 calls(u128 x, u128 y) {
+#define FOUR(i) note(2, i, 1, 2, 3, 4); note(3, 5, i, 6, 7, 8); note(4, 9, 0, i, 1, 2); note(5, 3, 4, 5, i, 6);
+	FOUR(0) FOUR(4) FOUR(8) FOUR(12) FOUR(16)
+	return x / y;
+}
 NOINLINE static int aligned(int n) {
 	_Alignas(128) char a[100];
 	_Alignas(64) long b[3];
@@ -232,6 +246,17 @@ NOINLINE static int tick(int n) {
 	return ticks * 100 + x * 10 + same + want;
 }
 
+// There is no arithmetic for `double`, but a program can bring its own. For LLVM
+// a call to this one is not a call until it is too late to look for the function.
+double floor(double x) {
+	uint64_t bits;
+	memcpy(&bits, &x, 8);
+	int from = 1075 - (bits >> 52); // the first bit that stays; only for 1 <= x < 2^52
+	bits = bits >> from << from;
+	memcpy(&x, &bits, 8);
+	return x;
+}
+
 // two names that are only different in what is not a letter for the assembler
 volatile int é = 1, è = 20;
 
@@ -287,6 +312,8 @@ int main(void) {
 		more[i] = i * 2654435761u;
 	printf("crowd %u %u\n", crowd(1, 10, more), crowd(12345, 7, more));
 	printf("guarded %u %u\n", guarded(100, 7, 9, more, (volatile int[10]){1, 0, 1, 1, 1}), guarded(100, 0, 9, more, (volatile int[10]){0}));
+	long third = calls((u128)more[5] << 90, more[6]);
+	printf("calls %u %lx\n", notes, third);
 	printf("vla %ld %ld %d %lx\n", vla(40), nest(20), aligned(1), divide(50, (u128)77 << 90));
 
 	struct two t = pointer(14);
@@ -304,6 +331,11 @@ int main(void) {
 	printf("int128 %lx %lx\n", (long)(y >> 64), (long)y);
 	printf("wide %ld\n", wide(3, 1, x, 2, x >> 3, -3, ~x));
 
+	volatile double exact = 1234.75;
+	double whole = floor(exact);
+	long number;
+	memcpy(&number, &whole, 8);
+	printf("floor %lx\n", number);
 	printf("constructors %d, names %d\n", order, é + è);
 	for (int i = 0; i < 2; i++)
 		printf("%s %d\n", table[i].name, table[i].f(*table[i].arg, 3));

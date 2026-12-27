@@ -71,24 +71,24 @@ RISC-V core. Above 1, Millet is faster.
 
 | program | Millet, qbe | Millet, LLVM | RISC-V, qbe | RISC-V, clang | LLVM's speed, qbe's = 1 | Millet's speed, RISC-V's = 1: both qbe | both LLVM |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| aha-mont64 | 1,990,026 | 1,744,476 | 2,959,286 | 1,802,820 | 1.14 | 1.49 | 1.03 |
+| aha-mont64 | 1,990,026 | 1,791,504 | 2,959,286 | 1,802,820 | 1.11 | 1.49 | 1.01 |
 | crc32 | 4,009,341 | 3,980,327 | 5,057,586 | 3,312,177 | 1.01 | 1.26 | 0.83 |
 | depthconv | 28,397,407 | 1,476,791 | 32,198,343 | 1,349,279 | 19.23 | 1.13 | 0.91 |
-| edn | 5,303,460 | 3,384,663 | 7,828,422 | 2,736,177 | 1.57 | 1.48 | 0.81 |
-| matmult-int | 5,303,652 | 1,107,662 | 7,073,594 | 1,177,763 | 4.79 | 1.33 | 1.06 |
-| md5sum | 2,743,909 | 2,030,750 | 3,365,027 | 1,688,194 | 1.35 | 1.23 | 0.83 |
-| nettle-aes | 3,963,523 | 2,818,369 | 7,684,164 | 2,480,070 | 1.41 | 1.94 | 0.88 |
-| sglib-combined | 5,050,095 | 3,401,847 | 6,800,854 | 2,901,619 | 1.48 | 1.35 | 0.85 |
-| slre | 4,729,039 | 3,761,779 | 7,475,934 | 2,642,663 | 1.26 | 1.58 | 0.70 |
-| statemate | 2,434,078 | 1,971,417 | 4,559,440 | 1,745,517 | 1.23 | 1.87 | 0.89 |
-| tarfind | 1,855,412 | 1,253,535 | 2,084,763 | 1,326,016 | 1.48 | 1.12 | 1.06 |
-| ud | 5,582,107 | 3,679,184 | 6,139,462 | 2,483,623 | 1.52 | 1.10 | 0.68 |
-| xgboost | 6,189,749 | 5,815,883 | 6,308,517 | 4,886,500 | 1.06 | 1.02 | 0.84 |
-| coremark | 5,044,997 | 3,863,075 | 6,915,211 | 3,166,600 | 1.31 | 1.37 | 0.82 |
+| edn | 5,306,943 | 3,382,395 | 7,828,422 | 2,736,177 | 1.57 | 1.48 | 0.81 |
+| matmult-int | 5,303,652 | 1,098,514 | 7,072,852 | 1,177,763 | 4.83 | 1.33 | 1.07 |
+| md5sum | 2,743,909 | 2,048,507 | 3,364,692 | 1,688,194 | 1.34 | 1.23 | 0.82 |
+| nettle-aes | 3,867,231 | 2,850,740 | 7,684,164 | 2,480,070 | 1.36 | 1.99 | 0.87 |
+| sglib-combined | 5,050,095 | 3,498,112 | 6,800,849 | 2,901,619 | 1.44 | 1.35 | 0.83 |
+| slre | 4,729,039 | 3,665,060 | 7,165,549 | 2,642,663 | 1.29 | 1.52 | 0.72 |
+| statemate | 2,434,078 | 1,978,077 | 4,549,452 | 1,745,517 | 1.23 | 1.87 | 0.88 |
+| tarfind | 1,855,412 | 1,249,944 | 2,081,991 | 1,326,016 | 1.48 | 1.12 | 1.06 |
+| ud | 5,582,107 | 3,675,624 | 6,139,462 | 2,483,623 | 1.52 | 1.10 | 0.68 |
+| xgboost | 6,189,749 | 5,769,035 | 6,308,517 | 4,886,500 | 1.07 | 1.02 | 0.85 |
+| coremark | 5,044,997 | 3,880,578 | 6,915,211 | 3,166,600 | 1.30 | 1.37 | 0.82 |
 | copy | 2,122,774 | 1,657,322 | 2,871,247 | 1,198,820 | 1.28 | 1.35 | 0.72 |
 | clash | 8,335,548 | 7,880,785 | 3,216,980 | 1,605,243 | 1.06 | 0.39 | 0.20 |
 | chase | 428,080 | 428,087 | 466,009 | 375,014 | 1.00 | 1.09 | 0.88 |
-| sort | 7,134,945 | 6,814,007 | 9,695,420 | 4,777,264 | 1.05 | 1.36 | 0.70 |
+| sort | 7,134,945 | 6,852,953 | 9,695,420 | 4,777,264 | 1.04 | 1.36 | 0.70 |
 | sieve | 8,688,926 | 7,780,624 | 9,083,472 | 6,293,071 | 1.12 | 1.05 | 0.81 |
 | geometric mean, Embench | | | | | 1.77 | 1.35 | 0.87 |
 | geometric mean, the ones for memory | | | | | 1.10 | 0.96 | 0.59 |
@@ -101,7 +101,7 @@ What this says:
   some of that back: it starts slightly more than one instruction per clock, and
   Millet slightly less than one bundle.
 - **LLVM makes Millet 1.77 times as fast** on Embench. Most of that comes from two
-  programs; the other eleven become 1.31 times as fast. The inner loop of
+  programs; the other eleven become 1.30 times as fast. The inner loop of
   `matmult-int` shows what LLVM does better: qbe computes the address of every
   array element from the start, with two multiplications, and writes the sum to
   memory and reads it back in every round. LLVM writes out all 20 rounds, needs
@@ -112,8 +112,8 @@ What this says:
   Embench, and faster on three of the 13 programs. The RISC-V core gains more from
   LLVM: 2.8 times. LLVM keeps many values in use at once, because that is good on a
   machine with 32 registers. A belt holds 16, and the rest have to go to the
-  scratchpad and back. The main block of `nettle-aes` shows it: it takes 64
-  bundles. In 52 of them the memory slot is busy, but only 20 of those are the
+  scratchpad and back. The main block of `nettle-aes` shows it: it takes 62
+  bundles. In 54 of them the memory slot is busy, but only 20 of those are the
   program's own loads, the others are spills and fills.
 - **4% of Millet's clocks go to the search for free registers.** The belt is made
   of registers, and every result needs a free one. The core looks at one
@@ -157,7 +157,7 @@ Millet's speed with each core at its best clock, and the DRAM as slow as before:
 | | `fast`, both qbe | `fast`, both LLVM | `dual`, both qbe | `dual`, both LLVM |
 |---|---:|---:|---:|---:|
 | | `RV=fast MHZ=53.2,52.5` | | `RV=dual MHZ=53.2,44.5` | |
-| Embench | 1.53 | 1.02 | 1.61 | 1.04 |
+| Embench | 1.53 | 1.02 | 1.61 | 1.03 |
 | CoreMark | 1.59 | 1.02 | 1.64 | 0.98 |
 | the ones for memory | 0.99 | 0.65 | 1.11 | 0.68 |
 
