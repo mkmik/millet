@@ -66,7 +66,8 @@ and `--trace-from <cycle>`.
 
 ## 5. `--stats` that answers the question this repo exists to ask
 
-Current stats: bundles, calls, max depth, slot occupancy. Missing, and all of
+Current stats: bundles, calls, max depth, slot occupancy, estimated clocks and
+what they went to, cache misses. Missing, and all of
 it just counters on the issue path:
 
 - **a histogram of belt read offsets** — a direct read on "does the belt-8

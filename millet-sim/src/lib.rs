@@ -1,6 +1,7 @@
 //! millet-sim — a bundle-accurate, deterministic Millet simulator.
 //!
-//! One bundle per cycle, never stalls. Results drop at bundle end in (issuing
+//! One bundle per cycle, never stalls; `clock` estimates beside it how many
+//! clocks the hardware would take. Results drop at bundle end in (issuing
 //! bundle, slot) order. ALU ops and loads read the belt before the bundle with
 //! the bundle's own constants on it; stores, spills and slot F read it after
 //! the drops (`docs/ISA.md`, "Phases"). `conform`/`rescue` rewrite the belt
@@ -16,7 +17,9 @@ use std::io::{Read, Write};
 use millet_core::isa::{AluOp, BrKind, Op, Slot, decode, format_op};
 use millet_core::{Config, Image, NarKind, Tag, Value};
 
+pub mod clock;
 pub mod ilp;
+use clock::{CacheStats, Clock, Memory, Stall};
 use ilp::{Class, Ctl, Dep, IlpOp};
 
 const PAGE: u64 = 4096;
@@ -36,6 +39,16 @@ pub struct Stats {
     pub slot_ops: [u64; 4],
     pub max_depth: usize,
     pub calls: u64,
+    /// Of `slot_ops`, those that only move values: spill, fill, conform,
+    /// rescue, retire.
+    pub moves: u64,
+    /// The estimate of `clock`: all clocks, and those without a new bundle, in
+    /// the order of `Stall::ALL`.
+    pub clocks: u64,
+    pub stalls: [u64; 8],
+    pub branches: u64,
+    pub mispredicts: u64,
+    pub cache: Option<(Memory, CacheStats)>,
 }
 
 impl Stats {
@@ -43,7 +56,73 @@ impl Stats {
         if self.bundles == 0 {
             return 0.0;
         }
-        self.slot_ops.iter().sum::<u64>() as f64 / (self.bundles as f64 * 4.0)
+        self.ops() as f64 / (self.bundles as f64 * 4.0)
+    }
+
+    pub fn ops(&self) -> u64 {
+        self.slot_ops.iter().sum()
+    }
+
+    /// What `--stats` prints.
+    pub fn report(&self) -> String {
+        let per = |a: u64, b: u64| a as f64 / b.max(1) as f64;
+        let pct = |a, b| 100.0 * per(a, b);
+        let mut s = format!(
+            "msim: {} bundles, {} calls, max depth {}, slot occupancy {:.1}% (a0 {} a1 {} m {} f {})\n",
+            self.bundles,
+            self.calls,
+            self.max_depth,
+            self.occupancy() * 100.0,
+            self.slot_ops[0],
+            self.slot_ops[1],
+            self.slot_ops[2],
+            self.slot_ops[3],
+        );
+        let (ops, clocks) = (self.ops(), self.clocks);
+        s += &format!(
+            "ops per bundle   {:.2}\n\
+             ops per clock    {:.2}  (effective ILP; {:.2} without spill, fill, conform, rescue, retire)\n\
+             clocks           {clocks}  (estimate, {:.2} per bundle)\n\
+             stalled          {}  ({:.1}% of the clocks)\n",
+            per(ops, self.bundles),
+            per(ops, clocks),
+            per(ops - self.moves, clocks),
+            per(clocks, self.bundles),
+            self.stalls.iter().sum::<u64>(),
+            pct(self.stalls.iter().sum(), clocks),
+        );
+        for (why, name) in Stall::ALL {
+            let n = self.stalls[why as usize];
+            if n != 0 {
+                s += &format!("  {n:>12}  {:>5.1}%  {name}\n", pct(n, clocks));
+            }
+        }
+        s += &format!(
+            "branches         {}, {} mispredicted ({:.1}%)\n",
+            self.branches,
+            self.mispredicts,
+            pct(self.mispredicts, self.branches)
+        );
+        if let Some((m, c)) = &self.cache {
+            s += &match m.size {
+                0 => format!("memory           no cache, {} clocks\n", m.latency),
+                _ => format!(
+                    "cache            {} bytes, {}-way, {}-byte lines; a miss takes {} clocks\n",
+                    m.size, m.ways, m.line, m.latency
+                ),
+            };
+            for (name, n, missed) in [
+                ("loads", c.loads, c.load_misses),
+                ("stores", c.stores, c.store_misses),
+            ] {
+                s += &format!(
+                    "  {name:<14} {n}, {missed} missed ({:.1}%)\n",
+                    pct(missed, n)
+                );
+            }
+            s += &format!("  written back   {} lines\n", c.written_back);
+        }
+        s
     }
 }
 
@@ -55,6 +134,9 @@ pub struct Options {
     pub max_bundles: u64,
     /// Record every executed op and what it read, for the limit study in `ilp`.
     pub ilp: bool,
+    /// A memory that takes time; `None`: every access is done at once. Only
+    /// the clocks in `Stats` depend on it.
+    pub mem: Option<Memory>,
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +149,8 @@ struct Pending {
     id: u32,
     /// It takes one of the places in its slot (`Op::room`).
     far: bool,
+    /// The clock from which on it is there.
+    ready: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -222,6 +306,7 @@ pub struct Machine<'a> {
     /// Every executed op, in execution order, when `opts.ilp` is set.
     pub ilp_ops: Vec<IlpOp>,
     regions: u32,
+    clock: Clock,
     opts: Options,
     out: &'a mut dyn Write,
     log: &'a mut dyn Write,
@@ -247,6 +332,7 @@ impl<'a> Machine<'a> {
             points: Vec::new(),
             ilp_ops: Vec::new(),
             regions: 0,
+            clock: Clock::new(opts.mem),
             opts,
             out,
             log,
@@ -297,10 +383,16 @@ impl<'a> Machine<'a> {
         }
         let pc = self.img.ebbs[f.ebb as usize].bundle as usize;
         self.frames.push(Frame::new(&self.cfg, pc));
-        match self.run_frame() {
+        let stop = match self.run_frame() {
             Ok(_) => Stop::Exit(0),
             Err(s) => s,
-        }
+        };
+        self.stats.clocks = self.clock.now;
+        self.stats.stalls = self.clock.stalls;
+        self.stats.branches = self.clock.branches;
+        self.stats.mispredicts = self.clock.mispredicts;
+        self.stats.cache = self.clock.cache().map(|(m, c)| (m, c.clone()));
+        stop
     }
 
     /// The bundle being run, or the one that stopped the program.
@@ -367,6 +459,7 @@ impl<'a> Machine<'a> {
             live: live_in,
         });
         self.stats.bundles += 1;
+        self.clock.bundle();
         // Taken at entry: a bundle containing a `call` finishes after the whole
         // callee has run, so `stats.bundles` is no longer this bundle's cycle.
         let cycle = self.stats.bundles - 1;
@@ -412,6 +505,7 @@ impl<'a> Machine<'a> {
             }
             let b = |p: u8| view.belt[p as usize];
             self.stats.slot_ops[slot.index()] += 1;
+            let mut ready = 0;
             if self.opts.trace {
                 let line = format!("       {:<3} {}", slot.tag(), self.render(&op));
                 let _ = writeln!(self.log, "{line}");
@@ -422,7 +516,18 @@ impl<'a> Machine<'a> {
                     op: a, a: x, b: y, ..
                 } => Some(match Value::poison(&[b(*x), b(*y)]) {
                     Some(p) => p,
-                    None => alu(*a, b(*x).bits, b(*y).bits, pc),
+                    None => {
+                        let (x, y) = (b(*x).bits, b(*y).bits);
+                        let v = alu(*a, x, y, pc);
+                        if a.is_div() && !v.is_poison() {
+                            let abs = |v: u64| match a {
+                                AluOp::Div | AluOp::Rem => (v as i64).unsigned_abs(),
+                                _ => v,
+                            };
+                            ready = self.clock.divide(abs(x), abs(y));
+                        }
+                        v
+                    }
                 }),
                 // `pick` is what makes speculation pay off: only the selected
                 // operand's tag survives, so the path not taken cannot poison.
@@ -435,6 +540,7 @@ impl<'a> Machine<'a> {
                 Op::NoneVal => Some(Value::NONE),
                 Op::IsNar { a } => Some(Value::val((b(*a).tag == Tag::Nar) as u64)),
                 Op::Retire { n } => {
+                    self.stats.moves += 1;
                     if retire.replace((*n as usize, slot)).is_some() {
                         return Err(Stop::Fault(format!(
                             "bundle {pc}: a second `retire` is not legal there"
@@ -448,7 +554,7 @@ impl<'a> Machine<'a> {
                     offset,
                     width,
                     sext,
-                    ..
+                    delay,
                 } => Some(match Value::poison(&[b(*addr)]) {
                     // A load is speculable: a poisoned address propagates and a
                     // load that cannot be satisfied drops a NaR (PRD §8.6).
@@ -456,7 +562,10 @@ impl<'a> Machine<'a> {
                     None => {
                         let a = b(*addr).bits.wrapping_add(*offset as i64 as u64);
                         match self.load_bytes(a, *width as usize) {
-                            Ok(bytes) => Value::val(assemble_word(&bytes, *sext)),
+                            Ok(bytes) => {
+                                ready = self.clock.load(a, *width as u64, *delay as u32);
+                                Value::val(assemble_word(&bytes, *sext))
+                            }
                             Err(_) => Value::nar(NarKind::Unbacked, pc),
                         }
                     }
@@ -471,17 +580,27 @@ impl<'a> Machine<'a> {
                     // fault it has been carrying since it was created.
                     let a = b(*addr).bits.wrapping_add(*offset as i64 as u64);
                     match Value::poison(&[b(*addr), b(*val)]) {
-                        None => stores.push((a, *width, b(*val).bits)),
+                        None => {
+                            if late(&ops, &drops, *addr) {
+                                self.clock.stall(Stall::Address, 1);
+                            }
+                            self.clock.store(a, *width as u64);
+                            stores.push((a, *width, b(*val).bits))
+                        }
                         Some(p) if p.tag == Tag::None => skipped.push(a),
                         Some(p) => return Err(realizes("store", pc, p)),
                     }
                     None
                 }
                 Op::Spill { slot: s, val } => {
+                    self.stats.moves += 1;
                     spills.push((*s as usize, b(*val)));
                     None
                 }
-                Op::Fill { slot: s } => Some(self.frames[depth].scratch[*s as usize]),
+                Op::Fill { slot: s } => {
+                    self.stats.moves += 1;
+                    Some(self.frames[depth].scratch[*s as usize])
+                }
                 other => {
                     return Err(Stop::Fault(format!("bundle {pc}: unexpected op {other:?}")));
                 }
@@ -559,6 +678,7 @@ impl<'a> Machine<'a> {
                 }
                 self.frames[depth].pending.push(Pending {
                     far: op.room().is_some(),
+                    ready,
                     retire_at: t + lat - 1,
                     issue: t,
                     slot,
@@ -641,6 +761,13 @@ impl<'a> Machine<'a> {
             // must match the callee's declaration, because the assembler
             // renumbered the belt by that count.
             let resolved;
+            let copies = |args: &[u8]| {
+                let free = [Slot::A0, Slot::A1].iter();
+                let free =
+                    free.filter(|s| matches!(ops[s.index()], None | Some(Op::Retire { .. })));
+                let late = args.iter().any(|&p| late(&ops, &drops, p));
+                (args.len(), free.count(), late)
+            };
             let op = match op {
                 Op::CallI { nres, target, args } => {
                     // A target is control flow, and control flow is not
@@ -662,6 +789,7 @@ impl<'a> Machine<'a> {
                             f.nres
                         )));
                     }
+                    self.clock.indirect();
                     resolved = Op::Call {
                         target: t16,
                         args: args.clone(),
@@ -677,6 +805,7 @@ impl<'a> Machine<'a> {
                     }
                     branch_to = Some(b(*target).bits as usize);
                     branch_indirect = true;
+                    self.clock.indirect();
                 }
                 Op::Br { kind, cond, target } => {
                     // Control flow is not speculable: a poisoned condition has
@@ -689,6 +818,9 @@ impl<'a> Machine<'a> {
                         BrKind::IfTrue => b(*cond).bits != 0,
                         BrKind::IfFalse => b(*cond).bits == 0,
                     };
+                    if *kind != BrKind::Always {
+                        self.clock.branch(pc, take);
+                    }
                     if take {
                         branch_to = Some(*target as usize);
                     }
@@ -716,6 +848,9 @@ impl<'a> Machine<'a> {
                     for a in args {
                         callee.drop_value(b(*a), 0);
                     }
+                    let (n, free, late) = copies(args);
+                    self.clock.copies(n, free, late);
+                    self.clock.called();
                     self.frames.push(callee);
                     self.stats.calls += 1;
                     self.stats.max_depth = self.stats.max_depth.max(self.frames.len() - 1);
@@ -744,10 +879,16 @@ impl<'a> Machine<'a> {
                             vals: res,
                             id: fid,
                             far: false,
+                            ready: 0,
                         });
                     }
                 }
                 Op::Retn { res } => {
+                    if depth != 0 {
+                        self.clock.returns();
+                        let (n, free, late) = copies(res);
+                        self.clock.copies(n, free, late);
+                    }
                     returning = Some(res.iter().map(|r| b(*r)).collect());
                 }
                 Op::Sys(code) => {
@@ -758,6 +899,7 @@ impl<'a> Machine<'a> {
                             return Err(realizes("sys", pc, b(p)));
                         }
                     }
+                    self.clock.sys();
                     let v = self.syscall(*code, b(0).bits, b(1).bits, b(2).bits)?;
                     if let Some(v) = v {
                         if fid != 0 {
@@ -770,11 +912,12 @@ impl<'a> Machine<'a> {
                             vals: vec![Value::val(v)],
                             id: fid,
                             far: false,
+                            ready: 0,
                         });
                     }
                 }
                 Op::Halt => return Err(Stop::Halt),
-                Op::Conform(_) | Op::Rescue(_) => {}
+                Op::Conform(_) | Op::Rescue(_) => self.stats.moves += 1,
                 other => return Err(Stop::Fault(format!("bundle {pc}: unexpected op {other:?}"))),
             }
         }
@@ -974,12 +1117,22 @@ impl<'a> Machine<'a> {
         let t = f.time;
         let mut retiring: Vec<Pending> = f.pending.extract_if(.., |p| p.retire_at <= t).collect();
         retiring.sort_by_key(|p| (p.issue, p.slot));
+        for p in &retiring {
+            let why = match p.slot {
+                Slot::M => Stall::Memory,
+                _ => Stall::Division,
+            };
+            self.clock.wait(why, p.ready);
+        }
+        let far = retiring.iter().filter(|p| p.far && p.issue < t).count();
+        let mut nones = 0;
         // `retire`: Nones for the results that did not come. The missing ones
         // are the oldest, so theirs is the first place in the order of drops.
         // (If more come than it says, it does nothing; mas rejects that.)
         if let Some((n, slot)) = retire {
             let old = retiring.iter().filter(|p| p.issue < t);
             let landed: usize = old.map(|p| p.vals.len()).sum();
+            nones = n.saturating_sub(landed);
             for _ in landed..n {
                 self.frames[depth].drop_value(Value::NONE, 0);
                 drops.push((Value::NONE, slot, 0));
@@ -989,6 +1142,7 @@ impl<'a> Machine<'a> {
                 }
             }
         }
+        self.clock.landing(far, nones);
         for p in &retiring {
             for v in &p.vals {
                 self.frames[depth].drop_value(*v, p.id);
@@ -1068,6 +1222,15 @@ impl<'a> Machine<'a> {
             other => Err(Stop::Fault(format!("unknown sys code {other}"))),
         }
     }
+}
+
+/// Whether belt position `p`, after the drops, is a result that landed in this
+/// very bundle. Its constants do not count: the hardware has those early.
+fn late(ops: &[Option<Op>], drops: &[(Value, Slot, usize)], p: u8) -> bool {
+    let landed = drops.iter().rev().nth(p as usize);
+    landed.is_some_and(|(_, slot, age)| {
+        *age != 0 || !ops[slot.index()].as_ref().is_some_and(Op::is_const)
+    })
 }
 
 /// A JSON string literal, quotes included. Invalid UTF-8 becomes U+FFFD.

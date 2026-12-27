@@ -109,13 +109,36 @@ time around takes one branch instead of two.
 | after it | the heap, growing up |
 | up to 0x8000 | the stack, growing down |
 
+## Benchmarks
+
+The programs in `tests/` are small and check the compiler. Those in `bench/`
+do more work, on more data than the board's 16 KB cache holds:
+
+| program | what it does |
+|---|---|
+| `lz.c` | packs and unpacks 48 KB of text, like LZ4 |
+| `matrix.c` | one matrix product in two loop orders, one of them bad for the cache |
+| `paths.c` | shortest paths on a grid, with a binary heap |
+| `words.c` | counts words in a hash table on the heap, and sorts them |
+
+```
+make -C cc bench                                          # with the board's cache
+make -C cc bench MSIM="--cache 32k,4 --mem-latency 60"    # with another one
+```
+
+runs them and prints what `msim --stats` says about each. They need more memory
+than the compiler uses on the board, so they run only in `msim`.
+
+`../bench` is something else: it runs C programs on the core's Verilog, next to a
+RISC-V core, and counts the exact clocks.
+
 ## Tests
 
 ```
 make -C cc test
 ```
 
-compiles each program in `tests/` twice: with the computer's own C compiler,
+compiles each program in `tests/` and `bench/` twice: with the computer's own C compiler,
 and for Millet. Both have to print the same and return the same exit status.
 
 To run one on the simulated hardware, and compare each step with `msim`:

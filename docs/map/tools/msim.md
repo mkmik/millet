@@ -5,7 +5,7 @@ aka = ["msim", "trace", "ilp"]
 kind = "tool"
 intent = "goal"
 research = "done"
-refs = ["millet-sim/src/lib.rs", "millet-sim/src/ilp.rs", "BACKLOG.md"]
+refs = ["millet-sim/src/lib.rs", "millet-sim/src/ilp.rs", "millet-sim/src/clock.rs", "BACKLOG.md"]
 
 [[feature]]
 id = "run"
@@ -21,6 +21,18 @@ status = "done"
 id = "ilp"
 title = "--ilp: bundles the same run would need on wider members"
 status = "done"
+
+[[feature]]
+id = "clocks"
+title = "--stats: an estimate of the clocks, ops per clock, and what the core waited for"
+status = "done"
+note = "At most 8% off the Verilog simulation, mostly within 3%"
+
+[[feature]]
+id = "cache"
+title = "--cache, --mem-latency: a data cache and a slow memory, with hits and misses"
+status = "done"
+needs = ["#clocks"]
 
 [[feature]]
 id = "trace-on-fault"
@@ -48,5 +60,8 @@ status = "dropped"
 note = "mview already steps through the whole run, forwards and backwards"
 +++
 
-It counts bundles, not clocks. How many clocks a program takes on the FPGA
-comes from the Verilog simulation (`make -C hw test`, and t8y:/tools/bench for C programs).
+It counts bundles, and estimates the clocks they take on the FPGA core. The
+exact number comes from the Verilog simulation (`make -C hw test`, and t8y:/tools/bench for C programs).
+
+There is no instruction cache in the estimate, as there is none in the core:
+t8y:/core/icache.

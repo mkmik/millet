@@ -34,7 +34,8 @@ mas  --predict p.json        dump the predicted per-bundle belt liveness
 
 msim --trace       prog.mimg per-bundle belt, drops, memory and scratch effects
 msim --trace-json  prog.mimg the same, one JSON object per line
-msim --stats       prog.mimg cycles, calls, depth, slot occupancy
+msim --stats       prog.mimg ops per clock, and what the core would wait for
+msim --cache 16k   prog.mimg the same with a data cache and a slow memory
 msim --ilp         prog.mil  bundles the same run needs on wider members
 
 mspec prog.gm                schedule member-independent source into .mil
@@ -65,6 +66,61 @@ bundle's effects, and are omitted when it had none. A tagged value carries a
 `"t"` field and its `v` is the tag's payload, not a number worth reading. A bundle containing a
 `call` is written out only once the callee has returned, so records are in
 completion order — `cycle` is the execution order.
+
+## How fast it runs
+
+`msim` counts bundles. The FPGA core sometimes has to wait before it can start
+the next one, so a run takes more clocks than bundles. `--stats` estimates how
+many, and says what the core waited for:
+
+```
+$ cc/mcc -o paths.mimg cc/bench/paths.c
+$ msim --cache 16k paths.mimg
+to the other corner 843, to the farthest field 843, 10859 pushes
+msim: 4750370 bundles, 58220 calls, max depth 4, slot occupancy 40.4% (a0 2741512 a1 1770237 m 2185759 f 977859)
+ops per bundle   1.62
+ops per clock    0.97  (effective ILP; 0.75 without spill, fill, conform, rescue, retire)
+clocks           7908901  (estimate, 1.66 per bundle)
+stalled          3158531  (39.9% of the clocks)
+       2219928   28.1%  memory
+        433318    5.5%  division
+        343240    4.3%  mispredicted branch
+         47387    0.6%  call and return copies
+        114482    1.4%  store address from the same bundle
+           176    0.0%  sys
+branches         406753, 68648 mispredicted (16.9%)
+cache            16384 bytes, 1-way, 64-byte lines; a miss takes 25 clocks
+  loads          626569, 77424 missed (12.4%)
+  stores         284621, 11897 missed (4.2%)
+  written back   51283 lines
+```
+
+- *Ops per bundle* is how well the program fills the bundles. *Ops per clock*,
+  the effective ILP, also counts the waiting.
+- `--cache size[,ways[,line]]` puts a data cache in front of a slow memory, and
+  counts what it misses. `16k` alone means the board's cache: 16 KB, one way,
+  64-byte lines. `32k,4` is 32 KB with four ways.
+- `--mem-latency n` is how many clocks a miss takes. The default, 25, is about
+  what the board's DRAM takes. Without `--cache`, every load and store goes to
+  the memory.
+- With neither of the two, memory never makes the core wait, as with the
+  board's block RAM.
+
+None of this changes what the program computes, only the numbers printed at the
+end. All addresses go through the cache, also those below 32 KB, which on the
+board are block RAM.
+
+It is an estimate. The rules are the core's (`millet-sim/src/clock.rs`). Left
+out are saving registers of deep calls, running out of registers, DRAM refresh,
+and clearing new DRAM pages. Code is always there at once: the core has no
+instruction cache.
+
+It was compared with the Verilog simulation on the 13 programs from `examples/`
+and `cc/tests` that take over 5000 clocks. It is at most 8% off, and mostly
+within 3%. With all data behind a cache of two lines (`make -C hw test-low`) it
+is at most 6% off, with `--mem-latency 29` to match the DRAM model of that test,
+which is slower than the real one. Short programs are further off, because
+starting the core takes some clocks too.
 
 ## Watching it run
 
@@ -366,7 +422,8 @@ millet-sim/    the simulator                                  (binary: msim)
 millet-view/   the trace viewer                              (binary: mview)
 examples/      hand-written .mil programs
 examples/ilp/  programs with ILP, member-independent .gm and their .mil
-cc/            the C compiler: cproc, and QBE with a Millet target
+cc/            the C compiler: cproc, and QBE with a Millet target;
+               C programs in cc/tests (small) and cc/bench (larger)
 hw/            the core in SystemVerilog, and the FPGA board
 bench/         C programs on Millet and on a RISC-V core, clock by clock
 tests/golden/  committed --trace-json traces (MILLET_BLESS=1 to regenerate)
@@ -396,7 +453,7 @@ belt-8 variant is a parameter change rather than a fork.
   had live when it executed it;
 - golden `--trace-json` traces for the small programs.
 
-`make -C cc test` compiles the programs in `cc/tests` for this computer and for
+`make -C cc test` compiles the programs in `cc/tests` and `cc/bench` for this computer and for
 Millet, and compares what they print. `hw/README.md` has the tests of the
 hardware.
 
