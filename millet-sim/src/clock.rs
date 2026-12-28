@@ -1,8 +1,8 @@
 //! An estimate of how many clocks a run takes, and what they go to.
 //!
 //! The simulator itself counts bundles. This module looks at the same run and
-//! adds the clocks in which the FPGA core (`hw/README.md`, "Clocks in which no
-//! bundle starts") could not start a bundle. It never changes a result.
+//! adds the clocks in which the FPGA core (`docs/src/inside/core.md`, "When no
+//! bundle can start") could not start a bundle. It never changes a result.
 //!
 //! Memory answers at once unless `Options::mem` describes a slower one. Then
 //! every load and store goes through it, by the rules of the board's DRAM and

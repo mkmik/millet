@@ -6,7 +6,7 @@ kind = "hw"
 intent = "induced"
 research = "done"
 status = "done"
-refs = ["hw/README.md"]
+refs = ["docs/src/inside/core.md#branches"]
 +++
 
 1024 two-bit counters, chosen by the address and the last eight branches. A

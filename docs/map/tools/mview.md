@@ -25,7 +25,6 @@ id = "source"
 title = "Show the real source, with its comments, not the disassembly"
 status = "todo"
 needs = ["/tools/mas#source-map"]
-refs = ["BACKLOG.md item 3"]
 
 [[needs]]
 on = "/tools/msim"

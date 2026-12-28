@@ -6,7 +6,7 @@ kind = "isa"
 intent = "goal"
 research = "done"
 status = "done"
-refs = ["PRD.md section 8.3"]
+refs = ["docs/src/reference/rules.md#scratchpad"]
 +++
 
 `spill` and `fill` move whole values, with their None or NaR tag. Each call

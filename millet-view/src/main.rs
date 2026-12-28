@@ -301,7 +301,7 @@ struct Rec {
     live_out: u16,
     belt_in: [u64; BELT_MAX],
     belt: [u64; BELT_MAX],
-    /// Metadata over the live prefix of each belt: NaR and None (PRD §8.6).
+    /// Metadata over the live prefix of each belt: NaR and None (docs: None and NaR).
     tags_in: (u16, u16),
     tags: (u16, u16),
     /// value, slot, bundles since it was issued, metadata.
@@ -441,7 +441,7 @@ struct Acc {
     applied: usize,
     mem: BTreeMap<u64, u8>,
     last_store: Option<u64>,
-    /// Per frame depth — the scratchpad is frame-local (PRD §6.2), and it
+    /// Per frame depth — the scratchpad is frame-local (docs: Calls), and it
     /// holds whole operands, metadata included (§8.6).
     scratch: Vec<BTreeMap<u8, (u64, Tag)>>,
     /// Bundle currently executing at each depth: the call stack.
@@ -747,8 +747,8 @@ impl App {
         let ops = ops_at(&self.img, r.bundle);
 
         // Which slots read which value: one on the entry belt, or one of
-        // `r.drops`. An op's positions count what dropped before it reads (PRD
-        // §5.3): the constants of its bundle for an ALU op or a load, all but
+        // `r.drops`. An op's positions count what dropped before it reads (docs:
+        // Phases): the constants of its bundle for an ALU op or a load, all but
         // slot F's own results for a store, a spill or slot F.
         let own = |slot: Slot| ops.iter().find(|(s, _)| *s == slot).map(|(_, op)| op);
         let consts = (0..r.drops.len()).filter(|&d| {
@@ -775,7 +775,7 @@ impl App {
             }
         }
         // `conform`/`rescue` rewrite the belt last, so each exit position names
-        // where it was picked up from (PRD §7.2).
+        // where it was picked up from (docs: Reshaping the belt).
         let reshape: Vec<Option<usize>> = match ops.iter().find(|(_, op)| op.is_reshape()) {
             Some((_, Op::Conform(list))) => list.iter().map(|p| Some(*p as usize)).collect(),
             Some((_, Op::Rescue(m))) => (0..BELT_MAX)

@@ -5,7 +5,7 @@ aka = ["NaR", "None", "not a result", "speculation", "metadata"]
 kind = "isa"
 intent = "goal"
 research = "done"
-refs = ["PRD.md section 8.6", "MILL-NOTES.md Q3", "https://millcomputing.com/pptx/metadata.021.pptx"]
+refs = ["docs/src/reference/rules.md#none-and-nar", "docs/src/background/mill-notes.md#q3-what-a-value-carries-besides-its-bits", "https://millcomputing.com/pptx/metadata.021.pptx"]
 
 [[feature]]
 id = "nar"

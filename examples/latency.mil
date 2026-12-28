@@ -7,7 +7,7 @@
 ; on its way behind all of them. When the sum is done, so is the division.
 ;
 ; How long a division takes depends on the machine and on the numbers; the
-; FPGA core needs 41 bundles for the longest ones (hw/README.md). A delay that
+; FPGA core needs 41 bundles for the longest ones (docs: The core). A delay that
 ; is too short still gives the right result there, but the bundle it lands in
 ; waits for the divider.
 ;

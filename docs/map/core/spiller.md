@@ -6,7 +6,7 @@ kind = "hw"
 intent = "induced"
 research = "done"
 status = "done"
-refs = ["hw/README.md", "MILL-NOTES.md Q2"]
+refs = ["docs/src/inside/core.md#calls", "docs/src/background/mill-notes.md#q2-results-in-flight-calls-and-returns"]
 +++
 
 A call saves 16 names in one clock and leaves the values where they are. When

@@ -6,7 +6,7 @@ kind = "software"
 intent = "induced"
 research = "done"
 status = "done"
-refs = ["hw/mon.mil", "hw/README.md"]
+refs = ["hw/mon.mil", "docs/src/inside/monitor.md"]
 +++
 
 213 bundles of Millet assembly. It speaks a subset of GDB's protocol over the

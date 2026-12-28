@@ -4,10 +4,10 @@
 //! clocks the hardware would take. Results drop at bundle end in (issuing
 //! bundle, slot) order. ALU ops and loads read the belt before the bundle with
 //! the bundle's own constants on it; stores, spills and slot F read it after
-//! the drops (`docs/ISA.md`, "Phases"). `conform`/`rescue` rewrite the belt
-//! last (PRD §3.1, §5.3, §7.2).
+//! the drops (docs: Phases). `conform`/`rescue` rewrite the belt
+//! last (docs: Drop order, Reshaping the belt).
 //!
-//! Every belt and scratchpad value carries its metadata tag (PRD §8.6): a
+//! Every belt and scratchpad value carries its metadata tag (docs: None and NaR): a
 //! failed operation drops a NaR rather than stopping the machine, and the
 //! fault surfaces at the store, branch or `sys` that realizes it.
 
@@ -166,7 +166,7 @@ struct Frame {
     live: u16,
     scratch: Vec<Value>,
     pending: Vec<Pending>,
-    /// Bundles executed in this frame; latencies are frame-local (PRD §6.2).
+    /// Bundles executed in this frame; latencies are frame-local (docs: Calls).
     time: usize,
     pc: usize,
     /// What dropped each belt position.
@@ -183,7 +183,7 @@ struct Frame {
 impl Frame {
     fn new(cfg: &Config, pc: usize) -> Frame {
         // Nothing has been dropped and nothing spilled, so every position holds
-        // a None — the metadata replacement for v0's reads-as-zero (PRD §12.8).
+        // a None — the metadata replacement for v0's reads-as-zero (docs: None and NaR).
         Frame {
             belt: vec![Value::NONE; cfg.belt],
             live: 0,
@@ -514,7 +514,7 @@ impl<'a> Machine<'a> {
         let mut drops: Vec<(Value, Slot, usize)> = Vec::new();
 
         // -- slots A0, A1, M -------------------------------------------------
-        // In phases (PRD §5.3). First the constants. Then the ALU ops and a
+        // In phases (docs: Phases). First the constants. Then the ALU ops and a
         // load, which read the entry belt with those constants on it. Then
         // everything drops that lands at the end of this bundle, and a store or
         // spill, like slot F after it, reads the belt as that left it.
@@ -587,7 +587,7 @@ impl<'a> Machine<'a> {
                     delay,
                 } => Some(match Value::poison(&[b(*addr)]) {
                     // A load is speculable: a poisoned address propagates and a
-                    // load that cannot be satisfied drops a NaR (PRD §8.6).
+                    // load that cannot be satisfied drops a NaR (docs: None and NaR).
                     Some(p) => p,
                     None => {
                         let a = b(*addr).bits.wrapping_add(*offset as i64 as u64);
@@ -739,7 +739,7 @@ impl<'a> Machine<'a> {
             }
         }
         // The scratchpad holds operands, not bytes: a spilled NaR fills back as
-        // the same NaR (PRD §8.6).
+        // the same NaR (docs: None and NaR).
         for (s, d) in spill_deps {
             self.frames[depth].scr_prov[s] = d;
         }
@@ -1326,7 +1326,7 @@ fn tag_field(v: Value) -> &'static str {
 }
 
 /// Arithmetic on values already known to be untagged. A failure drops a NaR
-/// carrying its origin rather than stopping the machine (PRD §8.6).
+/// carrying its origin rather than stopping the machine (docs: None and NaR).
 fn alu(op: AluOp, x: u64, y: u64, pc: usize) -> Value {
     let (sx, sy) = (x as i64, y as i64);
     let nar = |k| Value::nar(k, pc);

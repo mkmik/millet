@@ -1,4 +1,5 @@
-//! The static belt model (PRD §3.2) and the checks of PRD §9.3.
+//! The static belt model (docs: The belt is static) and the checks that use it
+//! (docs: Checks and error codes).
 //!
 //! Belt occupancy is a static property of the instruction stream, so each EBB
 //! can be checked independently starting from its declared entry arity. The
@@ -378,11 +379,11 @@ fn check_ebb(
             .map(|n| ctx.intern(n))
             .collect();
 
-        // The belt as the bundle's phases see it (PRD §5.3). For ALU ops and a
+        // The belt as the bundle's phases see it (docs: Phases). For ALU ops and a
         // load, `ready`: its constants are on it. For a store, a spill and
         // slot F, `belt` from here on: everything has dropped that lands at
         // the end of this bundle, but for what slot F itself returns. That is
-        // in (issuing bundle, slot) order (PRD §3.1).
+        // in (issuing bundle, slot) order (docs: Drop order).
         let mut ready = belt.clone();
         pending.sort_by_key(|p| (p.issue, p.slot));
         for p in pending.iter().filter(|p| p.retire_at == t) {
@@ -706,7 +707,7 @@ fn check_ebb(
             }
         }
 
-        // Reshape, applied last against the post-drop belt (PRD §7.2).
+        // Reshape, applied last against the post-drop belt (docs: Reshaping the belt).
         if !shape_ok && !ctx.looking {
             return edges;
         }
@@ -825,7 +826,7 @@ fn check_ebb(
         }
 
         if is_last {
-            // Fall-through into the next EBB is a real edge (PRD §4).
+            // Fall-through into the next EBB is a real edge (docs: Blocks and edges).
             if t + 1 >= bundles.len() {
                 ctx.err(
                     "E0",
@@ -1077,7 +1078,7 @@ fn edge_check(
         }
     }
     // Values above the arity are *not* an error: truncation is
-    // machine-enforced (PRD §4), and the standard loop idiom deliberately
+    // machine-enforced (docs: Blocks and edges), and the standard loop idiom deliberately
     // leaves the branch condition sitting just above the carried set —
     // the reshape has to happen in the bundle before the branch, so the
     // condition cannot be anywhere else.

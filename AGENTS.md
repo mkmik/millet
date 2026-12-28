@@ -1,5 +1,13 @@
 # Notes for coding agents
 
+## The book
+
+`docs/src/` is the documentation, an [mdbook](https://rust-lang.github.io/mdBook/). Each thing is explained in one place, and the READMEs only link to it. `docs/src/contributing.md` says how to write there.
+
+- When a change makes a page wrong, fix the page in the same PR.
+- `(docs: Drop order)` in a comment means the heading "Drop order" in `docs/src/`, mostly in `reference/`. If you rename a heading, search for it.
+- Run `mdbook build docs` after changing it.
+
 ## The map
 
 `docs/map/` is Millet's [todography](docs/map/README.md) map: one Markdown file per component, with TOML front matter. The format is at https://mkmik.github.io/todography/reference/format.html.

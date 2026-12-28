@@ -6,7 +6,7 @@ kind = "isa"
 intent = "goal"
 research = "done"
 milestone = "m1"
-refs = ["PRD.md section 5.4", "PRD.md section 8.2", "https://millcomputing.com/pptx/2013-10-16_mill_cpu_hierarchy_08.pptx"]
+refs = ["docs/src/reference/rules.md#latency", "docs/src/reference/rules.md#loads-and-stores", "https://millcomputing.com/pptx/2013-10-16_mill_cpu_hierarchy_08.pptx"]
 
 [[feature]]
 id = "fixed"

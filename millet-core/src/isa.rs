@@ -1,21 +1,21 @@
 //! The Millet instruction set: opcode table, decoded operation form, encoding
-//! and decoding (PRD §5, §10).
+//! and decoding (docs: Operations, Bits and files).
 //!
 //! Every slot is exactly 32 bits with the opcode in the top byte. Field
-//! positions follow the encoding sketch in PRD §10 literally, reading each
+//! positions follow "Bits and files" in the docs literally, reading each
 //! `[a:8][b:4]...` left-to-right from bit 31 down.
 
 use std::fmt;
 
 pub const MAX_ARGS: usize = 3;
 pub const MAX_CONFORM: usize = 6;
-/// How many bundles a division may be given (PRD §5.4).
+/// How many bundles a division may be given (docs: Latency).
 pub const DIV_DELAY: std::ops::RangeInclusive<u8> = 4..=63;
-/// How many bundles a load may be given (PRD §8.2).
+/// How many bundles a load may be given (docs: Loads and stores).
 pub const LOAD_DELAY: std::ops::RangeInclusive<u8> = 3..=63;
 
 /// The four slots of a bundle, in the order they appear in the bundle and in
-/// the drop-ordering rule of PRD §3.1.
+/// the order in which results drop (docs: Drop order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Slot {
     A0 = 0,
@@ -176,7 +176,7 @@ impl AluOp {
         })
     }
 
-    /// PRD §5.4. A division has none of its own: `Op::Div` says when it lands.
+    /// docs: Latency. A division has none of its own: `Op::Div` says when it lands.
     pub fn latency(self) -> u32 {
         match self {
             AluOp::Mul => 3,
@@ -282,7 +282,7 @@ pub enum Op {
     },
     /// Call the function-table index held on the belt. The result count is in
     /// the instruction, not the callee's declaration: the belt has to renumber
-    /// by a statically known amount (PRD §3.2), and the callee is not known
+    /// by a statically known amount (docs: The belt is static), and the callee is not known
     /// until the call executes. The simulator faults if the two disagree.
     CallI {
         nres: u8,
@@ -299,7 +299,7 @@ pub enum Op {
 }
 
 impl Op {
-    /// Which slots may hold this op (PRD §5.2).
+    /// Which slots may hold this op (docs: Operations).
     pub fn allowed_in(&self, slot: Slot) -> bool {
         match self {
             Op::Nop => true,
@@ -321,7 +321,7 @@ impl Op {
     }
 
     /// Latency in bundles, or `None` for ops that produce no result.
-    /// Latency 1 means "retires at the end of the issuing bundle" (PRD §5.4),
+    /// Latency 1 means "retires at the end of the issuing bundle" (docs: Latency),
     /// so an op issued in bundle `t` with latency `L` retires at the end of
     /// bundle `t + L - 1`. Load delays are latencies on that same scale.
     pub fn latency(&self) -> Option<u32> {
@@ -397,7 +397,7 @@ impl Op {
                 v
             }
             Op::Retn { res } => res.clone(),
-            // `sys` is the one op that takes fixed positions (PRD §9.5).
+            // `sys` is the one op that takes fixed positions (docs: System calls).
             Op::Sys(code) => match code {
                 0 | 4 => vec![0],
                 1 | 2 => vec![0, 1, 2],
@@ -408,7 +408,7 @@ impl Op {
     }
 
     /// `con` and `none` run in the first phase of their bundle: its ALU ops and
-    /// its load see the result (PRD §5.3).
+    /// its load see the result (docs: Phases).
     pub fn is_const(&self) -> bool {
         matches!(self, Op::Con { .. } | Op::NoneVal)
     }

@@ -5,7 +5,7 @@ aka = ["family", "Tin", "Gold", ".member"]
 kind = "isa"
 intent = "goal"
 research = "done"
-refs = ["PRD.md section 2", "README.md"]
+refs = ["docs/src/reference/rules.md#the-machine", "README.md"]
 
 [[feature]]
 id = "declare"

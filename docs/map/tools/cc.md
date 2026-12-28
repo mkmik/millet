@@ -2,7 +2,7 @@
 title = "C compiler"
 summary = "C to the intermediate code of QBE or LLVM, to .gm, to bundles, to an image"
 aka = ["cproc", "qbe", "C", "llvm", "clang"]
-refs = ["cc/README.md"]
+refs = ["docs/src/inside/compiler.md"]
 kind = "tool"
 intent = "goal"
 research = "outline"
@@ -24,7 +24,7 @@ needs = ["#qbe"]
 id = "optimize"
 title = "Functions put into their callers, cheaper array addresses, sums kept out of memory"
 status = "done"
-note = "By LLVM. It makes Embench 1.77 times as fast as qbe does on Millet, and 2.8 times on a RISC-V core (t8y:/tools/bench)"
+note = "By LLVM. It makes Embench 1.75 times as fast as qbe does on Millet, and 2.8 times on a RISC-V core (t8y:/tools/bench)"
 needs = ["#llvm"]
 
 [[feature]]

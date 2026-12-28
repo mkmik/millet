@@ -6,7 +6,7 @@ kind = "hw"
 intent = "goal"
 research = "done"
 milestone = "m1"
-refs = ["hw/README.md", "https://github.com/AngeloJacobo/UberDDR3"]
+refs = ["docs/src/inside/memory.md", "https://github.com/AngeloJacobo/UberDDR3"]
 
 [[feature]]
 id = "cache"

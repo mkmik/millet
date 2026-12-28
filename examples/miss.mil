@@ -13,7 +13,7 @@
 ;
 ; If the results come later than the program says, only the bundle the first
 ; one lands in waits, and the sum is still right. On the FPGA core that needs
-; a delay of 8 or more; one that is due sooner stops the core (hw/README.md).
+; a delay of 8 or more; one that is due sooner stops the core (docs: The memory).
 ;
 ; Eight loads of this kind can be on their way at once. They are one line of
 ; the DRAM, so the other seven are quick.

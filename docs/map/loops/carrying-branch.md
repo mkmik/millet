@@ -7,7 +7,7 @@ intent = "aspiration"
 research = "done"
 milestone = "m2"
 status = "todo"
-refs = ["PRD.md section 12", "MILL-NOTES.md 1b", "QUESTIONS.md"]
+refs = ["docs/src/background/decisions.md", "docs/src/background/mill-notes.md#1b-where-ways-meet-conform-rescue-and-branches-with-arguments"]
 
 [[needs]]
 on = "/isa/ebb#reshape"

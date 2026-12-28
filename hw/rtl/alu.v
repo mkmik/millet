@@ -46,7 +46,7 @@ module alu (
         c_two    <= op_d >= 8'h01 && op_d <= 8'h13;
     end
 
-    // ---- poison: None wins over NaR, otherwise the first NaR (PRD 8.6) ----
+    // ---- poison: None wins over NaR, otherwise the first NaR (docs: None and NaR) ----
     wire xp = x[65:64] != T_VAL, yp = y[65:64] != T_VAL;
     wire bad  = c_two && (xp || yp);
     wire none = c_none || bad && (x[65:64] == T_NONE || y[65:64] == T_NONE);

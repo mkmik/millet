@@ -7,7 +7,7 @@ intent = "aspiration"
 research = "outline"
 milestone = "m3"
 status = "todo"
-refs = ["https://millcomputing.com/pptx/execution.02.pptx", "MILL-NOTES.md Q2"]
+refs = ["https://millcomputing.com/pptx/execution.02.pptx", "docs/src/background/mill-notes.md#q2-results-in-flight-calls-and-returns"]
 
 [[needs]]
 on = "/isa/phasing#call"
@@ -22,5 +22,5 @@ On the Mill a bundle can hold several calls. They run one after another in
 slot order, and each return goes directly to the next function.
 
 One trap to know about: if a tail call reuses its caller's frame number, a
-slow result of the old function could land in the new one (`MILL-NOTES.md`,
-2c).
+slow result of the old function could land in the new one (2c in
+[the notes](../../src/background/mill-notes.md)).

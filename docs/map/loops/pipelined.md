@@ -6,7 +6,7 @@ kind = "isa"
 intent = "goal"
 research = "done"
 milestone = "m2"
-refs = ["examples/memcpy_pipelined.mil", "hw/tests/pipeline.mil", "https://millcomputing.com/pptx/pipelining.06.pptx", "MILL-NOTES.md 1c"]
+refs = ["examples/memcpy_pipelined.mil", "hw/tests/pipeline.mil", "https://millcomputing.com/pptx/pipelining.06.pptx", "docs/src/background/mill-notes.md#1c-loops-retire-stations-and-retire"]
 
 [[feature]]
 id = "by-hand"

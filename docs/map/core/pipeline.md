@@ -5,7 +5,7 @@ aka = ["bypass", "belt renaming"]
 kind = "hw"
 intent = "goal"
 research = "done"
-refs = ["hw/rtl/millet_core.v", "hw/README.md"]
+refs = ["hw/rtl/millet_core.v", "docs/src/inside/core.md"]
 
 [[feature]]
 id = "issue"

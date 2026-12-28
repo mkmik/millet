@@ -6,7 +6,7 @@ kind = "isa"
 intent = "aspiration"
 research = "outline"
 milestone = "m3"
-refs = ["PRD.md section 12"]
+refs = ["docs/src/background/decisions.md"]
 
 [[feature]]
 id = "slots"

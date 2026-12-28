@@ -1,4 +1,4 @@
-//! One test per static check of PRD §9.3, plus the encoding guards.
+//! One test per static check of "Checks and error codes" in the docs, plus the encoding guards.
 
 use millet_asm::asm;
 use millet_core::Config;

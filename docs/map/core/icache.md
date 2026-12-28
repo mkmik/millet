@@ -7,7 +7,7 @@ intent = "aspiration"
 research = "outline"
 milestone = "m5"
 status = "todo"
-refs = ["hw/README.md"]
+refs = ["docs/src/board/overview.md"]
 
 [[needs]]
 on = "/mem/dram"

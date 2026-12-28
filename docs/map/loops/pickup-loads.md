@@ -6,7 +6,7 @@ kind = "isa"
 intent = "aspiration"
 research = "outline"
 milestone = "m2"
-refs = ["https://millcomputing.com/pptx/2013-10-16_mill_cpu_hierarchy_08.pptx", "MILL-NOTES.md 1a", "PRD.md section 12"]
+refs = ["https://millcomputing.com/pptx/2013-10-16_mill_cpu_hierarchy_08.pptx", "docs/src/background/mill-notes.md#1a-they-land-in-the-next-block-but-not-across-a-branch-that-carries-arguments", "docs/src/background/decisions.md"]
 
 [[feature]]
 id = "pickup"
