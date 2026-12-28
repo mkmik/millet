@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use millet_asm::asm;
 use millet_core::Config;
 use millet_sim::clock::Memory;
-use millet_sim::{Options, Stop, run_capture};
+use millet_sim::{Machine, Options, Stop, ilp, run_capture};
 
 fn examples_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -109,7 +109,7 @@ fn strlen_loop() {
 }
 
 #[test]
-fn arraysum_loop_reshaped_with_rescue() {
+fn arraysum_lists_what_its_loop_carries() {
     expect_exit("arraysum", 150);
 }
 
@@ -179,8 +179,8 @@ fn life_two_rows_at_a_time() {
 fn estimated_clocks_are_close_to_the_hardware() {
     for (name, hw, most_off) in [
         ("fib", 127_169, 0.08),
-        ("ilp/life", 44_210, 0.01),
-        ("ilp/mandel", 590_741, 0.01),
+        ("ilp/life", 43_246, 0.01),
+        ("ilp/mandel", 591_102, 0.01),
     ] {
         let img = millet_asm::load(examples_dir().join(format!("{name}.mil")).to_str().unwrap());
         let r = run_capture(&img.unwrap(), Options::default());
@@ -234,4 +234,44 @@ fn the_kernels_are_specialized_from_their_gm() {
             "examples/ilp/{name}.mil is stale: mspec examples/ilp/{name}.gm > examples/ilp/{name}.mil"
         );
     }
+}
+
+/// How long a belt `msim --ilp` says that a program needs: with its spills, and
+/// with none.
+#[test]
+fn the_limit_study_knows_every_value_on_the_belt() {
+    let reach = |body: &str| {
+        let src =
+            format!(".member alu=2 mem=1 flow=1 belt=16 scratch=64\n.func main(0) -> 0\n{body}\n");
+        let a = millet_asm::assemble(&src, &Config::default()).unwrap();
+        let (mut out, mut log) = (Vec::new(), Vec::new());
+        let opts = Options {
+            ilp: true,
+            ..Options::default()
+        };
+        let mut m = Machine::new(&a.image, Config::default(), opts, &mut out, &mut log);
+        assert!(matches!(m.run(), Stop::Exit(_)), "{src}");
+        let ops = &m.ilp_ops;
+        [true, false].map(|spills| {
+            let w = ilp::Width {
+                alu: 2,
+                mem: 1,
+                spills,
+            };
+            ilp::schedule(ops, &ilp::visits(ops), w).reach
+        })
+    };
+    // a value from before the block is read again after a `rescue` moved it
+    let entry = "a0 con 1\n a1 con 2\n f br b\n\n.ebb b(2)\n
+        f rescue 2\n\n f sys 5\n\n f rescue 2\n\n f sys 0";
+    assert_eq!(reach(entry), [2, 2]);
+    // the older one of the two results of a call
+    let call = "f call two\n\n f sys 5\n\n f rescue 4\n\n f sys 0\n
+        .func two(0) -> 2\n a0 con 3\n a1 con 4\n f retn b1, b0";
+    assert_eq!(reach(call), [3, 3]);
+    // two values that wait in the scratchpad while three others drop
+    let spills = "f sys 5\n\n m spill s0, b0\n f sys 5\n\n m spill s1, b0\n f rescue 0\n
+        f sys 5\n\n f sys 5\n\n f sys 5\n\n m fill s0\n\n m fill s1\n\n a0 nop\n\n a0 nop\n
+        f br end, b0, b1\n\n.ebb end(2)\n a0 sub b0, b1\n f sys 0";
+    assert_eq!(reach(spills), [2, 5]);
 }

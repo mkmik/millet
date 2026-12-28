@@ -11,6 +11,7 @@ has nothing to do with the company.
 
 - The belt, and the fixed order in which results drop.
 - Bundles, where the program decides what runs together.
+- Branches that put the belt in order for the block they go to.
 - Phases inside a bundle.
 - Calls with a fresh belt and scratchpad.
 - Delays that the program chooses, for loads and divisions.
@@ -29,7 +30,6 @@ that says more, and whether it is planned.
 | a load sees the stores that happen while it is in flight | it does not see them. It is decided to change this | [load-as-landing] |
 | other work goes on during several cache misses | during one at a time | [retire-stations] |
 | five phases: `fill`, `pick` and `call` have their own place in a bundle | three | [phasing] |
-| branches that put the belt in order | `conform` or `rescue` in the bundle before | [carrying-branch] |
 | a specializer that overlaps loops | only by hand | [loop-scheduler] |
 | width and number of elements in the tag of a value | every value is one number of 64 bits | [width], [vectors] |
 | four ways to handle overflow, floating point | numbers wrap around, and are whole | [overflow], [float] |
@@ -48,7 +48,6 @@ that says more, and whether it is planned.
 [load-as-landing]: https://github.com/mkmik/millet/blob/main/docs/map/mem/load-as-landing.md
 [retire-stations]: https://github.com/mkmik/millet/blob/main/docs/map/mem/retire-stations.md
 [phasing]: https://github.com/mkmik/millet/blob/main/docs/map/isa/phasing.md
-[carrying-branch]: https://github.com/mkmik/millet/blob/main/docs/map/loops/carrying-branch.md
 [loop-scheduler]: https://github.com/mkmik/millet/blob/main/docs/map/tools/loop-scheduler.md
 [width]: https://github.com/mkmik/millet/blob/main/docs/map/data/width.md
 [vectors]: https://github.com/mkmik/millet/blob/main/docs/map/data/vectors.md

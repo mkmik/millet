@@ -54,6 +54,13 @@ milestone = "m3"
 note = "Until then only loops written by hand overlap. Every flow op waits until all results have landed"
 needs = ["#reorder", "/loops/pipelined#by-hand"]
 
+[[feature]]
+id = "list-on-exit"
+title = "A conditional branch into a block with several ways in lists its values itself"
+status = "todo"
+note = "Today it does so only if all the values are on the belt at that time, and slot M is free. Otherwise it goes to a block of its own that lists them. Making the values earlier, everywhere, made about half of the C programs slower. It has to pick"
+needs = ["/loops/carrying-branch"]
+
 [[needs]]
 on = "/tools/mas"
 why = "mspec's output is .mil, and mas checks it"

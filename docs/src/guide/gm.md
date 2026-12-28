@@ -24,23 +24,21 @@ This is `sum.gm`:
     sys 0, %sum1
 ```
 
-There are no slots, no bundles, no positions, no `conform` and no `.member` line.
+There are no slots, no bundles, no positions and no `.member` line.
 
 ```
 target/release/mspec sum.gm > sum.mil
 target/release/msim sum.mil
 ```
 
-The loop that `mspec` makes takes 2 bundles per round, as the better one in
+The loop that `mspec` makes takes 1 bundle per round, as the better one in
 [Loops](loops.md) does:
 
 ```mil
 .ebb loop(left, sum, one)
     a0  add %sum, %left -> sum1
     a1  sub %left, %one -> left1
-    f   rescue 0x13
-
-    f   brt %left1, loop
+    f   brt %left1, loop, %left1, %sum1, %one
 ```
 
 It keeps the constant 1 on the belt and does not make it again in every round.
@@ -53,6 +51,14 @@ It keeps the constant 1 on the belt and does not make it again in every round.
   `done` reads `%sum1`, which `loop` made.
 - **A block takes parameters only for what differs** from one way in to another. Here
   that is `sum` and `left`. Each branch says what it brings: `loop(%sum1, %left1)`.
+- **`bri` brings nothing.** A block that it can go to has no parameters. It can still read
+  every value that was made before it.
+- **`con &name` is the only way to the address of a block.** `mspec` leaves out blocks that nobody names,
+  and moves the others around. So `&name` plus 1 is not the next block.
+  And if a block only goes on to another one, both can have the same address.
+- **Values that do not fit on the belt wait somewhere else**: first in the scratchpad, then on the
+  stack, if `.def __sp` says where that is. Memory cannot hold a [NaR](../ideas/metadata.md), so there
+  a value that is one stops the program, even if nobody would have needed it.
 - **`sys` lists what it reads**, `b0` first: `sys 1, %fd, %buf, %len`.
 - **A division has the shortest delay that is allowed.** `mspec` makes it longer if
   there is other work to do.
@@ -80,10 +86,10 @@ of Life:
 ```text
 bundles for one pass through `it`, and the speedup over 2 ALU + 1 memory slot with 16 belt positions
  ALU mem      belt 16        belt 32        belt 64
-   2   1      42  1.00x      38  1.11x      38  1.11x
-   3   2      31  1.35x      29  1.45x      27  1.56x
-   4   2      27  1.56x      22  1.91x      22  1.91x
-   8   2      28  1.50x      17  2.47x      17  2.47x
+   2   1      41  1.00x      38  1.08x      38  1.08x
+   3   2      30  1.37x      28  1.46x      27  1.52x
+   4   2      26  1.58x      22  1.86x      22  1.86x
+   8   2      27  1.52x      17  2.41x      17  2.41x
 ```
 
 With more slots, a longer belt matters more: the values in between need a place.

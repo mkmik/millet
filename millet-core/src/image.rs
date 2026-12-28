@@ -4,8 +4,8 @@
 use std::fmt;
 
 pub const MAGIC: &[u8; 4] = b"MILT";
-/// 3: a bundle's ops see each other's results (phases).
-pub const VERSION: u32 = 3;
+/// 4: a branch lists what the belt becomes; there is no `conform`.
+pub const VERSION: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EbbEntry {
@@ -87,6 +87,9 @@ impl<'a> Reader<'a> {
     fn u32(&mut self) -> Result<u32, ImageError> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
+    fn u8(&mut self) -> Result<u8, ImageError> {
+        u8::try_from(self.u32()?).map_err(|_| ImageError("a number is over 255".into()))
+    }
     fn u64(&mut self) -> Result<u64, ImageError> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
@@ -154,7 +157,7 @@ impl Image {
         for _ in 0..n_ebbs {
             ebbs.push(EbbEntry {
                 bundle: r.u32()?,
-                arity: r.u32()? as u8,
+                arity: r.u8()?,
                 name: r.string()?,
             });
         }
@@ -162,8 +165,8 @@ impl Image {
         for _ in 0..n_funcs {
             funcs.push(FuncEntry {
                 ebb: r.u32()?,
-                arity: r.u32()? as u8,
-                nres: r.u32()? as u8,
+                arity: r.u8()?,
+                nres: r.u8()?,
                 name: r.string()?,
             });
         }
@@ -182,8 +185,20 @@ impl Image {
         if funcs.iter().any(|f| f.ebb as usize >= ebbs.len()) {
             return Err(ImageError("a function's EBB index is out of range".into()));
         }
+        if funcs.iter().any(|f| f.arity != ebbs[f.ebb as usize].arity) {
+            return Err(ImageError("a function and its EBB differ in arity".into()));
+        }
         if ebbs.iter().any(|e| e.bundle as usize >= bundles.len()) {
             return Err(ImageError("an EBB starts past the last bundle".into()));
+        }
+        if ebbs.iter().any(|e| e.arity as usize > crate::BELT_MAX) {
+            return Err(ImageError("an EBB takes more than the belt holds".into()));
+        }
+        // the hardware knows an EBB by where it starts
+        let mut starts: Vec<u32> = ebbs.iter().map(|e| e.bundle).collect();
+        starts.sort();
+        if starts.windows(2).any(|w| w[0] == w[1]) {
+            return Err(ImageError("two EBBs start at the same bundle".into()));
         }
         Ok(Image {
             bundles,
@@ -262,8 +277,16 @@ mod tests {
         let mut bad = img.clone();
         bad.funcs[0].ebb = 5;
         assert!(Image::from_bytes(&bad.to_bytes()).is_err());
-        bad = img;
+        bad = img.clone();
         bad.ebbs[0].bundle = 2;
+        assert!(Image::from_bytes(&bad.to_bytes()).is_err());
+        bad = img.clone();
+        bad.ebbs[0].arity = 1;
+        assert!(Image::from_bytes(&bad.to_bytes()).is_err());
+        (bad.ebbs[0].arity, bad.funcs[0].arity) = (32, 32);
+        assert!(Image::from_bytes(&bad.to_bytes()).is_err());
+        bad = img;
+        bad.ebbs.push(bad.ebbs[0].clone());
         assert!(Image::from_bytes(&bad.to_bytes()).is_err());
     }
 }

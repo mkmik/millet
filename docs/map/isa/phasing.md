@@ -17,7 +17,7 @@ status = "done"
 id = "writer"
 title = "Stores, spills and slot F see everything that lands in their own bundle"
 status = "done"
-note = "Slot F is branches, calls, returns, conform, rescue and sys"
+note = "Slot F is branches and what they list, calls, returns, rescue and sys"
 
 [[feature]]
 id = "fill"

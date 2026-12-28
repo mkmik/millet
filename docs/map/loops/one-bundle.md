@@ -19,7 +19,7 @@ why = "A load and a store in one bundle"
 
 [[needs]]
 on = "/loops/carrying-branch"
-why = "conform and the branch are both in the flow slot, so together they need two bundles"
+why = "The branch and the new order of the belt in one bundle. But the list takes a memory slot, and here the load and the store need both"
 
 [[needs]]
 on = "/isa/phasing#writer"

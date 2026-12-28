@@ -30,32 +30,6 @@ number of ways out.) This one takes two values. When it starts, they are `b0` an
 Every branch to `loop` must bring them, in this order. The assembler checks that
 there are enough of them. It cannot check that they are the right ones.
 
-## Putting them in order
-
-After some work, the values that a block wants are somewhere on the belt. Two
-operations move them to the front. They compute nothing.
-
-**`conform`** takes a list. The first one in it becomes `b0`:
-
-```text
-                   b0      b1      b2      b3
-before          │   n1  │  sum1 │  one  │  sum  │
-conform b1, b0
-after           │  sum1 │   n1  │
-```
-
-**`rescue`** takes the positions to keep, one bit for each, and leaves them in
-their order:
-
-```text
-                   b0      b1      b2      b3      b4
-before          │  sum1 │   x   │   n1  │  one  │   p1  │
-rescue 0b10101      ↑               ↑               ↑        keep 0, 2 and 4
-after           │  sum1 │   n1  │   p1  │
-```
-
-`conform` can take up to 6 positions, `rescue` all 16.
-
 ## The branches
 
 | operation | goes to `loop` |
@@ -69,6 +43,39 @@ after           │  sum1 │   n1  │   p1  │
 If a branch is not taken, the next bundle runs. That may be the start of the next
 block. Then the values this block wants have to be there, just as after a branch.
 
+## Putting them in order
+
+After some work, the values that a block wants are somewhere on the belt. So a
+branch can say where they are, in a list behind the label. The first one becomes
+`b0`. Everything that is not in the list is gone:
+
+```text
+                          b0      b1      b2      b3
+before                 │   n1  │  sum1 │  one  │  sum  │
+brt b0, loop, b1, b0
+taken: `loop` finds    │  sum1 │   n1  │
+not taken              │   n1  │  sum1 │  one  │  sum  │
+```
+
+If the branch is not taken, the list does nothing.
+
+A list has up to 7 positions, and takes the place of the memory operation in its
+bundle. If that place is needed, there is **`rescue`**. It takes the positions to
+keep, one bit for each, and leaves them in their order:
+
+```text
+                   b0      b1      b2      b3      b4
+before          │  sum1 │   x   │   n1  │  one  │   p1  │
+rescue 0b10101      ↑               ↑               ↑        keep 0, 2 and 4
+after           │  sum1 │   n1  │   p1  │
+```
+
+`rescue` can keep all 16. It is an operation of its own, in the slot for branches. So
+it runs in a bundle before the branch.
+
+Neither of the two computes anything.
+
 Next: [Calls](calls.md).
 
-Exact rules: [Blocks and edges](../reference/rules.md#blocks-and-edges).
+Exact rules: [Blocks and edges](../reference/rules.md#blocks-and-edges),
+[Reshaping the belt](../reference/rules.md#reshaping-the-belt).

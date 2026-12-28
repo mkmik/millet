@@ -8,7 +8,7 @@
 //! in the scratchpad.
 //!
 //! The input (`.gm`) is `.mil` without what depends on the member: no slot
-//! tags, no bundles, no `nop`s, no belt positions, no `conform` or `rescue`.
+//! tags, no bundles, no `nop`s, no belt positions, no `rescue`.
 //!
 //! - A function is a list of EBBs, an EBB a list of operations, one per line.
 //!   Other functions do not know its EBBs, and can use the same names.
@@ -64,7 +64,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 use std::thread;
 
-use millet_core::Config;
+use millet_core::{Config, MAX_LIST};
 
 use crate::asm::split_first_word;
 use flow::{FAR, Loops, NEVER, Set};
@@ -538,7 +538,7 @@ impl Function {
                 ebbs: vec![Schedule::default(); n],
                 entry: entry.collect(),
             };
-            let (mut cost, mut again) = (0, false);
+            let mut again = false;
             for &e in order {
                 let before = homed.clone();
                 let s = self.ebb(e, &now, to, homed)?;
@@ -554,11 +554,13 @@ impl Function {
                         to.layout[t] = Some(now.entry[t].clone());
                     }
                 }
-                let len = (s.bundles.len() + s.waits) * 8 + s.moves();
-                cost += len as u64 * self.freq(e);
                 now.ebbs[e] = s;
             }
             if !again {
+                self.fold(&mut now);
+                let len = |s: &Schedule| (s.bundles.len() + s.waits) * 8 + s.moves();
+                let all = now.ebbs.iter().enumerate();
+                let cost = all.map(|(e, s)| len(s) as u64 * self.freq(e)).sum();
                 return Ok((cost, now));
             }
         }
@@ -669,7 +671,7 @@ impl Function {
         let divides = self.f.ebbs[e].ops.iter().any(Op::is_div);
         let tries = tries.into_iter().filter(|t| t.3 == 4 || divides);
         let tries = tries.take(if self.big { 5 } else { 13 });
-        let careful = (belt - 2, true, false, 4);
+        let careful = (belt, true, false, 4);
         let tries = tries.map(|t| (t, false)).chain([(careful, true)]);
         let mut best: Option<(usize, Schedule, Set)> = None;
         let mut last = Set::default();
@@ -693,7 +695,7 @@ impl Function {
             };
             let s = loop {
                 let outs = self.outs(e, to, &mine);
-                if let Some(s) = self.nothing(e, &now.entry[e], &outs) {
+                if let Some(s) = self.nothing(e, &now.entry[e], &outs, &mine) {
                     break Some(s);
                 }
                 let job = Job {
@@ -746,8 +748,19 @@ impl Function {
     }
 
     /// The EBB does nothing but go on with the same belt.
-    fn nothing(&self, e: usize, entry: &Belt, outs: &[Option<Out>]) -> Option<Schedule> {
+    fn nothing(
+        &self,
+        e: usize,
+        entry: &Belt,
+        outs: &[Option<Out>],
+        homed: &Set,
+    ) -> Option<Schedule> {
         let [Some(out)] = outs else { return None };
+        // it has to take a parameter home
+        let mut params = self.f.ebbs[e].params.iter();
+        if params.any(|&p| homed.has(p) && entry.contains(&Some(p))) {
+            return None;
+        }
         let to = self.f.ebbs[e].ops[0].edge.as_ref()?.to;
         let want = out.want.as_ref()?;
         let fits = want.iter().enumerate();
@@ -877,6 +890,37 @@ impl Function {
         Ok(r)
     }
 
+    /// `flow::split` gave some branches an EBB of their own, to put the values in
+    /// order. If one operation does all of that, the branch that leads there can
+    /// have a list instead, if slot M is free.
+    fn fold(&self, r: &mut Bundles) {
+        for e in 0..r.ebbs.len() {
+            for t in 0..r.ebbs[e].bundles.len() {
+                let b = &r.ebbs[e].bundles[t];
+                let Some(i) = b.iter().position(|(_, o)| o.is_cond()) else {
+                    continue;
+                };
+                let to = b[i].1.edge.as_ref().unwrap().to;
+                let mems = b.iter().filter(|(_, o)| o.class == Class::M).count();
+                let Schedule { bundles, belts, .. } = &r.ebbs[to];
+                let one = |(_, o): &(usize, Op)| o.is("rescue") || !o.list.is_empty() && o.is("br");
+                let folds = matches!(&bundles[..], [b] if matches!(&b[..], [o] if one(o)));
+                if self.merges[to] || mems == self.m.mem || !folds {
+                    continue;
+                }
+                let belt = belts[0].as_ref().unwrap();
+                if belt.len() <= MAX_LIST {
+                    // any place is good for what nobody needs
+                    let list = belt
+                        .iter()
+                        .map(|v| v.map_or(Arg::Text("b0".into()), Arg::Val));
+                    r.ebbs[e].bundles[t][i].1.list = list.collect();
+                    r.ebbs[to].bundles.clear();
+                }
+            }
+        }
+    }
+
     /// `used`: the names that others have.
     fn print(&self, r: &Bundles, used: &mut HashSet<String>) -> Specialized {
         let Specialized {
@@ -961,13 +1005,15 @@ impl Function {
                     }
                     // `sys` reads b0 and up
                     let shown = if o.is("sys") { 1 } else { o.args.len() };
-                    args.extend(o.args[..shown].iter().map(|a| match a {
+                    let show = |a: &Arg| match a {
                         Arg::Val(v) => format!("%{}", name(*v)),
                         Arg::Text(t) => t.clone(),
-                    }));
+                    };
+                    args.extend(o.args[..shown].iter().map(show));
                     if let Some(x) = &o.edge {
                         args.push(ebb_name(self.real(r, x.to)).clone());
                     }
+                    args.extend(o.list.iter().map(show));
                     let mut mnem = o.mnem.clone();
                     if let ("con", l) = split_first_word(&mnem)
                         && let Some(l) = l.trim().strip_prefix('&')
@@ -1054,6 +1100,13 @@ fn carry(f: &Func, m: Member, merges: &[bool]) -> Vec<Vec<Val>> {
         c.sort_by_key(|&v| (dist[e][v], v));
         let is_con = |v: Val| f.vals[v].con.is_some();
         let mut n = 0;
+        // Next to a call there is time to make a constant again, and a value can
+        // have its place.
+        if x.ops.iter().any(|o| o.is("call") || o.is("calli")) {
+            let mut reads = vec![0; f.vals.len()];
+            x.ops.iter().flat_map(Op::reads).for_each(|v| reads[v] += 1);
+            c.retain(|&v| !(is_con(v) && reads[v] == 1));
+        }
         c.retain(|&v| {
             let d = dist[e][v];
             let room = match (d >= FAR, is_con(v)) {
@@ -1189,11 +1242,12 @@ mod tests {
 ",
             M,
         );
-        // two operations, then the branch
+        // two operations and the branch, in one bundle
         let (_, l) = s.text.split_once(".ebb loop").unwrap();
         let (l, _) = l.split_once("brt").unwrap();
-        assert_eq!(l.matches("\n\n").count(), 1, "{}", s.text);
+        assert_eq!(l.matches("\n\n").count(), 0, "{}", s.text);
         assert!(!l.contains(" or ") && !l.contains(" con"), "{}", s.text);
+        assert!(s.text.contains("brt %j, loop, %"), "{}", s.text);
     }
 
     #[test]
@@ -1232,6 +1286,33 @@ mod tests {
         assert!(n(4, 2) < n(2, 1), "{} {}", n(4, 2), n(2, 1));
         let m = |belt| specialize(&src, Member { belt, ..M }).is_ok();
         assert!(m(64) && !m(65));
+    }
+
+    /// More slots than there are belt positions: not all of them can be used.
+    #[test]
+    fn the_results_of_a_bundle_fit_on_the_belt() {
+        let m = Member {
+            alu: 6,
+            mem: 2,
+            belt: 4,
+        };
+        let src = ".func touch(a, b) -> 0
+    retn
+.func main(0) -> 0
+    con 1 -> k
+    or %k, %k -> a
+    con 2 -> m
+    or %m, %m -> b
+    con 3 -> n
+    or %n, %n -> c
+    br loop(%a, %b, %c)
+.ebb loop(x, y, z)
+    sub %z, %k -> j
+    call touch, %z, %y
+    brt %j, loop(%z, %z, %a)
+    sys 0, %x
+";
+        spec(src, m);
     }
 
     #[test]
@@ -1312,6 +1393,7 @@ mod tests {
             two.contains("line 6") && two.contains("two EBBs named `next`"),
             "{two}"
         );
+        assert!(error(&src("    bri %a, %a")).contains("`bri` needs one value"));
         // a value that is not made on every way
         let e = ".func main(c) -> 0\n    brt %c, end\n    con 1 -> a\n.ebb end(0)\n    sys 0, %a\n";
         assert!(error(e).contains("`%a` is not made on every way"));
@@ -1349,7 +1431,7 @@ mod tests {
     fn what_depends_on_the_member_is_refused() {
         let e = |op: &str| error(&format!(".func main(a) -> 0\n    {op}\n    halt\n"));
         assert!(e("add b0, b1").contains("belt position"));
-        for op in ["conform %a", "rescue 0x3", "retire 1"] {
+        for op in ["rescue 0x3", "retire 1"] {
             assert!(e(op).contains("mspec"), "{op}: {}", e(op));
         }
         assert!(error(".member alu=2\n").contains(".member"));

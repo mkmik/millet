@@ -2,7 +2,7 @@
 ;
 ; `retn` drops its results onto the caller's belt in listed order, so the
 ; last-listed one becomes b0 there — the same convention as `call`, and the
-; opposite of `conform`.
+; opposite of what a branch lists.
 ;
 ; Exits with 142: 100/7 = 14 remainder 2.
 

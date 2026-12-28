@@ -6,7 +6,7 @@ pub mod isa;
 pub mod value;
 
 pub use image::{DataSeg, EbbEntry, FuncEntry, Image};
-pub use isa::{AluOp, BrKind, MAX_ARGS, MAX_CONFORM, Op, Slot};
+pub use isa::{AluOp, BrKind, MAX_ARGS, MAX_LIST, Op, Slot};
 pub use value::{NarKind, Tag, Value};
 
 /// Machine parameters (docs: The machine). Runtime, not const-generic, so the

@@ -70,8 +70,8 @@ add b0, b1 gets the free register 12
 belt        │ 12  │  5  │  9  │  2  │  7  │       the same, and 12: 7
 ```
 
-`conform` and `rescue` only put the numbers in another order. All of this happens in stage D,
-in one clock, for up to six drops.
+`rescue` and the list of a branch only pick numbers, and put them in another order. All of this
+happens in stage D, in one clock, for up to six drops.
 
 ## Finding a free register
 
@@ -115,6 +115,11 @@ right way                                  F    D ...
 
 Nothing has to be undone. Stores and faults happen in stage Y or later, and the bundles on
 the wrong way have not come that far.
+
+The belt goes back to what it was after the branch. For a branch that
+[lists values](../reference/rules.md#reshaping-the-belt), there are two such belts: the list if it is taken, and
+the whole belt if it is not. The core goes on with the one that fits its guess, and keeps the
+other for the case that the guess was wrong.
 
 ## Slow operations
 

@@ -156,15 +156,16 @@ fn rescue_names_the_post_drop_belt() {
 }
 
 #[test]
-fn conform_names_the_post_drop_belt() {
+fn a_branch_lists_positions_of_the_post_drop_belt() {
     assert_eq!(
         exit_code(
             "
 .func main(0) -> 0
     a0  con 7
     a1  con 9
-    f   conform b1
+    f   br next, b1
 
+.ebb next(1)
     f   sys 0
 "
         ),
@@ -172,10 +173,10 @@ fn conform_names_the_post_drop_belt() {
     );
 }
 
-/// docs: Reshaping the belt — `conform` puts the first-listed operand at b0, the opposite of
+/// docs: Reshaping the belt — what a branch lists first becomes b0, the opposite of
 /// `call`/`retn`.
 #[test]
-fn conform_is_first_listed_to_b0() {
+fn a_branch_list_is_first_listed_to_b0() {
     assert_eq!(
         exit_code(
             "
@@ -184,13 +185,43 @@ fn conform_is_first_listed_to_b0() {
     a1  con 4
                 ; a0 drops first, so b0=4 and b1=3
 
-    f   conform b1, b0
+    f   br next, b1, b0
                 ; first-listed b1 becomes b0
 
+.ebb next(2)
     f   sys 0
 "
         ),
         3
+    );
+}
+
+/// docs: Reshaping the belt — `brt` is not taken the first time, and the belt
+/// behind it is as if it listed nothing. The second time it is.
+#[test]
+fn a_branch_list_counts_only_if_it_is_taken() {
+    assert_eq!(
+        exit_code(
+            "
+.func main(0) -> 0
+    a0  con 5 -> x
+    a1  con 0 -> i
+
+.ebb loop(i, x)
+    a0  con 1 -> one
+    a1  add %x, %x -> xx
+    f   brt %i, out, %one, %xx
+                ; the first time: b0=xx b1=one b2=i b3=x
+
+    a0  add b3, b1 -> x1
+    f   brf %i, loop, %one, %x1
+
+.ebb out(one, xx)
+    a0  sub %xx, %one -> r      ; 12 - 1
+    f   sys 0
+"
+        ),
+        11
     );
 }
 
@@ -310,7 +341,7 @@ fn drops_sort_by_issuing_bundle_then_slot() {
 
     a0  con 5
 
-    f   conform b1
+    f   rescue 0b10
 
     f   sys 0
 "
@@ -431,7 +462,7 @@ fn a_ninth_slow_load_takes_the_place_of_the_oldest() {
     }
     src += &"    a0  nop\n\n".repeat(12);
     // behind the eight results, if there are eight
-    src += "    f   conform b8\n\n    f   sys 0\n";
+    src += "    f   rescue 0x100\n\n    f   sys 0\n";
     assert_eq!(exit_code(&src), 0x50);
     let mut img = build(&src).image;
     img.bundles[9][2] = encode(&Op::Load {
@@ -481,7 +512,7 @@ fn call_latency_is_frame_local() {
 
     a0  nop
 
-    f   conform b1
+    f   rescue 0b10
 
     f   sys 0
 
@@ -521,6 +552,7 @@ fn edges_truncate_the_belt_in_hardware() {
                 kind: BrKind::Always,
                 cond: 0,
                 target: 1,
+                list: vec![],
             })
             .unwrap(),
         ],

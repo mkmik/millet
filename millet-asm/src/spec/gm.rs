@@ -97,6 +97,8 @@ pub struct Op {
     pub class: Class,
     pub lat: usize,
     pub edge: Option<Edge>,
+    /// What a branch leaves on the belt if it is taken, b0 first. Empty: all of it.
+    pub list: Vec<Arg>,
     pub slot: Option<Slot>,
     pub comment: String,
     /// Comment lines written above it.
@@ -113,6 +115,7 @@ impl Op {
             class,
             lat,
             edge: None,
+            list: Vec::new(),
             slot: None,
             comment: String::new(),
             above: Vec::new(),
@@ -547,8 +550,11 @@ impl<'a> Reader<'a> {
                     }
                     sys.n_results(None)
                 }
+                "bri" if o.args.len() != 1 => {
+                    return Err("`bri` needs one value: where to go. It cannot bring any".into());
+                }
                 "br" | "brt" | "brf" | "bri" | "retn" | "halt" => 0,
-                "conform" | "rescue" => {
+                "rescue" => {
                     return Err(format!(
                         "`{mnem}` is for mspec to write: a branch says which values it brings, as in `br next(%a, %b)`"
                     ));

@@ -12,6 +12,10 @@ logic. **Flip-flops** store one bit each.
 | block RAM (36 Kb) | 41.5 | 50 |
 | multipliers | 14 | 90 |
 
+This was measured before a branch could [list values](../reference/rules.md#reshaping-the-belt). Yosys, which
+makes LUTs out of the Verilog, says that this added about 200 LUTs and no flip-flops. The clock was not
+measured again, either.
+
 These are more LUTs than the chip is sold with. It still fits. The XC7A35T is the same chip
 inside as the XC7A50T, which has 32,600, and nextpnr uses all of them. AMD does not promise that
 the extra ones work.
@@ -37,9 +41,9 @@ board, `make bit CLKDIV=2` makes it 25.
 
 | program | bundles | operations | clocks | clocks per bundle | time at 50 MHz |
 |---|---:|---:|---:|---:|---:|
-| `examples/fib.mil` | 65,727 | 153,291 | 127,169 | 1.93 | 2.5 ms |
-| `examples/ilp/life.mil` | 40,910 | 118,947 | 44,210 | 1.08 | 0.9 ms |
-| `examples/ilp/mandel.mil` | 584,597 | 1,796,313 | 590,741 | 1.01 | 11.8 ms |
+| `examples/fib.mil` | 65,727 | 153,287 | 127,169 | 1.93 | 2.5 ms |
+| `examples/ilp/life.mil` | 39,914 | 116,116 | 43,246 | 1.08 | 0.9 ms |
+| `examples/ilp/mandel.mil` | 584,955 | 1,784,357 | 591,102 | 1.01 | 11.8 ms |
 
 `fib` is all calls, so it waits more often. `life` and `mandel` have enough to do for two ALUs.
 They finish 2.7 and 3.0 operations per clock. Of these, 1.8 and 1.4 are the program's own.

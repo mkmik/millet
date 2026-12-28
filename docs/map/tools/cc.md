@@ -24,7 +24,7 @@ needs = ["#qbe"]
 id = "optimize"
 title = "Functions put into their callers, cheaper array addresses, sums kept out of memory"
 status = "done"
-note = "By LLVM. It makes Embench 1.75 times as fast as qbe does on Millet, and 2.8 times on a RISC-V core (t8y:/tools/bench)"
+note = "By LLVM. It makes Embench 1.8 times as fast as qbe does on Millet, and 2.8 times on a RISC-V core (t8y:/tools/bench)"
 needs = ["#llvm"]
 
 [[feature]]

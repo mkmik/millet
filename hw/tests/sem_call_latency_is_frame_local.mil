@@ -14,7 +14,7 @@
 
     a0  nop
 
-    f   conform b1
+    f   rescue 0b10
 
     f   sys 0
 

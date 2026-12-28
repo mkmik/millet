@@ -29,7 +29,12 @@ for (let n = 0; n < M.N; n++) for (let s = 0; s < M.U; s++) {
 }
 const S = M.state();
 for (let n = 0; n < M.N; n++) {
-  for (const b of M.belt(n)) if (b.live && b.from >= 0 && !(M.op(b.from, b.slot) || {n: []}).n?.[1] && M.op(b.from, b.slot).m !== 'retire' && !/call/.test(M.op(b.from, b.slot).m)) {
+  for (const b of M.belt(n)) if (b.live) {
+    // a list may name an empty place, which gives a None
+    assert(b.from >= 0 || b.tag === 1, `bundle ${n}: nobody made b${b.pos}`);
+    if (b.from < 0) continue;
+    const o = M.op(b.from, b.slot);
+    if (o.n?.[1] || /^(retire|calli?)$/.test(o.m)) continue;
     const r = M.result(b.from, b.slot);
     assert(r && u(r.v) === u(b.v) && r.tag === b.tag, `bundle ${n}: b${b.pos} is not what bundle ${b.from} made`);
   }

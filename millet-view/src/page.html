@@ -212,6 +212,13 @@ function model(D, text) {
   M.frames = [];                                             // [first n, last n, depth, function]
   const st = [];
   const isCall = o => o && (o.m === 'call' || o.m === 'calli');
+  // Not a branch, or one that is taken: only then what it lists counts.
+  M.goes = n => {
+    const o = M.op(n, U - 1), r = R[n];
+    if (o.m !== 'brt' && o.m !== 'brf') return true;
+    const land = r[7].filter(d => d[1] !== U - 1 || d[2] !== 0).reverse(), p = o.r[0];
+    return (BigInt(p < land.length ? land[p][0] : r[6][p - land.length] ?? 0) !== 0n) === (o.m === 'brt');
+  };
   const push = (f, v) => { f.belt.unshift(v); if (f.belt.length > B) f.belt.pop(); };
   const drop = (f, n, d, k) => {
     const p = f.hist[f.hist.length - 1 - d[2]];
@@ -249,7 +256,7 @@ function model(D, text) {
       f.wait = r[7].filter(mine);
     } else {
       r[7].filter(mine).forEach((d, k) => drop(f, n, d, k));
-      if (o && o.keep) f.belt = o.keep.map(p => f.belt[p] || [0, 0]);
+      if (o && o.keep && M.goes(n)) f.belt = o.keep.map(p => f.belt[p] || [0, 0]);
     }
   }
 
@@ -283,7 +290,8 @@ function model(D, text) {
     if (o && o.p === 1) own = own.filter(d => { const q = d.age === 0 && M.op(n, d.slot); return q && q.p === 0; });
     return own.concat(M.belt(n)).slice(0, B);
   };
-  M.reads = (n, s) => { const o = M.op(n, s); if (!o) return []; const b = M.sees(n, s); return o.r.map(p => b[p]); };
+  // What it reads. A branch that is not taken reads only its condition.
+  M.reads = (n, s) => { const o = M.op(n, s); if (!o) return []; const b = M.sees(n, s); return (o.lw && !M.goes(n) ? o.r.slice(0, 1) : o.r).map(p => b[p]); };
   // What it made: {v, tag, n: the bundle it landed in}, or null
   M.result = (n, s) => {
     const l = M.land[n * U + s];
@@ -454,7 +462,7 @@ function does(n, s) {
   const o = M.op(n, s), a = M.reads(n, s), v = a.map(show), r = M.result(n, s), w = r ? show(r) : '', to = w && ` \u2192 ${w}`;
   if (SIGN[o.m]) return `${v[0]} ${SIGN[o.m]} ${v[1]}${w && ` = ${w}`}`;
   if (CMP[o.m]) return `${v[0]} ${CMP[o.m]} ${v[1]}?${w && (r.tag ? to : r.v ? ' yes, 1' : ' no, 0')}`;
-  const yes = a[0] && !a[0].tag && BigInt(a[0].v) !== 0n;
+  const yes = a[0] && !a[0].tag && BigInt(a[0].v) !== 0n, bring = o.keep ? ` with ${plural(o.keep.length, 'value')}` : '';
   switch (o.m) {
     case 'con': return `the number ${num(o.i)}`;
     case 'none': return 'a None: \u201cno value here\u201d';
@@ -465,13 +473,12 @@ function does(n, s) {
     case 'store': { const x = M.addr(n, s); return a.some(q => q && q.tag === 1) ? 'write nothing: there is no value' : `write ${v[1]} to ${plural(o.b, 'byte')} at ${x === null ? v[0] : at16(x)}`; }
     case 'spill': return `put ${v[0]} into scratch slot ${o.s}`;
     case 'fill': return `get scratch slot ${o.s}${to}`;
-    case 'br': return `go to ${o.to}`;
-    case 'brt': case 'brf': return `${v[0]} is ${yes ? 'not 0' : '0'}: ${yes === (o.m === 'brt') ? `go to ${o.to}` : 'go on'}`;
-    case 'bri': return `go to block number ${v[0]}`;
+    case 'br': return `go to ${o.to}${bring}`;
+    case 'brt': case 'brf': return `${v[0]} is ${yes ? 'not 0' : '0'}: ${M.goes(n) ? `go to ${o.to}${bring}` : 'go on'}`;
+    case 'bri': return `go to block number ${v[0]}${bring}${n === M.N - 1 && !M.cut && /^fault: (indirect )?branch/.test(D.stop) ? `. ${stops()}` : ''}`;
     case 'call': return `call ${o.to}(${v.join(', ')})`;
     case 'calli': return `call function number ${v[v.length - 1]}`;
     case 'retn': return `return ${v.join(', ') || 'to the caller'}`;
-    case 'conform': return `keep ${plural(o.keep.length, 'value')}, in a new order`;
     case 'rescue': return `keep ${plural(o.keep.length, 'value')}, forget the rest`;
     case 'sys': return {0: `end the program, code ${v[0]}`, 1: `print ${v[2]} bytes from ${a[1] ? at16(a[1].v) : '?'}`, 2: `read input to ${a[1] ? at16(a[1].v) : '?'}`, 3: 'read one character', 4: `print character ${v[0]}`}[o.c] || `system call ${o.c}`;
     default: return o.t;
@@ -504,7 +511,8 @@ const WHERE = ['in the block RAM', 'the cache has it', 'goes into the queue', 't
 const MEM = mach.stages.findIndex(s => s[0] === 'Y');        // where loads and stores happen
 const ended = id => id > M.id[M.N - 1];
 const faulty = id => !M.cut && id === M.id[M.N - 1] + 1 && /^fault/.test(D.stop);
-const after = id => M.cut ? 'The trace ends before this bundle is done.' : faulty(id) ? `The program stops here: ${D.stop.replace(/^fault: /, '')}.` : 'The program ends before this bundle, so it is not needed.';
+const stops = () => `The program stops here: ${D.stop.replace(/^fault: /, '')}.`;
+const after = id => M.cut ? 'The trace ends before this bundle is done.' : faulty(id) ? stops() : 'The program ends before this bundle, so it is not needed.';
 const label = b => { const f = M.ebbOf[b] ?? -1; return f < 0 ? '' : D.ebbs[f][2]; };
 
 // ---- the tour: what happens for the first time ----
@@ -745,7 +753,7 @@ function drawStages() {
     const n = M.n[id], m = M.mem.get(id), b = M.br.get(id), op = (D.bundles[M.pc[id]] || [])[F];
     let note = '';
     if (n < 0) note = !ended(id) ? 'wrong guess' : M.cut ? 'the trace ends first' : faulty(id) ? 'the program stops here' : 'not needed: the program ends';
-    else if (l === 'F' && op && /^br[tf]$/.test(op.m)) note = `guess: ${M.pc[id + 1] === op.g ? `goes to ${op.to}` : 'goes on'}`;
+    else if (l === 'F' && op && /^br[tf]$/.test(op.m)) note = `guess: ${(b ? b[4] : M.pc[id + 1] === op.g) ? `goes to ${op.to}` : 'goes on'}`;
     else if (l === 'D' && M.lost(t)) note = `waits: ${whyOf(t)[0]}`;
     else if (m && s === MEM && m[0] <= t) note = `${m[3] ? 'store' : 'load'}: ${WHERE[m[6]]}`;
     else if (b && b[0] === t) note = b[3] === b[4] ? 'the guess was right' : 'the guess was wrong';
@@ -914,15 +922,16 @@ const TABS = {
     h += `<p>${note}</p><h3>The ${32 * U} bits, and what they say</h3>`;
     let say = '';
     h += mach.slots.map((slot, s) => {
-      const o = ops[s];
+      const br = s === F - 1 && ops[F], o = ops[s] || br && br.lw && {w: br.lw, f: br.lf, t: `what ${br.m} lists`};
       if (!o) return `<div class="slot ${kind(s)}"><div><b>${unitName[s]}</b> <small>nothing to do</small></div><div class="bits"><span class="no" style="flex:32" data-tip="slot ${slot}: all 32 bits are 0">${'0'.repeat(32)}<br>&nbsp;</span></div></div>`;
       const bin = (o.w >>> 0).toString(2).padStart(32, '0');
       const parts = []; let p = 31;
       for (const [name, hi, w] of o.f) { if (hi < p) parts.push(['', p, p - hi]); parts.push([name, hi, w]); p = hi - w; }
       if (p >= 0) parts.push(['', p, p + 1]);
-      const val = (name, bits) => { const v = parseInt(bits, 2); return name === 'operation' ? o.m : name === 'size' ? `${o.b} B` : name === 'offset' ? o.o : name === 'the number' ? o.i : name === 'target' && o.to || name === 'function' && o.to ? o.to : name === 'which to keep' ? 'b' + o.keep.join(' b') : /how many|lands|scratch|service|results|signed/.test(name) ? v : 'b' + v; };
+      const val = (name, bits) => { const v = parseInt(bits, 2); return name === 'operation' ? o.m : name === 'size' ? `${o.b} B` : name === 'offset' ? o.o : name === 'the number' ? o.i : name === 'target' && o.to || name === 'function' && o.to ? o.to : name === 'which to keep' ? 'b' + o.keep.join(' b') : /how many|is a list|lands|scratch|service|results|signed/.test(name) ? v : 'b' + v; };
       const bitsOf = (hi, w) => bin.slice(31 - hi, 31 - hi + w);
       const row = `<div class="slot ${kind(s)}"><div><b>${unitName[s]}</b> <code>${esc(o.t)}</code></div><div class="bits">${parts.map(([name, hi, w]) => `<span class="${name ? '' : 'no'}" style="flex:${w}" data-tip="${esc(name || 'not used')}: ${bitsOf(hi, w)}">${bitsOf(hi, w).slice(0, w > 12 ? 12 : w)}${w > 12 ? '\u2026' : ''}<br>${name ? esc(val(name, bitsOf(hi, w))) : '&nbsp;'}</span>`).join('')}</div></div>`;
+      if (!ops[s]) return row;
       const ls = o.f.filter(q => q[0] !== 'operation').map(([name, hi, w]) => `${name} ${esc(val(name, bitsOf(hi, w)))}`);
       say += `<div class="say"><b>${unitName[s]}</b>: ${esc(o.m)}${ls.length ? `<br><small>${ls.join(' \u00b7 ')}</small>` : ''}`;
       if (n >= 0) {

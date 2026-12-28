@@ -46,44 +46,32 @@
     a0  add b2, b3                  ; op + base = handler EBB index
                                 ; belt: b0=idx b1=imm b2=pc' b3=2 b4=op
                                 ;       b5=base b6=acc b7=pc
-    f   conform b1, b6, b2, b0      ; belt: b0=imm b1=acc b2=pc' b3=idx
-                                ; the handler's entry arity is 3; idx rides
-                                ; along above it and is truncated on the edge
-
-    f   bri b3
+    f   bri b0, b6, b1, b2          ; to idx, with b0=acc b1=imm b2=pc'
 
 ; ---------------------------------------------------------------------------
 ; Handlers. Declared consecutively — `&h_add + opcode` is the dispatch table.
 ; Every one of them re-enters `vm` with (acc, pc).
 
-.ebb h_add(3)                   ; b0=imm b1=acc b2=pc
-    a0  add b1, b0
-                                ; belt: b0=acc' b1=imm b2=acc b3=pc
-    f   conform b0, b3              ; belt: b0=acc' b1=pc
+.ebb h_add(3)                   ; b0=acc b1=imm b2=pc
+    a0  add b0, b1
+                                ; belt: b0=acc' b1=acc b2=imm b3=pc
+    f   br vm, b0, b3               ; with b0=acc' b1=pc
 
-    f   br vm
+.ebb h_sub(3)                   ; b0=acc b1=imm b2=pc
+    a0  sub b0, b1
+                                ; belt: b0=acc' b1=acc b2=imm b3=pc
+    f   br vm, b0, b3               ; with b0=acc' b1=pc
 
-.ebb h_sub(3)                   ; b0=imm b1=acc b2=pc
-    a0  sub b1, b0
-                                ; belt: b0=acc' b1=imm b2=acc b3=pc
-    f   conform b0, b3              ; belt: b0=acc' b1=pc
-
-    f   br vm
-
-.ebb h_mul(3)                   ; b0=imm b1=acc b2=pc
+.ebb h_mul(3)                   ; b0=acc b1=imm b2=pc
     a0  con @fmul
-                                ; belt: b0=@fmul b1=imm b2=acc b3=pc
-    f   calli b0, b2, b1 -> 1       ; fmul(acc, imm); args drop in listed
+                                ; belt: b0=@fmul b1=acc b2=imm b3=pc
+    f   calli b0, b1, b2 -> 1       ; fmul(acc, imm); args drop in listed
                                     ; order, so the callee sees b0=imm b1=acc
-                                ; belt: b0=acc' b1=@fmul b2=imm b3=acc b4=pc
+                                ; belt: b0=acc' b1=@fmul b2=acc b3=imm b4=pc
 
-    f   conform b0, b4              ; belt: b0=acc' b1=pc
+    f   br vm, b0, b4               ; with b0=acc' b1=pc
 
-    f   br vm
-
-.ebb h_halt(3)                  ; b0=imm b1=acc b2=pc
-    f   conform b1                  ; belt: b0=acc
-
+.ebb h_halt(3)                  ; b0=acc b1=imm b2=pc
     f   sys 0                       ; exit(acc)
 
 ; ---------------------------------------------------------------------------

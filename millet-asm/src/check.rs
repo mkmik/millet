@@ -15,9 +15,9 @@
 //! | E1 | belt reference names a position holding no live value, or a `%name` \
 //!        that is not on the belt here |
 //! | E2 | EBB entry arity not satisfied on a predecessor edge |
-//! | E3 | op not legal in its slot |
+//! | E3 | op not legal in its slot, or in slot M beside a branch with a list |
 //! | E4 | read of a position no value has reached yet, with ops still in flight |
-//! | E5 | `conform` > 6 positions / bad `rescue` mask |
+//! | E5 | a branch lists more than 7 positions / bad `rescue` mask |
 //! | E6 | call/return arity disagrees with the declaration |
 //! | E7 | scratchpad slot out of range |
 //! | E8 | (warning) store overlaps an in-flight load's delay window |
@@ -251,6 +251,29 @@ pub fn check(
         func_of_ebb[e] = cur;
     }
 
+    // Also in a bundle that nothing leads to.
+    for b in bundles.iter() {
+        for slot in Slot::ALL {
+            let Some(so) = &b.ops[slot.index()] else {
+                continue;
+            };
+            if !so.op.allowed_in(slot) {
+                let e = format!("`{}` is not legal in slot {}", mnemonic(&so.op), slot.tag());
+                ctx.err("E3", so.line, e);
+            } else if !so.op.list().is_empty()
+                && let Some(m) = &b.ops[Slot::M.index()]
+                && m.op != Op::Nop
+            {
+                let e = format!(
+                    "the list of `{}` takes the place of slot m, but this bundle has `{}` there",
+                    mnemonic(&so.op),
+                    mnemonic(&m.op)
+                );
+                ctx.err("E3", so.line, e);
+            }
+        }
+    }
+
     let entry = flights(&mut ctx, bundles, ebb_args, &func_of_ebb, &mut pred);
     for (ei, entry) in entry.iter().enumerate() {
         check_ebb(
@@ -343,7 +366,7 @@ fn check_ebb(
     let arity = ctx.image.ebbs[ei].arity as usize;
     let mut belt: Belt = vec![None; cfg.belt];
     for i in 0..arity.min(cfg.belt) {
-        let name = args.get(i).map(|n| ctx.intern(n));
+        let name = args.get(i).filter(|n| *n != "_").map(|n| ctx.intern(n));
         belt[i] = Some(ctx.fresh(name));
     }
     let mut pending: Vec<Pend> = entry
@@ -414,7 +437,7 @@ fn check_ebb(
         };
         left(&belt, &mut gone);
 
-        let mut shape_ok = true;
+        let mut list_ok = true;
         for slot in Slot::ALL {
             let Some(so) = bundles[t].ops[slot.index()].as_mut() else {
                 continue;
@@ -423,16 +446,8 @@ fn check_ebb(
             let view = if writer { &belt } else { &ready };
             let named_ok = resolve_names(ctx, view, so, &gone, &dropped_here, t);
             let (op, line) = (&so.op, so.line);
-            if op.is_reshape() {
-                shape_ok = named_ok;
-            }
-
-            if !op.allowed_in(slot) {
-                ctx.err(
-                    "E3",
-                    line,
-                    format!("`{}` is not legal in slot {}", mnemonic(op), slot.tag()),
-                );
+            if !op.list().is_empty() {
+                list_ok = named_ok;
             }
 
             if named_ok {
@@ -508,15 +523,6 @@ fn check_ebb(
                                 ),
                             );
                         }
-                    }
-                }
-                Op::Conform(list) => {
-                    if list.is_empty() || list.len() > millet_core::isa::MAX_CONFORM {
-                        ctx.err(
-                            "E5",
-                            line,
-                            format!("conform takes 1..6 positions, found {}", list.len()),
-                        );
                     }
                 }
                 Op::Rescue(mask) => {
@@ -668,11 +674,13 @@ fn check_ebb(
                 _ => None,
             })
             .collect();
-        // After a `retn` nobody looks at this belt again.
-        let last = matches!(
-            &bundles[t].ops[Slot::F.index()],
-            Some(so) if matches!(so.op, Op::Retn { .. })
-        );
+        // Beside a `retn` only this bundle reads the belt. What it drops itself is
+        // on top in any case.
+        let mut ops = bundles[t].ops.iter().flatten();
+        let own = ops.clone().filter(|so| so.op.latency() == Some(1)).count();
+        let deep = |&p: &u8| p as usize >= own;
+        let looks = |so: &SrcOp| so.op.is_writer() && so.op.belt_reads().iter().any(deep);
+        let last = ops.clone().any(|so| matches!(so.op, Op::Retn { .. })) && !ops.any(looks);
         match retires[..] {
             [] => {
                 if let Some(what) = unsure.filter(|_| !last) {
@@ -707,52 +715,22 @@ fn check_ebb(
             }
         }
 
-        // Reshape, applied last against the post-drop belt (docs: Reshaping the belt).
-        if !shape_ok && !ctx.looking {
-            return edges;
-        }
-        if let Some(so) = &bundles[t].ops[Slot::F.index()] {
-            match &so.op {
-                Op::Conform(list) => {
-                    let mut nb: Belt = vec![None; cfg.belt];
-                    for (i, p) in list.iter().enumerate() {
-                        match belt.get(*p as usize).and_then(|c| *c) {
-                            Some(c) => nb[i] = Some(c),
-                            None => ctx.err(
-                                "E1",
-                                so.line,
-                                format!("conform names b{p}, which holds no live value after this bundle's drops"),
-                            ),
-                        }
-                    }
-                    belt = nb;
+        // `rescue`, applied last against the post-drop belt (docs: Reshaping the belt).
+        if let Some(so) = &bundles[t].ops[Slot::F.index()]
+            && let Op::Rescue(mask) = &so.op
+        {
+            let mut nb: Belt = vec![None; cfg.belt];
+            for (k, i) in (0..cfg.belt).filter(|i| mask & (1 << i) != 0).enumerate() {
+                nb[k] = belt[i];
+                if belt[i].is_none() {
+                    ctx.err(
+                        "E1",
+                        so.line,
+                        format!("rescue selects b{i}, which holds no live value after this bundle's drops"),
+                    );
                 }
-                Op::Rescue(mask) => {
-                    let mut nb: Belt = vec![None; cfg.belt];
-                    let mut k = 0;
-                    for i in 0..cfg.belt {
-                        if mask & (1 << i) == 0 {
-                            continue;
-                        }
-                        match belt[i] {
-                            Some(c) => {
-                                nb[k] = Some(c);
-                                k += 1;
-                            }
-                            None => {
-                                ctx.err(
-                                    "E1",
-                                    so.line,
-                                    format!("rescue selects b{i}, which holds no live value after this bundle's drops"),
-                                );
-                                k += 1;
-                            }
-                        }
-                    }
-                    belt = nb;
-                }
-                _ => {}
             }
+            belt = nb;
         }
 
         left(&belt, &mut gone);
@@ -764,15 +742,26 @@ fn check_ebb(
 
         if let Some(so) = fop {
             match &so.op {
-                Op::Br { kind, target, .. } => {
-                    edges.extend(edge_check(
-                        ctx,
-                        &belt,
-                        &pending,
-                        *target as usize,
-                        so.line,
-                        t,
-                    ));
+                Op::Br {
+                    kind, target, list, ..
+                } => {
+                    // Taken, it leaves with what it lists. The code behind it
+                    // goes on with the belt as it was.
+                    let mut listed: Belt = vec![None; cfg.belt];
+                    for (to, from) in listed.iter_mut().zip(list) {
+                        *to = belt.get(*from as usize).copied().flatten();
+                    }
+                    // Who knows what the target gets, if a name in the list is wrong?
+                    if list_ok || ctx.looking {
+                        edges.extend(edge_check(
+                            ctx,
+                            if list.is_empty() { &belt } else { &listed },
+                            &pending,
+                            *target as usize,
+                            so.line,
+                            t,
+                        ));
+                    }
                     terminated = *kind == BrKind::Always;
                 }
                 // The target set of a `bri` is not known statically, so E2
@@ -923,7 +912,7 @@ fn resolve_names(
     ok
 }
 
-/// Every belt read operand, mutably. `conform`'s list counts as reads.
+/// Every belt read operand, mutably. What a branch lists counts as reads.
 fn each_read(op: &mut Op, visit: &mut dyn FnMut(&mut u8)) {
     match op {
         Op::Alu { a, b, .. } | Op::Div { a, b, .. } => {
@@ -942,8 +931,15 @@ fn each_read(op: &mut Op, visit: &mut dyn FnMut(&mut u8)) {
             visit(val);
         }
         Op::Spill { val, .. } => visit(val),
-        Op::Br { cond, .. } => visit(cond),
-        Op::BrI { target } => visit(target),
+        Op::Br { cond, list, .. }
+        | Op::BrI {
+            target: cond, list, ..
+        } => {
+            visit(cond);
+            for p in list {
+                visit(p);
+            }
+        }
         Op::Call { args, .. } => {
             for a in args {
                 visit(a);
@@ -958,11 +954,6 @@ fn each_read(op: &mut Op, visit: &mut dyn FnMut(&mut u8)) {
         Op::Retn { res } => {
             for r in res {
                 visit(r);
-            }
-        }
-        Op::Conform(list) => {
-            for p in list {
-                visit(p);
             }
         }
         _ => {}
@@ -1078,9 +1069,7 @@ fn edge_check(
         }
     }
     // Values above the arity are *not* an error: truncation is
-    // machine-enforced (docs: Blocks and edges), and the standard loop idiom deliberately
-    // leaves the branch condition sitting just above the carried set —
-    // the reshape has to happen in the bundle before the branch, so the
-    // condition cannot be anywhere else.
+    // machine-enforced (docs: Blocks and edges), and a loop that has its values
+    // in order leaves the branch condition behind them.
     Some((target, out))
 }

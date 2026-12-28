@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
-use millet_core::isa::{Op, Slot, decode, format_op};
+use millet_core::isa::{BrKind, Op, Slot, decode, decode_bundle, format_op};
 use millet_core::{BELT_MAX, Image, Tag, image::MAGIC};
 use millet_sim::{Options, Stop, run_capture};
 use ratatui::Frame;
@@ -520,13 +520,10 @@ fn ops_at(img: &Image, bundle: usize) -> Vec<(Slot, Op)> {
     let Some(words) = img.bundles.get(bundle) else {
         return Vec::new();
     };
-    Slot::ALL
-        .iter()
-        .filter_map(|s| match decode(words[s.index()]) {
-            Ok(Op::Nop) | Err(_) => None,
-            Ok(op) => Some((*s, op)),
-        })
-        .collect()
+    // if something is wrong with it, what is right in it
+    let ops = decode_bundle(words).unwrap_or_else(|_| words.map(|w| decode(w).unwrap_or(Op::Nop)));
+    let ops = Slot::ALL.into_iter().zip(ops);
+    ops.filter(|(_, op)| *op != Op::Nop).collect()
 }
 
 fn render_op(img: &Image, op: &Op) -> String {
@@ -758,11 +755,27 @@ impl App {
         let consts: Vec<usize> = consts.collect();
         let not_f = |&d: &usize| (r.drops[d].1, r.drops[d].2) != (Slot::F, 0);
         let landed: Vec<usize> = (0..r.drops.len()).filter(not_f).collect();
+        let not_zero = |p: u8| match landed.iter().rev().nth(p as usize) {
+            Some(&d) => r.drops[d].0 != 0,
+            None => r.belt_in[p as usize - landed.len()] != 0,
+        };
+        // a branch that is not taken reads only its condition
+        let taken = match own(Slot::F) {
+            Some(Op::Br { kind, cond, .. }) if *kind != BrKind::Always => {
+                not_zero(*cond) == (*kind == BrKind::IfTrue)
+            }
+            _ => true,
+        };
         let mut reads: Vec<Vec<&str>> = vec![Vec::new(); BELT_MAX];
         let mut fresh: Vec<Vec<&str>> = vec![Vec::new(); r.drops.len()];
         for (slot, op) in &ops {
             let first = if op.is_writer() { &landed } else { &consts };
-            for p in op.belt_reads() {
+            let most = if *slot == Slot::F && !taken {
+                1
+            } else {
+                BELT_MAX
+            };
+            for p in op.belt_reads().into_iter().take(most) {
                 let p = p as usize;
                 let by = match first.iter().rev().nth(p) {
                     Some(&d) => &mut fresh[d],
@@ -774,15 +787,15 @@ impl App {
                 }
             }
         }
-        // `conform`/`rescue` rewrite the belt last, so each exit position names
-        // where it was picked up from (docs: Reshaping the belt).
-        let reshape: Vec<Option<usize>> = match ops.iter().find(|(_, op)| op.is_reshape()) {
-            Some((_, Op::Conform(list))) => list.iter().map(|p| Some(*p as usize)).collect(),
-            Some((_, Op::Rescue(m))) => (0..BELT_MAX)
-                .filter(|i| m & (1 << i) != 0)
-                .map(Some)
-                .collect(),
-            _ => Vec::new(),
+        // `rescue`, or the list of a branch that is taken, rewrites the belt
+        // last, so each exit position names where it was picked up from (docs:
+        // Reshaping the belt).
+        let reshape: Option<Vec<usize>> = match own(Slot::F) {
+            Some(Op::Rescue(m)) => Some((0..BELT_MAX).filter(|i| m & (1 << i) != 0).collect()),
+            Some(op) if taken && !op.list().is_empty() => {
+                Some(op.list().iter().map(|p| *p as usize).collect())
+            }
+            _ => None,
         };
 
         let top = |live: u16| (0..BELT_MAX).rev().find(|p| live & (1 << p) != 0);
@@ -796,57 +809,54 @@ impl App {
         let cell = |s: String, style: Style| Cell::from(Line::from(s).right_aligned().style(style));
         let val_in = |p: usize| fmt_tagged(r.belt_in[p], tag_at(r.tags_in, p), self.hex);
         let val_out = |p: usize| fmt_tagged(r.belt[p], tag_at(r.tags, p), self.hex);
+        // What made this drop, and who reads it in the same bundle.
+        let made = |d: usize| {
+            let (_, slot, age, _) = r.drops[d];
+            let op = match age {
+                0 => own(slot)
+                    .map(|op| render_op(&self.img, op))
+                    .unwrap_or_default(),
+                _ => issuer(&self.img, &self.recs, self.i, age, slot),
+            };
+            let when = match age {
+                0 => String::new(),
+                _ => format!("  (-{age})"),
+            };
+            let by = match fresh[d].is_empty() {
+                true => String::new(),
+                false => format!("  \u{2192} {}", fresh[d].join(",")),
+            };
+            format!("{} {op}{when}{by}", slot.tag())
+        };
         let rows = (0..shown).map(|p| {
             let entry = match r.live_in & (1 << p) != 0 {
                 true => cell(val_in(p), Style::new()),
                 false => cell("\u{00b7}".into(), dim()),
             };
             let read = match reads[p].is_empty() {
-                true => Cell::default(),
+                // `Cell::default()` would take no column
+                true => Cell::from(""),
                 false => Cell::from(format!("\u{2190}{}", reads[p].join(","))).style(read_mark()),
             };
             // Drops land at the bottom of the belt in issue order: the last one
             // dropped is b0, unless a reshape put it somewhere else.
-            let src = if reshape.is_empty() {
-                Some(p)
-            } else {
-                reshape.get(p).copied().flatten()
-            };
+            let picked = reshape.as_ref().map(|r| r.get(p).copied());
+            let src = picked.unwrap_or(Some(p));
             let from_drop = src.and_then(|p| (r.drops.len() > p).then(|| r.drops.len() - 1 - p));
             let exit = match (r.live_out & (1 << p) != 0, from_drop) {
                 (true, Some(_)) => cell(val_out(p), new_val()),
                 (true, None) => cell(val_out(p), Style::new()),
                 (false, _) => cell("\u{00b7}".into(), dim()),
             };
-            let picked = match reshape.get(p) {
-                Some(Some(src)) if r.drops.is_empty() => format!("\u{2190} b{src}"),
+            let picked = match picked.flatten() {
+                Some(src) if r.drops.is_empty() => format!("\u{2190} b{src}"),
                 // Reshape reads the post-drop belt, which is the entry belt
                 // only when nothing landed this bundle.
-                Some(Some(src)) => format!("\u{2190} b{src}  (post-drop)"),
+                Some(src) => format!("\u{2190} b{src}  (post-drop)"),
                 _ => String::new(),
             };
             let note = match from_drop {
-                Some(d) => {
-                    let (_, slot, age, _) = r.drops[d];
-                    let op = match age {
-                        0 => ops
-                            .iter()
-                            .find(|(s, _)| *s == slot)
-                            .map(|(_, op)| render_op(&self.img, op))
-                            .unwrap_or_default(),
-                        _ => issuer(&self.img, &self.recs, self.i, age, slot),
-                    };
-                    let when = match age {
-                        0 => String::new(),
-                        _ => format!("  (-{age})"),
-                    };
-                    let by = match fresh[d].is_empty() {
-                        true => String::new(),
-                        false => format!("  \u{2192} {}", fresh[d].join(",")),
-                    };
-                    let note = format!("{} {op}{when}{by}  {picked}", slot.tag());
-                    Cell::from(note).style(new_val())
-                }
+                Some(d) => Cell::from(format!("{}  {picked}", made(d))).style(new_val()),
                 None => Cell::from(picked).style(read_mark()),
             };
             Row::new(vec![
@@ -858,8 +868,25 @@ impl App {
             ])
         });
 
+        // Read in this bundle, and then not kept: such as the condition of a branch
+        // that is taken and does not list it.
+        let mut lost: Vec<usize> = (0..r.drops.len()).rev().collect();
+        lost.retain(|&d| {
+            let p = r.drops.len() - 1 - d;
+            !fresh[d].is_empty() && reshape.as_ref().is_some_and(|r| !r.contains(&p))
+        });
+        let was = |d: usize| fmt_tagged(r.drops[d].0, r.drops[d].3, self.hex);
+        let gone = lost.iter().map(|&d| {
+            let mut row = vec![Cell::from(""); 3];
+            row.push(cell(was(d), dim()));
+            row.push(Cell::from(format!("{}  gone", made(d))).style(dim()));
+            Row::new(row)
+        });
+        let height = shown + lost.len() + 1;
+
         let vw = (0..shown)
             .flat_map(|p| [val_in(p), val_out(p)])
+            .chain(lost.iter().map(|&d| was(d)))
             .map(|s| s.len() as u16)
             .max()
             .unwrap_or(4)
@@ -872,10 +899,10 @@ impl App {
             Constraint::Min(0),
         ];
         let title = format!("BELT  frame {}", r.frame);
-        let table = Table::new(rows, widths).block(
+        let table = Table::new(rows.chain(gone), widths).block(
             pane(title).title(Span::styled("entry \u{2192} exit", dim()).into_right_aligned_line()),
         );
-        (table, shown + 1)
+        (table, height)
     }
 
     fn flight(&self) -> Paragraph<'static> {
@@ -1583,10 +1610,10 @@ mod tests {
         // Clicking a bundle jumps to the next time it runs.
         let row = rows
             .iter()
-            .position(|l| l.contains("7  f   brt"))
+            .position(|l| l.contains("f   brt"))
             .expect("the loop branch is on screen");
         app.mouse(click(app.hit.code.x + 4, row as u16));
-        assert_eq!(app.rec().bundle, 7);
+        assert_eq!(app.rec().bundle, 6);
 
         // The wheel steps, except over the memory dump, where it scrolls.
         let before = app.i;
@@ -1610,14 +1637,48 @@ mod tests {
         }
         for want in [
             "bundle 6 in as_loop",  // the title tracks the record
-            "f   rescue 0x0015",    // the code pane found the bundle
-            "\u{2190} b4",          // rescue provenance on the exit belt
+            "brt b2, as_loop, b0",  // the code pane found the bundle
+            "\u{2190} b4",          // where the branch found it, on the exit belt
             "a0 add b0, b5",        // ... and what it kept of this bundle's own
             "#1 sum  bundle 6",     // the call stack was reconstructed
             "0x00001000  0a 00 00", // .data seeded the memory pane
         ] {
             assert!(s.contains(want), "the screen is missing `{want}`:\n{s}");
         }
+        // The last time the branch is not taken: it reads its condition only, and
+        // nothing on the belt moves.
+        let last = app.recs.iter().rposition(|r| r.bundle == 6).unwrap();
+        let read_by_f = |s: &str| s.matches("\u{2190}f").count() + s.matches("\u{2192} f").count();
+        let taken = read_by_f(&s);
+        app.i = last;
+        let s = screen(&mut app, 118, 34);
+        assert!(!s.contains("\u{2190} b"), "{s}");
+        assert_eq!((taken, read_by_f(&s)), (3, 1), "{s}");
+    }
+
+    /// The condition is made and read in the bundle that forgets it.
+    #[test]
+    fn a_value_that_is_read_and_not_kept_is_shown() {
+        let last = |body: &str| {
+            let m = ".member alu=2 mem=1 flow=1 belt=16 scratch=64";
+            let src = format!("{m}\n.func main(0) -> 0\n    a0  con 42\n\n    a0  con 7\n{body}\n");
+            let a = millet_asm::asm::assemble(&src, &millet_core::Config::default()).unwrap();
+            let opts = Options {
+                trace_json: true,
+                ..Default::default()
+            };
+            let run = run_capture(&a.image, opts);
+            let (recs, _) = parse_trace(&String::from_utf8_lossy(&run.log));
+            let mut app = App::new(a.image, recs, "t".into());
+            app.i = 1;
+            screen(&mut app, 118, 34)
+        };
+        // the condition of a branch that does not list it
+        let s = last("    f   brt b0, end, b1\n\n.ebb end(1)\n    f   sys 0");
+        assert!(s.contains("  7 a0 con 7  \u{2192} f  gone"), "{s}");
+        // a `rescue` that keeps nothing
+        let s = last("    m   spill s0, b0\n    f   rescue 0\n\n    f   halt");
+        assert!(s.contains("  7 a0 con 7  \u{2192} m  gone"), "{s}");
     }
 
     /// A tagged value is shown as what it is, not as its payload bits.

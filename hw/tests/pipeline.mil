@@ -33,20 +33,25 @@
 ; in flight at every branch, and a mul with them. `retire 2`: a load from two
 ; passes ago and a mul from the last one.
 .func triple(n, a) -> 0
-    a0  con 24 -> x
+    a0  con 3 -> three
     a1  con 8 -> eight
 
-    a0  add %n, %x -> more          ; three passes more than elements
-    a1  con 3 -> three
+    a0  con 24 -> x
+    a1  con 0
 
     a0  none -> v
-    f   conform %a, %more, %eight, %three, %v
+    a1  con 0
 
-.ebb tr_loop(p, n, eight, three, v)
+    a0  add %n, %x -> more          ; four passes more than elements
+    a1  or %a, %a -> p
+
+; Slot m is busy in both bundles, so the branch cannot list anything: this is
+; the order in which the values come out.
+.ebb tr_loop(p, n, _, v, _, _, eight, three)
     a0  mul %v, %three -> prod
     a1  retire 2
     m   load %p, 0, 8, zero, 5 -> v
-    f   conform %eight, %three, %v, %n, %p, %prod
+    f   rescue 0b1100001111         ; prod, v, p, n, eight, three
 
     a0  sub %n, %eight -> n1
     a1  add %p, %eight -> p1
@@ -64,17 +69,16 @@
 
     a0  none -> sum
     a1  add %n, %x -> more
+    f   br va_loop, %sum, b0, b0, %a, %more, b0, %eight
 
-    f   conform %sum, %more, %a, %eight
-
-.ebb va_loop(sum, n, p, eight)
+.ebb va_loop(sum, _, _, p, n, _, eight)
     a0  sub %n, %eight -> n1
     a1  add %p, %eight -> p1
     m   load %p, 0, 8, zero, 8 -> a
 
     a1  retire 2
     m   load %p1, 248, 8, zero, 7 -> b
-    f   conform %n1, %p1, %eight, %sum, %a, %b
+    f   rescue 0b10000011111        ; b, a, p1, n1, sum, eight
 
     a0  add %a, %b -> sum1
     m   store %p1, 736, 8, %sum     ; d is 768 after a, and p1 four elements ahead
@@ -86,8 +90,7 @@
 .func total(n, p) -> 1
     a0  con 0 -> sum
     a1  con 8 -> eight
-
-    f   conform %sum, %n, %p, %eight
+    f   br to_loop, %sum, %n, %p, %eight
 
 .ebb to_loop(sum, n, p, eight)
     m   load %p, 0, 8, zero, 3 -> v
@@ -99,9 +102,7 @@
     a0  nop
 
     a0  add %sum, %v -> s1
-    f   conform %s1, %n1, %p1, %eight
-
-    f   brt %n1, to_loop
+    f   brt %n1, to_loop, %s1, %n1, %p1, %eight
 
 .ebb to_done(sum)
     f   retn %sum

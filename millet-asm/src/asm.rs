@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 
 use millet_core::isa::{self, AluOp, BrKind, Op, Slot};
-use millet_core::{BELT_MAX, Config, DataSeg, EbbEntry, FuncEntry, Image, SCRATCH_MAX};
+use millet_core::{BELT_MAX, Config, DataSeg, EbbEntry, FuncEntry, Image, MAX_LIST, SCRATCH_MAX};
 
 use crate::check::{self, Diag, Prediction};
 
@@ -260,22 +260,13 @@ pub fn assemble(src: &str, cfg: &Config) -> Result<Assembled, AsmError> {
         return Err(AsmError { diags: p.diags });
     }
 
-    // Bundles before the first label belong to no EBB, so the walk above never
-    // reached them and their names are still unresolved.
-    let first = image
-        .ebbs
-        .first()
-        .map_or(bundles.len(), |e| e.bundle as usize);
-    for b in &bundles[..first] {
-        for so in b.ops.iter().flatten() {
-            if let Some(n) = so.names.first() {
-                p.err(
-                    "E1",
-                    so.line,
-                    format!("no value named `%{n}` is in scope here: this bundle is before the first `.func`"),
-                );
-            }
-        }
+    // Nothing leads to a bundle before the first label, and the walk above did
+    // not check it.
+    let first = image.ebbs.first().map_or(usize::MAX, |e| e.bundle as usize);
+    if first > 0
+        && let Some(b) = bundles.first()
+    {
+        p.err("E0", b.line, "code before the first `.func`".into());
     }
 
     // Encode.
@@ -287,6 +278,12 @@ pub fn assemble(src: &str, cfg: &Config) -> Result<Assembled, AsmError> {
                 match isa::encode(&so.op) {
                     Ok(v) => w[slot.index()] = v,
                     Err(e) => p.err("E0", so.line, e.0),
+                }
+                if !so.op.list().is_empty() {
+                    match isa::encode_list(so.op.list()) {
+                        Ok(v) => w[Slot::M.index()] = v,
+                        Err(e) => p.err("E0", so.line, e.0),
+                    }
                 }
             }
         }
@@ -784,17 +781,20 @@ impl<'a> Parser<'a> {
                         slot: self.scratch(args[0], line)?,
                     }
                 }
+                // Whatever comes after the target is what the belt becomes if
+                // the branch is taken.
                 "br" => {
-                    want(self, 1)?;
+                    let list = self.list(mnem, &args, 1, line)?;
                     target = Target::Ebb(args[0].to_string());
                     Op::Br {
                         kind: BrKind::Always,
                         cond: 0,
                         target: 0,
+                        list,
                     }
                 }
                 "brt" | "brf" => {
-                    want(self, 2)?;
+                    let list = self.list(mnem, &args, 2, line)?;
                     target = Target::Ebb(args[1].to_string());
                     Op::Br {
                         kind: if mnem == "brt" {
@@ -804,12 +804,14 @@ impl<'a> Parser<'a> {
                         },
                         cond: self.belt(args[0], line)?,
                         target: 0,
+                        list,
                     }
                 }
                 "bri" => {
-                    want(self, 1)?;
+                    let list = self.list(mnem, &args, 1, line)?;
                     Op::BrI {
                         target: self.belt(args[0], line)?,
+                        list,
                     }
                 }
                 // The callee is not known statically, so the result count has
@@ -895,21 +897,6 @@ impl<'a> Parser<'a> {
                     }
                     Op::Retn { res: r }
                 }
-                "conform" => {
-                    if n == 0 || n > isa::MAX_CONFORM {
-                        self.err(
-                            "E5",
-                            line,
-                            format!("conform takes 1..{} positions, found {n}", isa::MAX_CONFORM),
-                        );
-                        return Err(());
-                    }
-                    let mut l = Vec::new();
-                    for s in &args {
-                        l.push(self.belt(s, line)?);
-                    }
-                    Op::Conform(l)
-                }
                 "rescue" => {
                     want(self, 1)?;
                     let m = self.imm(args[0], line)?;
@@ -978,7 +965,8 @@ impl<'a> Parser<'a> {
     fn belt(&mut self, s: &str, line: usize) -> Result<u8, ()> {
         if let Some(name) = s.strip_prefix('%') {
             let name = name.trim();
-            if !is_ident(name) {
+            // `_` is what has no name
+            if !is_ident(name) || name == "_" {
                 self.err("E0", line, format!("`%{name}` is not a name"));
                 return Err(());
             }
@@ -1017,6 +1005,22 @@ impl<'a> Parser<'a> {
                 Err(())
             }
         }
+    }
+
+    /// What a branch lists, after the `k` operands it has to have.
+    fn list(&mut self, mnem: &str, args: &[&str], k: usize, line: usize) -> Result<Vec<u8>, ()> {
+        if args.len() < k {
+            let msg = format!("`{mnem}` takes {k} operand(s) and a list of positions");
+            self.err("E0", line, msg);
+            return Err(());
+        }
+        let most = MAX_LIST.min(self.cfg.belt);
+        if args.len() - k > most {
+            let msg = format!("`{mnem}` lists more than {most} positions");
+            self.err("E5", line, msg);
+            return Err(());
+        }
+        args[k..].iter().map(|s| self.belt(s, line)).collect()
     }
 
     fn scratch(&mut self, s: &str, line: usize) -> Result<u8, ()> {

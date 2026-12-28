@@ -16,6 +16,7 @@
 use super::Member;
 use super::flow::Set;
 use super::gm::{Arg, Class, Func, Op, Slot, Val};
+use millet_core::MAX_LIST;
 
 /// What is on a belt, b0 first. `None` is something nobody needs.
 pub type Belt = Vec<Option<Val>>;
@@ -508,7 +509,8 @@ impl<'a> Scheduler<'a> {
         held += coming
             .filter(|&v| self.uses_left[v] > 0 && self.position(v).is_none())
             .count();
-        held <= self.how.limit
+        // more results than positions would push each other off
+        held <= self.how.limit && n <= self.job.m.belt
     }
 
     // ---- time -------------------------------------------------------------
@@ -971,26 +973,30 @@ impl<'a> Scheduler<'a> {
             let falls = o.is_some_and(|o| o.falls);
             n.uses.clone().iter().for_each(|&v| self.uses_left[v] -= 1);
             if let Some(w) = &want {
-                self.arrange(w, &op, falls && op.is("br"))?;
+                self.nodes[i].op.list = self.arrange(w, &op, falls && op.is("br"))?;
             }
+            let lists = !self.nodes[i].op.list.is_empty();
             self.nodes[i]
                 .uses
                 .clone()
                 .iter()
                 .for_each(|&v| self.uses_left[v] += 1);
-            let b = self.after();
+            let b = match (lists, &want) {
+                (true, Some(w)) => w.clone(),
+                _ => self.after(),
+            };
             for (p, w) in want.iter().flatten().enumerate() {
                 assert!(w.is_none() || b[p] == *w, "the belt is not as it should be");
             }
             self.flowed += 1;
             if let Some(k) = out {
                 self.left += 1;
-                self.out.belts[k] = Some(self.after());
+                self.out.belts[k] = Some(b);
                 if let Some(o) = o {
                     o.likes.iter().for_each(|&v| self.liked[v] -= 1);
                 }
             }
-            if falls && op.is("br") {
+            if falls && op.is("br") && !lists {
                 self.nodes[i].done = true;
                 // a function needs one to start with
                 let first = self.job.ebb == 0 && self.now == 0;
@@ -1068,21 +1074,12 @@ impl<'a> Scheduler<'a> {
         (keep.len() < b.len().min(self.job.m.belt)).then_some(keep)
     }
 
-    /// Leaves these positions of the belt after this bundle, in this order.
+    /// Leaves these positions of the belt after this bundle.
     fn reshape(&mut self, keep: &[usize]) -> Result<(), Fail> {
         let b = self.after();
-        let op = if keep.is_sorted_by(|a, b| a < b) {
-            let mask: u64 = keep.iter().map(|p| 1 << p).sum();
-            Op::new("rescue", vec![Arg::Text(format!("{mask:#x}"))], Class::F, 1)
-        } else {
-            let first = |p: usize| b.iter().position(|x| *x == b[p]) == Some(p);
-            let args = keep.iter().map(|&p| match b[p] {
-                Some(v) if first(p) => Arg::Val(v),
-                _ => Arg::Text(format!("b{p}")),
-            });
-            Op::new("conform", args.collect(), Class::F, 1)
-        };
-        self.put(Class::F, op);
+        let mask: u64 = keep.iter().map(|p| 1 << p).sum();
+        let mask = vec![Arg::Text(format!("{mask:#x}"))];
+        self.put(Class::F, Op::new("rescue", mask, Class::F, 1));
         self.flying.retain(|f| f.land > self.now);
         self.set_belt(&b, keep.iter().map(|&p| b[p]).collect())
     }
@@ -1168,7 +1165,8 @@ impl<'a> Scheduler<'a> {
 
     /// Makes the front of the belt look like `want` at the end of the last
     /// bundle, which may be a new one. `falls`: nothing else has to go into it.
-    fn arrange(&mut self, want: &Belt, op: &Op, falls: bool) -> Result<(), Fail> {
+    /// Or it returns what `op`, a branch, has to list instead.
+    fn arrange(&mut self, want: &Belt, op: &Op, falls: bool) -> Result<Vec<Arg>, Fail> {
         let mut b = self.after();
         b.truncate(self.job.m.belt);
         // what else has to stay: first try with what would have to be filled
@@ -1192,11 +1190,17 @@ impl<'a> Scheduler<'a> {
                 others.extend(&stay);
                 others.sort();
                 others.dedup();
-                for mix in [false, true] {
-                    let p = self.plan(&b, want, j, &others, &stay, mix, falls);
-                    if let Some(p) = p.filter(|p| best.as_ref().is_none_or(|b| p.cost < b.cost)) {
-                        best = Some(p);
-                    }
+                let p = self.plan(&b, want, j, &others, &stay, falls);
+                if let Some(p) = p.filter(|p| best.as_ref().is_none_or(|b| p.cost < b.cost)) {
+                    best = Some(p);
+                }
+            }
+            for new in [false, true] {
+                let p = self
+                    .plan_list(&b, want, &stay, new)
+                    .filter(|_| op.edge.is_some());
+                if let Some(p) = p.filter(|p| best.as_ref().is_none_or(|b| p.cost < b.cost)) {
+                    best = Some(p);
                 }
             }
             if best.is_some() {
@@ -1227,18 +1231,63 @@ impl<'a> Scheduler<'a> {
             }
         }
         self.let_go = let_go;
+        if plan.list {
+            let b = self.after();
+            let there = |v: Val| b.contains(&Some(v)).then_some(Arg::Val(v));
+            // any place is good for what nobody needs
+            let list = want.iter().map(|w| match w {
+                Some(v) => there(*v).expect("it has been made"),
+                None => Arg::Text("b0".into()),
+            });
+            return Ok(list.collect());
+        }
         if !falls && plan.steps.last().unwrap().keep.is_some() {
             // the branch needs slot F, too
             self.end_bundle()?;
         }
-        Ok(())
+        Ok(Vec::new())
+    }
+
+    /// The branch lists `want`, in the last bundle or in a `new` one. Then what
+    /// is not on belt `b` can only be a constant, made in the same bundle.
+    fn plan_list(&self, b: &Belt, want: &Belt, stay: &[Val], new: bool) -> Option<Plan> {
+        let at = |v: Val| b.iter().position(|x| *x == Some(v));
+        let mut cons: Vec<Option<Val>> = Vec::new();
+        for &v in want.iter().flatten().filter(|v| at(**v).is_none()) {
+            self.con(v)?;
+            if !cons.contains(&Some(v)) {
+                cons.push(Some(v));
+            }
+        }
+        let n = cons.len();
+        let last = want
+            .iter()
+            .flatten()
+            .chain(stay)
+            .filter_map(|&v| at(v))
+            .max();
+        let fits = (1..=MAX_LIST).contains(&want.len())
+            && self.job.m.mem > 0
+            && b.len() + n > 0
+            && last.is_none_or(|p| p + n < self.job.m.belt)
+            && match new {
+                true => n <= self.job.m.alu,
+                // it takes the place of slot M
+                false => self.used[1] < self.job.m.mem && self.has_room(&cons, n),
+            };
+        let mut steps: Vec<Step> = Vec::new();
+        steps.resize_with(1 + usize::from(new), Step::default);
+        steps.last_mut().unwrap().copies = cons;
+        fits.then_some(Plan {
+            cost: 4 * steps.len() + n,
+            steps,
+            list: true,
+        })
     }
 
     /// Copies `want[..j]` to the front of belt `b`, last one first, where the
-    /// rest of `want` has its order already; or gets it at the start, if it is
-    /// little enough for a `conform` (`mix`). `others` are needed for the
+    /// rest of `want` has its order already. `others` are needed for the
     /// copies, or later (`stay`).
-    #[allow(clippy::too_many_arguments)]
     fn plan(
         &self,
         b: &Belt,
@@ -1246,45 +1295,20 @@ impl<'a> Scheduler<'a> {
         j: usize,
         others: &[Val],
         stay: &[Val],
-        mix: bool,
         falls: bool,
     ) -> Option<Plan> {
         let tail = &want[j..];
         let at = |v: Val| b.iter().position(|x| *x == Some(v));
-        let mut keep: Vec<usize> = match mix {
-            true => {
-                let list = tail.iter().map(|w| w.map_or(Some(usize::MAX), at));
-                list.collect::<Option<_>>()?
-            }
-            false => in_order(b, tail, others)?,
-        };
+        let keep = in_order(b, tail, others)?;
         let rest = others.iter().map(|&v| at(v));
         let mut rest: Vec<usize> = rest.collect::<Option<_>>()?;
         rest.sort();
         rest.retain(|p| !keep.contains(p));
-        if mix {
-            // whatever is in the places that do not matter
-            for p in keep.iter_mut().filter(|p| **p == usize::MAX) {
-                *p = if rest.is_empty() { 0 } else { rest.remove(0) };
-            }
-            if !(1..=millet_core::MAX_CONFORM).contains(&(keep.len() + rest.len())) {
-                return None;
-            }
-        }
         // What is on the belt: its place there, and if it is a part of `want`.
         let mut now: Vec<(Option<Val>, bool, bool)> = Vec::new();
         let mut steps = vec![Step::default()];
         for (p, v) in b.iter().enumerate() {
             now.push((*v, keep.contains(&p), rest.contains(&p)));
-        }
-        if mix {
-            let mut list = keep.clone();
-            list.extend(&rest);
-            now = list
-                .iter()
-                .map(|&p| (b[p], keep.contains(&p), rest.contains(&p)))
-                .collect();
-            steps[0].keep = Some(list);
         }
         let belt = self.job.m.belt;
         let mut left = j;
@@ -1308,7 +1332,7 @@ impl<'a> Scheduler<'a> {
                 let last = now.iter().rposition(|x| needed(x, left - n));
                 last.is_none_or(|p| p + n < belt)
                     && match first {
-                        true => !mix && self.has_room(copies, cons),
+                        true => self.has_room(copies, cons),
                         false => copies.iter().flatten().all(in_reach),
                     }
             };
@@ -1349,6 +1373,7 @@ impl<'a> Scheduler<'a> {
         Some(Plan {
             cost: 4 * (steps.len() + usize::from(more)) + j,
             steps,
+            list: false,
         })
     }
 
@@ -1412,6 +1437,8 @@ struct Step {
 struct Plan {
     cost: usize,
     steps: Vec<Step>,
+    /// The branch puts what is there in order itself.
+    list: bool,
 }
 
 /// The positions of `b` that make up `tail`, in this order. Where it does not

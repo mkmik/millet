@@ -1,20 +1,35 @@
 +++
 title = "Branches that carry values"
-summary = "The branch reorders the belt itself, so conform needs no bundle before it"
-aka = ["long F", "fused reshape and branch"]
+summary = "A branch lists what the next block gets, and the list counts only if it is taken"
+aka = ["conform", "long F", "fused reshape and branch"]
 kind = "isa"
-intent = "aspiration"
+intent = "goal"
 research = "done"
 milestone = "m2"
-status = "todo"
-refs = ["docs/src/background/decisions.md", "docs/src/background/mill-notes.md#1b-where-ways-meet-conform-rescue-and-branches-with-arguments"]
+status = "done"
+refs = ["docs/src/reference/rules.md#reshaping-the-belt", "docs/src/background/decisions.md#the-belt-at-a-branch", "docs/src/background/mill-notes.md#1b-where-ways-meet-conform-rescue-and-branches-with-arguments"]
 
 [[needs]]
-on = "/isa/ebb#reshape"
-why = "It does what conform does, inside the branch"
+on = "/isa/ebb#branches"
+why = "The list is a part of the branch"
+
+[[needs]]
+on = "/core/branch-prediction"
+why = "The belt behind the branch depends on the way it goes, so the core works out both and keeps the one it did not guess"
 +++
 
-The Mill had `conform` too, and later moved it into the branch. For Millet the
-plan is a branch that uses the memory slot's 32 bits as well. That saves a
-bundle on most trips around a loop, and lets a `conform` list more than 6
-values. The price is that such a bundle has no memory operation.
+`brt %n1, loop, %sum1, %n1` goes to `loop` with `sum1` in `b0` and `n1` in
+`b1`. If it is not taken, the belt stays as it is.
+
+The list can have up to 7 positions. It is stored in the memory slot's 32
+bits, so such a bundle has no memory operation. Where that slot is busy, a
+`rescue` in an earlier bundle does it.
+
+The Mill had an operation `conform` for this, too, and later moved it into the
+branch. Millet did the same.
+
+**What it brings.** Most of the C programs in `cc/` need 1 to 7% fewer
+bundles, and 1 to 6% fewer clocks. A loop that adds up numbers is one bundle
+per round.
+
+**What it costs.** About 200 LUTs and no flip-flops, by yosys' count.

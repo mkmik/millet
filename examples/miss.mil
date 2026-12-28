@@ -5,7 +5,7 @@
 ; load says that its result lands 10 bundles on, and there is a call among
 ; those 10. The bundles of the function that is called do not count: they
 ; belong to another frame. So `main` starts the loads, then `sum` runs for
-; about 170 clocks, and by the time it is back the results are here.
+; about 135 clocks, and by the time it is back the results are here.
 ;
 ; This is how to hide a miss when the work to do meanwhile is a loop or a
 ; function. Work that is one long run of bundles goes right behind the load,
@@ -80,8 +80,7 @@
 
 .func sum(p, n) -> 1
     a0  con   0 -> acc
-
-    f   conform %p, %n, %acc
+    f   br    loop, %p, %n, %acc
 
 .ebb loop(p, n, acc)
     m   load  %p, 0, 8, zero, 3 -> x
@@ -94,8 +93,6 @@
     a0  nop
 
     a0  add   %acc, %x -> acc
-    f   conform %p, %n, %acc
-
-    f   brt   %n, loop
+    f   brt   %n, loop, %p, %n, %acc
 
     f   retn  %acc

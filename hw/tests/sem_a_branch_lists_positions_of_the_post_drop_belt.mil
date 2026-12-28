@@ -1,0 +1,10 @@
+; from millet-sim/tests/semantics.rs::a_branch_lists_positions_of_the_post_drop_belt
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con 7
+    a1  con 9
+    f   br next, b1
+
+.ebb next(1)
+    f   sys 0

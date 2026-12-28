@@ -1,6 +1,6 @@
 ; memcpy.mil — M3 / §14: a copy loop whose load is deferred 4 bundles and
-; which never touches the scratchpad. The five-bundle body is exactly long
-; enough for the load to retire before the back edge.
+; which never touches the scratchpad. The four-bundle body is exactly long
+; enough for the load to land before the back edge.
 
 .member alu=2 mem=1 flow=1 belt=16 scratch=64
 
@@ -35,29 +35,32 @@
     f   retn
 
 ; ---------------------------------------------------------------------------
-; The loop is the function's own entry EBB, so the back edge is just a
-; branch to `memcpy`.
+; The body leaves its values in this order: b0=byte b1=src b2=dst b3=n. So it
+; takes them like that, and the branch back does not have to list anything. A
+; list would take the place of slot m, where the store is.
 
 .func memcpy(3) -> 0            ; b0=dst b1=src b2=n
+    f   br body, b2, b1, b0, b2     ; any value will do for b0
+
+.ebb body(4)                    ; b0=- b1=src b2=dst b3=n
     a0  con   1
                                 ; the ALU op and the load see it already:
-                                ; belt: b0=1 b1=dst b2=src b3=n
-    a1  sub   b3, b0                ; n-1
-    m   load  b2, 0, 1, zero, 4     ; retires end of +3
-                                ; belt: b0=n-1 b1=1 b2=dst b3=src b4=n
+                                ; belt: b0=1 b1=- b2=src b3=dst b4=n
+    a1  sub   b4, b0                ; n-1
+    m   load  b2, 0, 1, zero, 4     ; lands at the end of +3
+                                ; belt: b0=n-1 b1=1 b2=- b3=src b4=dst b5=n
 
-    a0  add   b2, b1                ; dst+1
+    a0  add   b4, b1                ; dst+1
     a1  add   b3, b1                ; src+1
-                                ; belt: b0=src+1 b1=dst+1 b2=n-1 b3=1 b4=dst ...
+                                ; belt: b0=src+1 b1=dst+1 b2=n-1 b3=1 b4=-
+                                ;       b5=src b6=dst b7=n
 
     a0  nop
 
                                 ; the load lands here, before the store reads
-                                ; belt: b0=byte b1=src+1 b2=dst+1 b3=n-1 b4=1 b5=dst ...
-    m   store b5, 0, 1, b0          ; *dst = byte
-    f   conform b2, b1, b3          ; belt: b0=dst+1 b1=src+1 b2=n-1
+                                ; belt: b0=byte b1=src+1 b2=dst+1 b3=n-1 b4=1
+                                ;       b5=- b6=src b7=dst b8=n
+    m   store b7, 0, 1, b0          ; *dst = byte
+    f   brt b3, body
 
-    f   brt b2, memcpy
-
-.ebb mc_done(3)
     f   retn

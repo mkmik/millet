@@ -32,29 +32,32 @@ target/release/mview examples/arraysum.mil
 ```
 
 ```text
- mview  arraysum.mimg   cycle 15/28   bundle 6 in as_loop   frame 1
- CODE  sum                          │ BELT  frame 1       entry → exit
- · .func sum(2) -> 1                │ b0     30 ←a0       60 a0 add b0, b5
- ·    2  a0  con 0                  │ b1      2       2 ← b2
- ·       f   conform b0, b2, b1     │ b2      1    4120 ← b4
- · .ebb as_loop(3)                  │ b3   4120       ·
- ·    3  a0  con 8                  │ b4      8       ·
- ·       a1  add b3, b0             │ b5     30 ←a0        ·
- ·       m   load b3, 0, 8, zero, 3 │ b6      3       ·
- ·    4  a0  con 1                  │ b7   4112       ·
- ·       a1  sub b4, b0             │
- ·    5  nop                        │ STACK  depth 1
- ▸    6  a0  add b0, b5             │  #1 sum  bundle 6 in as_loop
-         f   rescue 0x0015          │  #0 main  bundle 0
- MEMORY  (following stores)         │
-  0x00001000  0a 00 00 00 ...       │
+ mview  arraysum.mimg   cycle 13/23   bundle 6 in as_loop   frame 1
+ CODE  sum                               │ BELT  frame 1       entry → exit
+ · .func sum(2) -> 1                     │ b0     30 ←a0       60 a0 add b0, b5  → f  ← b0
+ ·    2  a0  con 0                       │ b1      2 ←f         2 ← b2
+ ·       f   br as_loop, b0, b2, b1      │ b2      1         4120 ← b4
+ · .ebb as_loop(3)                       │ b3   4120 ←f         ·
+ ·    3  a0  con 8                       │ b4      8            ·
+ ·       a1  add b3, b0                  │ b5     30 ←a0        ·
+ ·       m   load b3, 0, 8, zero, 3      │ b6      3            ·
+ ·    4  a0  con 1                       │ b7   4112            ·
+ ·       a1  sub b4, b0                  │
+ ·    5  nop                             │ STACK  depth 1
+ ▸    6  a0  add b0, b5                  │  #1 sum  bundle 6 in as_loop
+         f   brt b2, as_loop, b0, b2, b4 │  #0 main  bundle 0
+ MEMORY  (following stores)              │
+  0x00001000  0a 00 00 00 ...            │
  ▁▁██████████████████████████████████████████████████████████████████████▁▁
 ```
 
 The belt is shown twice: before the bundle and after it. `←a0` marks what an
 operation of this bundle reads. A new value has the operation next to it that made
-it. After a `conform` or `rescue` you see where each value was before. The bar at the
-bottom is how deep the calls are over the whole run, and shows where you are.
+it, and `→ f` if slot F of the same bundle already reads it. After a `rescue`, or a
+branch that lists values, you see where each one was before. A new value that is read but
+not kept has a line of its own below, which ends with `gone`.
+
+The bar at the bottom is how deep the calls are over the whole run, and shows where you are.
 
 | key | goes to |
 |---|---|

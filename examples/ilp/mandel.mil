@@ -43,24 +43,15 @@
 .u8 10
 
 .func main(0) -> 0
-    a0  con H -> rows
-    a1  con 0
-
-    a0  con 0
-    a1  con 0
-
-    a0  con 0
-    a1  con 0
+    a0  con END -> end
+    a1  con H -> rows
 
     a0  con Y0 -> cy
 
-.ebb row(cy_2, _, _, _, _, _, rows_2)
-    a0  con BUF -> ptr
-    a1  con X0 -> cx
-    f   rescue 0x107
-
-    a0  con 0
-    a1  con 0
+.ebb row(cy_2, rows_2, end)
+    a0  con X0 -> cx
+    a1  con BUF -> ptr
+    f   br col, b0, b0, %cx, %ptr, %cy_2, %rows_2
 
 .ebb col(_, _, cx_2, ptr_2, cy_2, rows_2)
     a0  con 4 -> four
@@ -86,7 +77,7 @@
 
     a0  con DY -> dy
     a1  add %cy_2, %dy -> cy1
-    f   brt %rows1, row
+    f   brt %rows1, row, %cy1, %rows1, %end
 
     a0  con 0 -> z
     f   sys 0
@@ -132,7 +123,8 @@
     m   spill s13, %z
 
     m   spill s14, %z
-    f   conform %z, %z, %z, %z, %z, %z
+
+    f   br it, %z, %z, %z, %z, b0, %z
 
 .ebb it(x0, y0, cnt0, x1, _, i)
     a0  mul %x0, %x0 -> xx0             ; pixel 0
@@ -366,7 +358,6 @@
     f   rescue 0x5f
 
     m   spill s14, %ncnt3
-    f   conform %nx0, %ny0, %ncnt0, %nx1, %ny0, %i1
 
-    f   br it
+    f   br it, %nx0, %ny0, %ncnt0, %nx1, b0, %i1
 

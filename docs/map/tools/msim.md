@@ -28,6 +28,12 @@ title = "--ilp: bundles the same run would need on wider members"
 status = "done"
 
 [[feature]]
+id = "ilp-in-flight"
+title = "--ilp: results in flight over a branch or a rescue"
+status = "todo"
+note = "Now everything started before one has to land first, so --ilp says too many bundles for a pipelined loop: twice as many for mandel.mil"
+
+[[feature]]
 id = "clocks"
 title = "--stats: an estimate of the clocks, ops per clock, and what the core waited for"
 status = "done"
