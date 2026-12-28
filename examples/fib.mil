@@ -100,19 +100,18 @@
     a0  add b1, b2                  ; '0' + digit
                                 ; belt: b0=char b1=quot b2=digit b3=48 b4=p-1 ...
     m   store b4, 0, 1, b0          ; *(p-1) = char
-    f   conform b4, b1              ; belt: b0=p-1 b1=quot
 
-    f   brt b1, pu_loop
+    f   brt b1, pu_loop, b4, b1     ; with b0=p-1 b1=quot
 
-.ebb pu_done(2)                 ; b0=p b1=0
+                                ; the last round: p-1 is the first digit
     a0  con BUFEND
-                                ; belt: b0=end b1=p b2=0
-    a1  sub b0, b1                  ; len
-                                ; belt: b0=len b1=end b2=p b3=0
+                                ; belt: b0=end b1=char b2=0 b3=digit b4=48 b5=p-1
+    a1  sub b0, b5                  ; len
+                                ; belt: b0=len b1=end b2=char b3=0 b4=digit b5=48 b6=p-1
 
     a1  con 1
-                                ; belt: b0=1 b1=len b2=end b3=p b4=0
-    a0  or  b3, b3                  ; copy p — there is no `mov`
+                                ; belt: b0=1 b1=len ... b7=p-1
+    a0  or  b7, b7                  ; copy p-1 — there is no `mov`
                                 ; a0 drops before a1
                                 ; belt: b0=fd b1=ptr b2=len
     f   sys 1

@@ -6,7 +6,7 @@ Then other rounds do their work while one waits for its load.
 ## The idea
 
 Copying a byte takes a load and a store, and the load takes 3 bundles.
-`examples/memcpy.mil` copies one byte after the other, and needs 5 bundles for
+`examples/memcpy.mil` copies one byte after the other, and needs 4 bundles for
 each. `examples/memcpy_pipelined.mil` needs 2:
 
 ```text
@@ -25,17 +25,22 @@ allowed. It lands in the next round.
 ## The code
 
 ```mil
-.ebb mp_loop(dst, src, left, one)
+.ebb mp_loop(dst, src, left, _, _, _, one)
     a0  sub %left, %one -> left1
     a1  retire 1                    ; the last round's load lands here
     m   load %src, 0, 1, zero, 3 -> byte
-    f   conform %left1, %one, %src, %dst, %byte
+    f   rescue 0b100001111          ; keeps left1, byte, dst, src, one
 
     a0  add %src, %one -> src1
     a1  add %dst, %one -> dst1
     m   store %dst, -1, 1, %byte    ; the last round's byte
     f   brt %left1, mp_loop
 ```
+
+Both bundles need the memory slot. So the branch cannot have
+[a list](loops.md#when-the-list-does-not-fit), and the values have to be in their places without one.
+The belt behind the last bundle is `dst1`, `src1`, `left1`, `byte`, `dst`, `src`, `one`. The block
+takes seven values, but nobody reads the three in the middle. `_` says that they have no name.
 
 ## The first round
 

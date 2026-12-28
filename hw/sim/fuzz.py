@@ -118,14 +118,32 @@ class Gen:
             w |= self.pos() << (top - 4 * i)
         return w
 
+    def no_f(self, b):
+        """Nothing in slot F, so that the belt behind b is what it looks like. A direct branch may stay."""
+        if not 0x30 <= b[3] >> 24 <= 0x32:
+            b[3] = 0
+            if b[2] >> 31:
+                b[2] = 0
+
+    def branch_list(self, arity):
+        """Slot M's word for a branch that lists what it takes along."""
+        r = self.r
+        if self.risk(0.02):
+            return 1 << 31 | r.getrandbits(31)      # most often not a legal one
+        if self.risk(0.02):         # one thing wrong with it: no positions, or something behind them
+            n = r.choice([0, r.randint(1, 6)])
+            return (8 | n) << 28 | self.operands(n, 24) | (n and r.randint(1, (1 << 28 - 4 * n) - 1))
+        least = 1 if self.risk(0.1) else max(1, min(arity, 7))      # perhaps too few for a bri
+        n = r.randint(least, 7)
+        return (8 | n) << 28 | self.operands(n, 24)
+
     def before(self, a1, a0=None):
         """Make the bundle before drop a1 last, so that it is b0 now."""
         b = self.bundles[-1]
         b[1] = a1
         if a0 is not None:
             b[0] = a0
-        if not 0x30 <= b[3] >> 24 <= 0x32:
-            b[3] = 0
+        self.no_f(b)
 
     def delay(self, *some):
         return 3 if self.plain else self.r.choice(some)
@@ -165,8 +183,7 @@ class Gen:
         self.free = len(self.bundles) + 1
         for x in pre:
             x[2] = 0
-            if not 0x30 <= x[3] >> 24 <= 0x32:
-                x[3] = 0
+            self.no_f(x)
         page = r.choice([0x10000, 0x10001, 0x10008, 0x10010, 0x20000])
         pre[0][0], pre[0][1] = self.con(page), self.con(12)
         pre[1][0] = SHL << 24 | 2 << 20 | 1 << 16       # b0 is the constant beside it
@@ -202,9 +219,9 @@ class Gen:
         first = len(self.ebbs)
         self.funcs.append((first, ar, nr))
         lens = [r.randint(1, 8) for _ in range(n)]
+        arity = [ar] + [r.choice([0, 2, 5, 9, 16]) for _ in range(n - 1)]
         for e in range(n):
-            arity = ar if e == 0 else r.choice([0, 2, 5, 9, 16])
-            self.ebbs.append((len(self.bundles), arity))
+            self.ebbs.append((len(self.bundles), arity[e]))
             again = None
             for i in range(lens[e]):
                 last = i == lens[e] - 1
@@ -235,10 +252,14 @@ class Gen:
                         b[3] = 0x30 << 24 | t
                     else:
                         b[3] = 0x3E << 24 | self.last(b, i, self.con(t)) << 20
+                    if kind < 0.98 and self.risk(0.02):
+                        b[3] |= r.getrandbits(20)       # most often there is no such block
+                    # only bri looks at how many are there
+                    least = arity[t - first] if kind >= 0.98 else 0
+                    if r.random() < 0.7 and (least <= 7 or not self.safe):
+                        b[2] = self.branch_list(least)
                 elif k < self.p_call + 0.30:
-                    m = r.randint(1, 6)
-                    b[3] = (0x34 + m) << 24 | self.operands(m, 20) if r.random() < 0.6 \
-                        else 0x3B << 24 | r.getrandbits(16) << 8
+                    b[3] = 0x3B << 24 | r.getrandbits(16) << 8
                 elif not LOW and can > 1 and k < self.p_call + 0.36 and r.random() < 0.7:
                     page = self.dram(b, i, False)
                     off = r.choice([-9, -8, -4, -2, -1, 0, 1, 2, 60, 64, r.randrange(-1020, 1020)])
@@ -265,8 +286,7 @@ class Gen:
                     value, addr = self.con(r.getrandbits(7)), self.con(r.choice([0x1000, 0x1FFB, 0x7FF8]))
                     if self.far and can > 1:      # an address in the DRAM, which con cannot make
                         self.bundles[-1][:3] = [self.con(1), self.con(28), 0]
-                        if not 0x30 <= self.bundles[-1][3] >> 24 <= 0x32:
-                            self.bundles[-1][3] = 0
+                        self.no_f(self.bundles[-1])
                         b[0], b[1] = SHL << 24 | 2 << 20 | 1 << 16, value
                         off = r.choice([0, 8, 0x3D, 0x40, r.randrange(4096)])
                         b[2] = r.choice([STORE << 24 | 1 << 20 | r.randrange(4) << 14 | off << 1,
@@ -274,8 +294,7 @@ class Gen:
                     elif can > 1 and r.random() < 0.3:      # a store to an address that lands in its bundle
                         self.bundles[-2][1] = self.con(0x3010 + 8 * r.randrange(16))
                         self.bundles[-2][2] = LOAD << 24 | 3 << 14 | 3 << 12
-                        if not 0x30 <= self.bundles[-2][3] >> 24 <= 0x32:
-                            self.bundles[-2][3] = 0
+                        self.no_f(self.bundles[-2])
                         b[0], b[1] = r.choice([0, value, RETIRE << 24 | r.randint(1, 4) << 20]), value
                         b[2] = STORE << 24 | 1 + (b[0] == value) << 20 | r.randrange(4) << 14
                     elif r.random() < 0.7:      # a store that has its operands, or putc, getc
@@ -305,9 +324,12 @@ class Gen:
                     own = sum(w >> 24 in (CON, NONE) for w in b[:2])
                     b[2] = LOAD << 24 | 1 + own << 20 | self.delay(3, 3, r.randint(3, 63)) << 14 | r.randrange(4) << 12 | r.getrandbits(1) << 11 | again & 0x7FF
                     again = None
+                if self.risk(0.003):
+                    b[2] = self.branch_list(0)      # whatever is in slot F
                 for s in range(4):
                     if r.random() < self.p_bad:
-                        b[s] = r.choice([0x1A, 0x1F, 0x24, 0x2F, 0x40, 0xFF]) << 24 | r.getrandbits(24)
+                        b[s] = r.choice([0x1A, 0x1F, 0x24, 0x2F, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x40, 0x80, 0xFF]) << 24 \
+                            | r.choice([0, r.getrandbits(24)])
                 self.bundles.append(b)
 
     def image(self):
@@ -319,7 +341,7 @@ class Gen:
             near = lambda: 0x10000000 + r.choice([r.randrange(0x2100), r.randrange(17) * 0x4000 + r.randrange(64)])
             data = [(a, b"".join(struct.pack("<Q", near()) for _ in range(n)))
                     for a, n in [(0x1000, 512), (0x10000000, 512)] + [(0x10000000 + 0x4000 * i, 8) for i in range(1, 17)]]
-        out = b"MILT" + struct.pack("<6I", 3, len(self.bundles), len(self.ebbs), len(self.funcs), len(data), 0)
+        out = b"MILT" + struct.pack("<6I", 4, len(self.bundles), len(self.ebbs), len(self.funcs), len(data), 0)
         for b in self.bundles:
             out += struct.pack("<4I", *b)
         for bundle, arity in self.ebbs:
@@ -354,7 +376,9 @@ def one(sim, bins, seed):
                              str(ref.returncode), at("ref.err")], capture_output=True, text=True).stdout.strip()
     limit = "bundle limit" in status
     run = subprocess.run([sim, "+verilator+quiet", f"+prog={d}/prog", f"+trace={at('hw.trace')}", f"+status={at('hw.status')}",
-                    f"+out={at('hw.out')}", f"+stdin={at('stdin')}", f"+maxbundles={LIMIT}", "+maxcycles=1000000", "+stats"],
+                    f"+out={at('hw.out')}", f"+stdin={at('stdin')}", f"+maxbundles={LIMIT}", "+maxcycles=1000000", "+stats",
+                    # half of them with branches that were already guessed, one way or the other
+                    *["+bht", f"+verilator+seed+{seed + 1}"] * (seed % 2)],
                          capture_output=True, check=True, text=True)
     clocks = {m[2]: int(m[1]) for m in re.finditer(r"^ *(\d+) +[\d.]+%  (.*)$", run.stdout, re.M)}
     got = open(at("hw.trace")).read().splitlines()
@@ -373,7 +397,11 @@ def one(sim, bins, seed):
             hw = status             # a wrong result count: msim names the call, the hardware the retn
         if limit and hw != "limit" or not limit and hw != status:
             err = f"msim: {status}, rtl: {hw}"
-        elif not limit and (len(want) != len(got) or ref.stdout != out):
+        elif limit and abs(len(want) - len(got)) <= 2:      # they do not stop at the very same place
+            late = len(ref.stdout) - len(out)           # one `sys 1` writes up to 200 bytes
+            if abs(late) > 200 or not (out.startswith(ref.stdout) or ref.stdout.startswith(out)):
+                err = "the output differs"
+        elif len(want) != len(got) or ref.stdout != out:
             err = f"{len(want)} and {len(got)} trace lines, or the output differs"
     if err:
         with open(at("ref.trace"), "w") as f:

@@ -3,8 +3,8 @@
 // Up to one bundle per clock, all four slots at once, in order:
 //
 //   F  fetch    read a bundle and its link word; predict the next address
-//   D  decode   belt positions become register names; drops, conform, rescue,
-//               calls and returns happen here, on names only
+//   D  decode   belt positions become register names; drops, rescue, what a
+//               branch lists, calls and returns happen here, on names only
 //   R  read     operands from the registers or from the results on their way
 //   X  execute  both ALUs; the memory address; the operands of stores, spills
 //               and slot F
@@ -30,8 +30,8 @@
 // ops, the load and the fill, then the rest.
 //
 // The belt holds no values. It is 16 names of registers: an op gets a fresh
-// register at D, a drop shifts the names, conform and rescue permute them. The
-// registers are three banks of 64, one per result-producing slot (A0, A1, M),
+// register at D, a drop shifts the names, rescue and the list of a branch pick
+// some of them. The registers are three banks of 64, one per result-producing slot (A0, A1, M),
 // so each bank has one writer. All results of a bundle get the same number in
 // their banks, so that D has one free number to find, not three. This text
 // calls the three registers of one number a row.
@@ -44,7 +44,9 @@
 // reaches that frame (`restore`).
 //
 // Branches are predicted at F. Y finds a misprediction and D goes back to the
-// state it had after the branch; that costs 5 clocks. A fault, a store and
+// state it had after the branch; that costs 5 clocks. What a branch lists counts
+// only if it is taken, so D works out the belt for both ways: it goes on with the
+// one, and the other is what it goes back to. A fault, a store and
 // everything else that cannot be undone also happens in Y or later, and the
 // bundles behind a wrong guess have not come that far yet.
 //
@@ -287,8 +289,11 @@ module millet_core #(
                     || q1[31:29] != 0 || &q1[28:27] && q1[26:25] != 0
                     || q0rt && q1rt || (q0rt || q1rt) && qrn == 0
                     || q0dv && q0[15:12] == 0 || q1dv && q1[15:12] == 0
-                    || qm[31:24] != 0 && qm[31:26] != 6'b001000 || qmld && qm[19:14] < 6'd3
-                    || qf[31:24] != 0 && qf[31:28] != 4'h3;
+                    || (qm[31] ? !qlok : qm[31:24] != 0 && qm[31:26] != 6'b001000) || qmld && qm[19:14] < 6'd3
+                    || qf[31:24] != 0 && (qf[31:28] != 4'h3 || qf[27:24] >= 4'h5 && qf[27:24] <= 4'ha);
+    // What a branch lists: slot M's word says how many positions, and which. Zeros behind them.
+    wire [27:0] qlz  = qm[27:0] << {qm[30:28], 2'd0};
+    wire        qlok = qm[30:28] != 0 && qlz == 0 && qf[31:28] == 4'h3 && (fo == 6'h30 || f_cond || f_bri);
     // Copies to another frame, by calls and returns. They fit in the A slots
     // the bundle leaves empty, or go after its ops.
     wire        qcr  = &fo[5:4] && (&fo[3:0] || !fo[3] && fo[2] != fo[1] && fo[1] == fo[0]);  // 33, 34, 3f
@@ -318,14 +323,12 @@ module millet_core #(
         own = p < {2'd0, qown};
     endfunction
     wire        qspl = !qfit || qst && own(qm[23:20]) && !qsk || qc == 1 && own(qg0) && !qgk;
-    wire        qshape = qf[31:28] == 4'h3 && qf[27:24] >= 4'h5 && qf[27:24] <= 4'hb;
-    wire        qresc  = qf[27:24] == 4'hb;
     wire        qsys   = fo == 6'h3c;
     wire        qrun   = {{(16-PCW){1'b0}}, f_pc} >= n_bundles;
 
-    // conform1..6 name their positions; rescue keeps position i if its bit is
-    // set, at the place that says how many set bits are below it: those since
-    // position 0, 5 or 10 (or 15) are counted here, D adds the rest
+    // rescue keeps position i if its bit is set, at the place that says how many
+    // set bits are below it: those since position 0, 5 or 10 (or 15) are counted
+    // here, D adds the rest
     wire [15:0] qm16 = qf[23:8];
     reg [15:0][2:0] qpart;
     always @* for (int i = 0; i < 16; i = i + 1) begin
@@ -355,7 +358,7 @@ module millet_core #(
     reg            ir_run;
     reg            a0r, a1r, a0md, a1md, a0dv, a1dv, dfuse, mres, mld, mst, msp, mfi;
     reg            mfar, mbg;                // a load of delay 4 or more; 8 or more: it may be put off
-    reg            fk_br, fk_cond, fk_brf, fk_call, fk_calli, fk_ret, fk_shape, fk_sys, fk_halt, fk_bri;
+    reg            fk_br, fk_cond, fk_brf, fk_call, fk_calli, fk_ret, fk_resc, fk_sys, fk_halt, fk_bri;
     reg [1:0]      ir_n;                     // operands to copy
     reg            ir_alt;
     reg            ir_n3, ir_3rd;            // three: two in a step before the last; that is done
@@ -369,7 +372,7 @@ module millet_core #(
     reg [15:0][3:0] ir_rank;
     always @* for (int i = 0; i < 16; i = i + 1)
         ir_rank[i] = {1'b0, ir_part[i]} + (i < 5 ? 4'd0 : i < 10 ? {1'b0, ir_p5} : ir_p10);
-    reg            ir_resc;
+    reg            ir_list;                  // a branch with a list, and it is taken (or that is the guess)
     reg            a0nl, a1nl;               // an op that drops its result in this very bundle
     reg            ir_dv, ir_mls;            // has a division; a load or store
     reg            ir_rt;                    // has a retire: ir_rn results of earlier bundles should land
@@ -434,7 +437,6 @@ module millet_core #(
                            lr_v, lr_more, lr_div, lr_t, lr_oh, lr_d1,
                            st, ap, seen, f0p, f1p, f0v, f1v, f0n, f1n, top, depth, xn};
     reg  [SW-1:0] snap1, snap2, snap3;       // after the bundles in X, in Y and in Z
-    always @(posedge clk) begin snap1 <= state; snap2 <= snap1; snap3 <= snap2; end
 
     // not brought back: only ever changed when nothing is speculative
     reg [DEPTH_AW-1:0] lo;                   // the oldest frame whose values are in the banks
@@ -464,9 +466,9 @@ module millet_core #(
     reg [6:0]  nd;                                    // how many, one bit per possible count
     reg [5:0][EW:0]    nl;                            // the new b0, b1, ...
     reg [15:0][EW:0]   ent, post;
-    reg [15:0][EW-1:0] post2, retm, argm;
-    reg [15:0]         postl, cliv, shap;             // live after the drops; if reshaped; after that too
-    wire [2:0]         cfn = wf[26:24] - 3'd4;        // conform1..6 is 0x35..0x3a
+    reg [15:0][EW-1:0] resh, post2, retm, argm;       // reshaped; what D goes on with
+    reg [15:0]         postl, cliv, shap;             // live after the drops; if reshaped; what D goes on with
+    wire               stays = wm[31] && !ir_list;    // the guess is that the branch with the list is not taken
     reg [15:0][15:0]   keep;                          // keep[j][i]: position i goes to j
     always @* begin
         nd = 7'd1;
@@ -486,17 +488,18 @@ module millet_core #(
         end
         for (int j = 0; j < 16; j = j + 1) begin
             cliv[j] = 0;
-            post2[j] = NOENT;
+            resh[j] = NOENT;
             for (int i = 0; i < 16; i = i + 1) begin
-                keep[j][i] = !fk_shape ? i == j
-                           : ir_resc ? wf[8 + i] && ir_rank[i] == j : j < 6 && j[2:0] < cfn && wf[(20 - 4*j) & 31 +: 4] == i;
-                if (i >= j || j < 6) begin
-                    post2[j] = post2[j] | (post[i][EW-1:0] & {EW{keep[j][i]}});
+                keep[j][i] = wm[31] ? j < 7 && j[2:0] < wm[30:28] && wm[(24 - 4*j) & 31 +: 4] == i
+                           : wf[8 + i] && ir_rank[i] == j;       // a rescue
+                if (i >= j || j < 7) begin
+                    resh[j] = resh[j] | (post[i][EW-1:0] & {EW{keep[j][i]}});
                     cliv[j]  = cliv[j] | keep[j][i];
                 end
             end
+            post2[j] = ir_list || fk_resc ? resh[j] : post[j][EW-1:0];
         end
-        shap = fk_shape ? cliv : postl;
+        shap = ir_list || fk_resc ? cliv : postl;
     end
     // ---- the results in flight, one bundle on ----
     // A load goes in at row 1, and the rows up to the first empty one move up.
@@ -592,7 +595,7 @@ module millet_core #(
             c_st, c_ap, c_seen, c_f0p, c_f1p, c_f0v, c_f1v, c_f0n, c_f1n, c_nx, c_xn, c_rpc} = rec;
 
     // the same, as they are after this bundle
-    reg [15:0][7:0]  postt;  reg [15:0] postv;
+    reg [15:0][7:0]  postt, resht;  reg [15:0] postv, reshv;
     wire [2:1]       pm_vn  = {pm_v[1], mres && !mfar};
     wire [2:1]       pa_m0n = {pa_m0[1], a0md && !a0dv}, pa_m1n = {pa_m1[1], a1md && !a1dv};
     wire [2:1][5:0]  fl_tn = {fl_t[1], f0p};
@@ -631,9 +634,10 @@ module millet_core #(
         for (int i = 0; i < 16; i = i + 1) begin
             postt[i] = post[i][7:0];
             postv[i] = post[i][8];
+            {reshv[i], resht[i]} = resh[i][8:0];
         end
     end
-    wire [RW-1:0] rec_w = {postv, postl, postt, flyn,
+    wire [RW-1:0] rec_w = {stays ? {reshv, cliv, resht} : {postv, postl, postt}, flyn,
                            ln_v, ln_more, ln_div, ln_t, ln_ohn, ln_d1,
                            st, apn, seenn, f0pn, f1pn, f0vn, f1vn, f0nn, f1nn, next, xn, ir_pc + 1'b1};
     // Written a clock late: by then a branch two bundles before it has resolved.
@@ -649,6 +653,11 @@ module millet_core #(
             rec_mem[rec_wa] <= rec_q;
             cs_mem[rec_wa]  <= {f0v_q, rec_q[PCW-1:0]};
         end
+        // Only a misprediction needs a snapshot. So the belt in it is not the one in `state`, but
+        // the one for the other way than predicted. They differ if a conditional branch has a list.
+        snap1 <= {rec_q[RW-1 -: 160], state[SW-161:0]};
+        snap2 <= snap1;
+        snap3 <= snap2;
     end
     // What a return has to know early, read a clock ahead: where it goes, and
     // whether the caller has a free row for the results.
@@ -827,7 +836,7 @@ module millet_core #(
             fk_call  <= f_call;
             fk_calli <= f_calli;
             fk_ret   <= f_ret;
-            fk_shape <= qshape;
+            fk_resc  <= fo == 6'h3b;
             fk_sys   <= qsys;
             fk_halt  <= fo == 6'h3d;
             fk_bri   <= f_bri;
@@ -843,7 +852,7 @@ module millet_core #(
             ir_part  <= qpart;
             ir_p5    <= qp5;
             ir_p10   <= {1'b0, qp5} + {1'b0, qp10};
-            ir_resc  <= qresc;
+            ir_list  <= qm[31] && !(f_cond && !bht_q[1]);
             pmx      <= qmld ? qm[23:20] - {2'd0, qnk} : qm[23:20];
             pmy      <= qm[31:24] == OP_SPILL ? qm[17:14] : qm[19:16];
             pfx      <= f_calli ? qf[7:4] : qf[23:20];

@@ -144,18 +144,28 @@ fn fields(op: &Op) -> Vec<(&'static str, u8, u8)> {
             f.push(("how many", 23, 2));
             f.extend(args(res.len(), 21));
         }
-        Op::Conform(l) => {
-            const TO: [&str; 6] = ["new b0", "new b1", "new b2", "new b3", "new b4", "new b5"];
-            f.extend((0..l.len()).map(|i| (TO[i], 23 - 4 * i as u8, 4)));
-        }
         Op::Rescue(_) => f.push(("which to keep", 23, 16)),
         Op::Sys(_) => f.push(("service", 23, 8)),
     }
     f
 }
 
-/// Everything the page has to know about one operation.
-fn op_json(img: &Image, word: u32, op: &Op, src: &Option<(usize, Vec<String>)>) -> String {
+/// The same for the word of slot M if it has the list of a branch.
+fn list_fields(n: usize) -> Vec<(String, u8, u8)> {
+    let to = (0..n).map(|i| (format!("new b{i}"), 27 - 4 * i as u8, 4));
+    let first = [("is a list".into(), 31, 1), ("how many".into(), 30, 3)];
+    first.into_iter().chain(to).collect()
+}
+
+/// Everything the page has to know about one operation, the one in `slot`.
+fn op_json(
+    img: &Image,
+    words: &[u32; 4],
+    slot: Slot,
+    op: &Op,
+    src: &Option<(usize, Vec<String>)>,
+) -> String {
+    let word = words[slot.index()];
     let text = render_op(img, op);
     let mut j = format!(
         "{{\"m\":{},\"t\":{},\"w\":{word},\"p\":{},\"r\":{},\"f\":{}",
@@ -194,7 +204,6 @@ fn op_json(img: &Image, word: u32, op: &Op, src: &Option<(usize, Vec<String>)>) 
             }
         }
         Op::Call { target, .. } => put("to", quote(&img.func_label(*target as usize))),
-        Op::Conform(l) => put("keep", list(l, |p| p.to_string())),
         Op::Rescue(m) => put(
             "keep",
             list((0..16).filter(|i| m >> i & 1 != 0), |p| p.to_string()),
@@ -202,6 +211,13 @@ fn op_json(img: &Image, word: u32, op: &Op, src: &Option<(usize, Vec<String>)>) 
         Op::Sys(c) => put("c", c.to_string()),
         Op::Retire { n } => put("i", n.to_string()),
         _ => {}
+    }
+    let l = op.list();
+    if !l.is_empty() {
+        put("keep", list(l, |p| p.to_string()));
+        put("lw", words[Slot::M.index()].to_string());
+        let f = |(n, hi, w)| format!("[\"{n}\",{hi},{w}]");
+        put("lf", list(list_fields(l.len()), f));
     }
     j + "}"
 }
@@ -250,7 +266,7 @@ pub fn html(
     let bundles = list(0..img.bundles.len(), |b| {
         let ops = ops_at(img, b);
         list(Slot::ALL, |s| match ops.iter().find(|o| o.0 == s) {
-            Some((_, op)) => op_json(img, img.bundles[b][s.index()], op, &src.ops[b][s.index()]),
+            Some((_, op)) => op_json(img, &img.bundles[b], s, op, &src.ops[b][s.index()]),
             None => "0".into(),
         })
     });
@@ -375,6 +391,19 @@ mod tests {
                 });
                 assert_eq!(w & !mask, 0, "{op:?} {word:#x}: a bit outside its fields");
             }
+        }
+        for n in 1..=millet_core::MAX_LIST {
+            let list: Vec<u8> = (15 - n as u8..15).collect();
+            let mut word = millet_core::isa::encode_list(&list).unwrap();
+            let want = [1, n as u32]
+                .into_iter()
+                .chain(list.iter().map(|p| *p as u32));
+            for ((name, hi, bits), want) in list_fields(n).into_iter().zip(want) {
+                let low = hi + 1 - bits;
+                assert_eq!(word >> low & ((1 << bits) - 1), want, "{name} of {n}");
+                word &= !(want << low);
+            }
+            assert_eq!(word, 0, "a list of {n}: a bit outside its fields");
         }
     }
 

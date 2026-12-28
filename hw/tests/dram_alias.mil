@@ -18,8 +18,6 @@
     a0  add %base, %o -> far
     a1  con 0x33 -> v3
 
-    f   conform %base, %far, %v2, %v3
-
     m   store %far, 0, 8, %v2
 
     m   store %base, 0, 8, %v3
@@ -29,8 +27,6 @@
     a0  nop
 
     a0  nop
-
-    f   conform %x, %base
 
     a0  con 0x100 -> p
     a1  con 0x44 -> v4
@@ -55,7 +51,4 @@
     a0  add %x, %y -> s
 
     a0  add %s, %z -> code
-
-    f   conform %code
-
     f   sys 0

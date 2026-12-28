@@ -9,6 +9,7 @@
 use super::flow::{self, Set};
 use super::gm::{Arg, Class, Func, Op, Slot, Val};
 use super::{Bundles, Member};
+use millet_core::isa::MAX_LIST;
 
 /// The values that each place holds at an EBB's start. That can be more than
 /// one: a parameter is the same as what the branch brought for it.
@@ -76,25 +77,27 @@ fn follow(
     for (t, b) in r.ebbs[e].bundles.iter().enumerate() {
         let cons = b.iter().flat_map(|(_, o)| &o.res);
         let cons = Set::from_iter(cons.copied().filter(|&v| f.vals[v].con.is_some()));
+        let list: usize = b.iter().map(|(_, o)| o.list.len()).sum();
+        let mem = b.iter().filter(|(_, o)| o.class == Class::M).count();
+        if list > MAX_LIST || mem + usize::from(list > 0) > m.mem {
+            wrong = Err(format!("no room in slot M in bundle {t} of `{}`", ebb.name));
+        }
         for late in [false, true] {
             let mut b: Vec<&(usize, Op)> =
                 b.iter().filter(|(_, o)| o.is_writer() == late).collect();
             b.sort_by_key(|(slot, o)| (o.class as usize, *slot));
             for (slot, o) in b {
-                let find = |v: Val| belt.iter().position(|p| p.0 == Some(v));
+                let at_op = || format!("`{}` in bundle {t} of `{}`", o.mnem, ebb.name);
+                let find = |belt: &[Place], v: Val| belt.iter().position(|p| p.0 == Some(v));
                 let mut read = Set::default();
                 for (i, v) in o.reads().enumerate() {
                     // `sys` reads b0 and up
-                    let p = if o.is("sys") { Some(i) } else { find(v) };
+                    let p = if o.is("sys") { Some(i) } else { find(&belt, v) };
                     match p.filter(|&p| belt.get(p).is_some_and(|x| x.1.has(v))) {
                         Some(p) => read = belt[p].1.clone(),
                         None if !late && cons.has(v) => {}
                         None => {
-                            let (op, v) = (&o.mnem, &f.vals[v].name);
-                            let e = format!(
-                                "`{op}` in bundle {t} of `{}` does not get `{v}`",
-                                ebb.name
-                            );
+                            let e = format!("{} does not get `{}`", at_op(), f.vals[v].name);
                             wrong = wrong.and(Err(e));
                         }
                     }
@@ -116,35 +119,30 @@ fn follow(
                             wrong = wrong.and(Err(e));
                         }
                     }
-                    ("rescue" | "conform", _) => {
-                        let mut keep: Vec<usize> = Vec::new();
-                        for a in &o.args {
-                            match a {
-                                Arg::Val(v) => keep.extend(find(*v)),
-                                Arg::Text(x) => match x.strip_prefix("0x") {
-                                    Some(x) => {
-                                        let mask = u64::from_str_radix(x, 16).unwrap();
-                                        keep.extend((0..64).filter(|i| mask >> i & 1 != 0));
-                                    }
-                                    None => keep.push(x[1..].parse().unwrap()),
-                                },
-                            }
-                        }
-                        if keep.iter().any(|&p| p >= belt.len()) {
-                            let (op, n) = (&o.mnem, belt.len());
-                            return Err(format!(
-                                "`{op}` in bundle {t} of `{}` keeps more than the {n} values there are",
-                                ebb.name
-                            ));
-                        }
-                        belt = keep.iter().map(|&p| belt[p].clone()).collect();
+                    ("rescue", _) => {
+                        let Some(Arg::Text(mask)) = o.args.first() else {
+                            unreachable!()
+                        };
+                        let mask = u64::from_str_radix(&mask[2..], 16).unwrap();
+                        let keep = (0..64).filter(|i| mask >> i & 1 != 0);
+                        belt = pick(&belt, keep.collect(), at_op)?;
                     }
                     // a copy
                     _ if o.res.len() == 1 && o.reads().any(|v| v == o.res[0]) => is = vec![read],
                     _ => {}
                 }
-                s.belt = belt.iter().map(|p| p.1.clone()).collect();
-                leave(f, o, &s, at);
+                if o.class == Class::F && !o.is("rescue") {
+                    let listed = o.list.iter().map(|a| match a {
+                        Arg::Val(v) => find(&belt, *v).unwrap_or(usize::MAX),
+                        Arg::Text(b) => b[1..].parse().unwrap(),
+                    });
+                    let gets = match o.list.is_empty() {
+                        true => belt.clone(),
+                        false => pick(&belt, listed.collect(), at_op)?,
+                    };
+                    s.belt = gets.into_iter().map(|p| p.1).collect();
+                    leave(f, o, &s, at);
+                }
                 let slot = slot + [0, m.alu, m.alu + m.mem][o.class as usize];
                 for (i, is) in is.into_iter().enumerate() {
                     flying.push(((t + o.lat - 1, t, slot), (o.res.get(i).copied(), is)));
@@ -176,6 +174,17 @@ fn follow(
         leave(f, ebb.ops.last().unwrap(), &s, at);
     }
     wrong
+}
+
+/// These positions of the belt.
+fn pick(
+    belt: &[Place],
+    keep: Vec<usize>,
+    at_op: impl Fn() -> String,
+) -> Result<Vec<Place>, String> {
+    let all = keep.into_iter().map(|p| belt.get(p).cloned());
+    all.collect::<Option<_>>()
+        .ok_or_else(|| format!("{} keeps something that is not on the belt", at_op()))
 }
 
 /// Everything is in the same place where `o` leads to, but parameters have new

@@ -18,9 +18,7 @@
     a1  con   0 -> sum
 
     a0  con   7 -> z
-    f   conform %x, %y, %z, %n, %sum
-
-    a0  con   0
+    f   br    loop, %z, %x, %y, %z, %n, %sum
 
 .ebb loop(_, x, y, z, n, sum)
     a0  add   %sum, %x -> s1
@@ -30,12 +28,9 @@
 
     a0  add   %s2, %z -> s3
     a1  sub   %n, %one -> n1
-    f   conform %x, %y, %z, %n1, %s3
 
-    a0  con   0                         ; nobody needs it, but it takes a register, too
-    f   brt   %n1, loop
+    a0  con   0 -> none                 ; nobody needs it, but it takes a register, too
+    f   brt   %n1, loop, %none, %x, %y, %z, %n1, %s3
 
-.ebb out(_, x, y, z, n, sum)
-    f   conform %sum
-
+    a0  or    %s3, %s3 -> code
     f   sys   0

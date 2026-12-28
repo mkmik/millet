@@ -20,26 +20,21 @@
 
     f   call  widths, %base -> s
 
-    f   conform %base, %s
-
     f   call  order, %base -> t
 
     a0  add   %s, %t -> s
-    f   conform %base, %s
 
     a0  con   25 -> n
 
     f   call  deep, %base, %n -> t
 
     a0  add   %s, %t -> s
-    f   conform %base, %s
 
     m   store %base, 0, 8, %s
+    a0  con   8 -> k8
+    a1  or    %base, %base -> ptr
+
     a0  con   1 -> fd
-    a1  con   8 -> k8
-
-    f   conform %fd, %base, %k8
-
     f   sys   1
 
     f   retn

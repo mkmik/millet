@@ -7,10 +7,10 @@ flight. So it finds many mistakes before the program runs. Each kind has a code.
 |---|---|---|
 | E0 | the line cannot be read, a number is too large, or a function or block is not complete | |
 | E1 | an operation reads a position that holds nothing, or a name that is not on the belt there | count again, or use names |
-| E2 | a way into a block does not bring enough values | `conform` or `rescue` in the bundle before the branch |
-| E3 | the operation cannot be in this slot | [Operations](operations.md) |
+| E2 | a way into a block does not bring enough values | list them behind the branch, or `rescue` in the bundle before it |
+| E3 | the operation cannot be in this slot. Or slot M has something to do next to a branch with a list | [Operations](operations.md) |
 | E4 | an operation reads a position that nothing has reached yet, while something is in flight | read it later: the result has not landed |
-| E5 | `conform` with more than 6 positions, or `rescue` with a position the belt does not have | use the scratchpad for the others |
+| E5 | a branch lists more than 7 positions, or `rescue` with a position the belt does not have | use the scratchpad for the others |
 | E6 | the number of arguments or results is not the declared one | |
 | E7 | a scratchpad place that does not exist | `s0` to `s63` |
 | E8 | *warning:* a store hits an address that a load in flight is reading. The load [does not see it](rules.md#loads-and-stores) | move one of them |
@@ -33,5 +33,7 @@ flight. So it finds many mistakes before the program runs. Each kind has a code.
 - **Too many values.** A way into a block may bring more than the block takes. Loops often do that, and
   the machine removes the rest.
 - **Indirect jumps and calls.** Where a `bri` or `calli` goes is known only when it runs. The simulator and
-  the hardware check the number of values then, and a mistake is a fault.
+  the hardware check the number of values then, and a mistake is a fault. The assembler only expects a
+  `bri` to go to blocks that a `con &name` names. If the program computes the number of a block in another
+  way, E9 does not find what is in flight on that way.
 - **None and NaR.** Whether a load fails is known only when it runs.

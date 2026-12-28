@@ -3,7 +3,7 @@
 **In short:** the monitor is a small Millet program that is always on the board. It gets programs over the
 serial port, starts them, and says how they ended.
 
-It is [`hw/mon.mil`](https://github.com/mkmik/millet/blob/main/hw/mon.mil): 213 bundles of assembly in
+It is [`hw/mon.mil`](https://github.com/mkmik/millet/blob/main/hw/mon.mil): 180 bundles of assembly in
 14 functions. It keeps its own values on the belt, and uses no block RAM.
 
 ## Loading and running

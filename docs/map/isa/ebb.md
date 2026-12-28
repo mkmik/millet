@@ -1,7 +1,7 @@
 +++
 title = "Blocks and branches"
 summary = "Code in blocks with one entry, many exits, and a declared number of values at the entry"
-aka = ["EBB", "conform", "rescue", "bri", "extended basic block"]
+aka = ["EBB", "rescue", "bri", "extended basic block"]
 kind = "isa"
 intent = "goal"
 research = "done"
@@ -14,7 +14,7 @@ status = "done"
 
 [[feature]]
 id = "reshape"
-title = "conform and rescue reorder the belt before an edge"
+title = "rescue keeps some values, before an edge or anywhere else"
 status = "done"
 
 [[feature]]
@@ -24,5 +24,5 @@ status = "done"
 +++
 
 Entering a block cuts the belt to the number of values the block declares.
-`conform` and `rescue` take the flow slot, so they sit in the bundle before
-the branch. See t8y:/loops/carrying-branch for the Mill's later answer.
+A branch can list the values that the block wants: t8y:/loops/carrying-branch.
+`rescue` takes the flow slot, so it sits in a bundle before the branch.

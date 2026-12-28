@@ -66,18 +66,21 @@ fn e1_reads_a_position_with_no_live_value() {
 }
 
 #[test]
-fn e1_conform_names_a_dead_position() {
-    assert_error(
-        "
+fn e1_a_branch_lists_a_dead_position() {
+    for list in ["b5", "%x"] {
+        let src = format!(
+            "
 .func main(0) -> 0
     a0  con 1
 
-    f   conform b0, b5
+    f   br next, b0, {list}
 
+.ebb next(1)
     f   retn
-",
-        "E1",
-    );
+"
+        );
+        assert_error(&src, "E1");
+    }
 }
 
 #[test]
@@ -93,6 +96,30 @@ fn e2_edge_does_not_deliver_the_entry_arity() {
 ",
         "E2",
     );
+}
+
+/// What a branch lists is all that its target gets, and the code behind it does
+/// not notice.
+#[test]
+fn e2_counts_what_a_branch_lists() {
+    let src = |list: &str| {
+        format!(
+            "
+.func main(0) -> 0
+    a0  con 1 -> x
+    a1  con 2 -> y
+    f   brt %x, two{list}
+
+    f   br two, %x, %x
+
+.ebb two(2)
+    f   retn
+"
+        )
+    };
+    assert_clean(&src(""));
+    assert_clean(&src(", %y, %y, %y"));
+    assert_error(&src(", %y"), "E2");
 }
 
 #[test]
@@ -122,6 +149,37 @@ fn e3_op_in_the_wrong_slot() {
 }
 
 #[test]
+fn e3_a_list_takes_the_place_of_slot_m() {
+    let src = |m: &str| {
+        format!(
+            "
+.func main(0) -> 0
+    a0  con 1
+    m   {m}
+    f   br next, b0
+
+.ebb next(1)
+    f   retn
+"
+        )
+    };
+    assert_clean(&src("nop"));
+    assert_error(&src("spill s0, b0"), "E3");
+    // also where nobody gets
+    assert_error(
+        "
+.func main(0) -> 0
+    a0  con 3
+    f   sys 0
+
+    m   spill s0, b0
+    f   br main, b0
+",
+        "E3",
+    );
+}
+
+#[test]
 fn e4_reads_a_result_that_is_still_in_flight() {
     assert_error(
         "
@@ -138,14 +196,49 @@ fn e4_reads_a_result_that_is_still_in_flight() {
 }
 
 #[test]
-fn e5_conform_past_six_positions() {
-    assert_error(
-        "
+fn e5_a_branch_lists_more_than_seven_positions() {
+    let src = |n: usize| {
+        format!(
+            "
 .func main(0) -> 0
-    f   conform b0, b1, b2, b3, b4, b5, b6
+    a0  con 1
+    f   br next{}
+
+.ebb next({n})
+    f   retn
 ",
-        "E5",
-    );
+            ", b0".repeat(n)
+        )
+    };
+    assert_clean(&src(7));
+    assert_error(&src(8), "E5");
+}
+
+#[test]
+fn a_wrong_name_in_a_list_does_not_hide_what_is_wrong_behind_the_branch() {
+    let src = "
+.func main(0) -> 0
+    a0  con 0
+    f   brt b0, out, %missing
+
+    a0  add b7, b0
+
+.ebb out(0)
+    f   retn
+";
+    assert_eq!(codes(src).0, ["E1", "E1"]);
+}
+
+#[test]
+fn what_has_no_name_cannot_be_read_by_name() {
+    let src = |x: &str| format!(".func main(_) -> 0\n    a0  add {x}, {x}\n    f   retn\n");
+    assert_clean(&src("b0"));
+    assert_error(&src("%_"), "E0");
+}
+
+#[test]
+fn code_before_the_first_function_is_an_error() {
+    assert_error("    a0  con 1\n\n.func main(0) -> 0\n    f   retn\n", "E0");
 }
 
 #[test]
@@ -244,20 +337,19 @@ const OVERLAPPED: &str = "
     a0  con 0x1000 -> p
     a1  con 3 -> n
 
-    f   conform %n, %p
+    f   br loop, %n, %p
 
 .ebb loop(n, p)
     a0  con 1 -> one
     a1  RETIRE
     m   load %p, 0, 8, zero, 3 -> v
-    f   conform %one, %n, %p, %v
 
     a0  sub %n, %one -> n1
     m   store %p, 64, 8, %v
 
-    f   conform %n1, %p
+    a0  nop
 
-    f   brt %n1, loop
+    f   brt %n1, loop, %n1, %p
 
 .ebb done(0)
     f   retn
@@ -270,6 +362,48 @@ fn e9_a_result_that_only_some_ways_bring_needs_a_retire() {
     let src = OVERLAPPED.replace("zero, 3", "zero, 5");
     assert_error(&src.replace("RETIRE", "nop"), "E9");
     assert_clean(&src.replace("RETIRE", "retire 1"));
+}
+
+#[test]
+fn e9_also_beside_a_retn_if_something_reads_that_belt() {
+    // The product lands in the last bundle, if this way was taken.
+    let src = |last: &str| {
+        format!(
+            "
+.func main(0) -> 0
+    a0  con 42
+    a1  con 17
+
+    f   call f, b0, b1
+
+    f   halt
+
+.func f(x, y) -> 0
+    a0  con 1
+    f   brt b0, out, %x, %y
+
+    a0  mul %x, %x
+
+    f   br out, %x, %y
+
+.ebb out(x, y)
+    {last}
+"
+        )
+    };
+    assert_clean(&src("f retn"));
+    let store = "m store %y, 0, 1, %x\n    f retn";
+    assert_error(&src(store), "E9");
+    assert_clean(&src(&format!("a0 retire 1\n    {store}")));
+    // these two are on top of the product, if there is one
+    assert_clean(&src("a0 con 1\n a1 con 2\n m store b0, 0, 1, b1\n f retn"));
+    assert_error(
+        &src("a0 con 1\n a1 con 2\n m store b0, 0, 1, b2\n f retn"),
+        "E9",
+    );
+    let one = |last| src(last).replace("f(x, y) -> 0", "f(x, y) -> 1");
+    assert_error(&one("f retn %x"), "E9");
+    assert_clean(&one("a0 retire 1\n    f retn %x"));
 }
 
 #[test]
@@ -436,9 +570,9 @@ fn e10_counts_what_the_last_pass_started() {
 
     a0  sub %n, %one -> n1
 
-    f   conform %one, %n1
+    a0  nop
 
-    f   brt %n1, loop
+    f   brt %n1, loop, %one, %n1
 
 .ebb done(0)
     f   retn
@@ -571,18 +705,14 @@ fn names_encode_exactly_like_the_positions_they_stand_for() {
     a0  con 2
 
     a0  lt  b1, b0
+    f   brt b0, fib_base, b2       ; and this one's result
 
-    f   conform b0, b2
-
-    f   brt b0, fib_base
-
-.ebb fib_rec(2)
     a0  con 1
 
-    a0  sub b3, b1                 ; this bundle's constant is b0
+    a0  sub b4, b1                 ; this bundle's constant is b0
     a1  con 2
 
-    a0  sub b4, b0
+    a0  sub b5, b0
 
     f   call fib, b2
 
@@ -592,8 +722,8 @@ fn names_encode_exactly_like_the_positions_they_stand_for() {
 
     f   retn b0
 
-.ebb fib_base(2)
-    f   retn b1
+.ebb fib_base(1)
+    f   retn b0
 ";
     let named = "
 .func main(0) -> 0
@@ -607,12 +737,8 @@ fn names_encode_exactly_like_the_positions_they_stand_for() {
     a0  con 2 -> two
 
     a0  lt  %n, %two -> cond
+    f   brt %cond, fib_base, %n
 
-    f   conform %cond, %n
-
-    f   brt %cond, fib_base
-
-.ebb fib_rec(cond, n)
     a0  con 1 -> one
 
     a0  sub %n, %one -> nm1
@@ -628,7 +754,7 @@ fn names_encode_exactly_like_the_positions_they_stand_for() {
 
     f   retn %sum
 
-.ebb fib_base(cond, n)
+.ebb fib_base(n)
     f   retn %n
 ";
     assert_eq!(image(positional), image(named));
@@ -697,7 +823,7 @@ fn a_name_that_fell_off_the_belt_says_when() {
     a0  con 1 -> x
     a1  con 2 -> y
 
-    f   conform b0
+    f   rescue 0b01
 
     a0  add %x, b0
 
@@ -720,7 +846,10 @@ fn a_name_is_readable_in_the_later_phases_of_its_bundle() {
         "    a0  con 2 -> y\n    a1  add %y, %x -> z\n    m   store %y, 0, 8, %z\n    f   call f, %z -> r",
     ));
     assert_clean(&bundle(
-        "    a0  none -> y\n    m   load %y, 0, 8, zero, 3 -> z\n    f   conform %y\n\n    a0  nop\n\n    m   spill s0, %z",
+        "    a0  none -> y\n    m   load %y, 0, 8, zero, 3 -> z\n    f   call f, %y -> r\n\n    a0  nop\n\n    m   spill s0, %z",
+    ));
+    assert_clean(&bundle(
+        "    a0  con 2 -> y\n    a1  add %y, %x -> z\n    f   br next, %z, %y\n\n.ebb next(2)\n    a0  nop",
     ));
     for (ops, sees) in [
         (
@@ -749,7 +878,7 @@ fn a_name_is_readable_in_the_later_phases_of_its_bundle() {
 fn e4_in_the_bundle_a_load_lands_in() {
     let src = |op: &str| {
         format!(
-            "\n.func main(0) -> 0\n    a0  con 0x1000 -> p\n    m   load %p, 0, 8, zero, 3\n\n    f   conform %p\n\n{op}\n\n    f   retn\n"
+            "\n.func main(0) -> 0\n    a0  con 0x1000 -> p\n    m   load %p, 0, 8, zero, 3\n\n    f   rescue 0b1\n\n{op}\n\n    f   retn\n"
         )
     };
     assert_error(&src("    a0  add b0, b1"), "E4");

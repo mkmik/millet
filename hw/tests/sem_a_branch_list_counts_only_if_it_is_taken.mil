@@ -1,0 +1,19 @@
+; from millet-sim/tests/semantics.rs::a_branch_list_counts_only_if_it_is_taken
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con 5 -> x
+    a1  con 0 -> i
+
+.ebb loop(i, x)
+    a0  con 1 -> one
+    a1  add %x, %x -> xx
+    f   brt %i, out, %one, %xx
+                ; the first time: b0=xx b1=one b2=i b3=x
+
+    a0  add b3, b1 -> x1
+    f   brf %i, loop, %one, %x1
+
+.ebb out(one, xx)
+    a0  sub %xx, %one -> r      ; 12 - 1
+    f   sys 0

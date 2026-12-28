@@ -16,23 +16,22 @@
     a0  shl %one, %k28 -> base
     a1  con 0xffd -> off
 
-    a0  add %base, %off -> p
-    a1  con 3 -> len
-
     a0  add %base, %base -> top
     a1  con 7 -> k7
 
     a0  sub %top, %k7 -> q
+    a1  con 3 -> len
 
-    f   conform %one, %p, %len, %q, %k7, %base
+    a0  add %base, %off -> p
 
+    a0  con 1 -> fd
     f   sys 1 -> n                  ; write(1, 0x10000ffd, 3)
 
-    f   conform %one, %q, %k7, %base
+    a0  con 7 -> len2
+    a1  or %q, %q -> p2
 
+    a0  con 1 -> fd2
     f   sys 1 -> n                  ; write(1, 0x1ffffff9, 7)
-
-    f   conform %base
 
     a0  con 0x7fff -> o
     a1  con 0x4142 -> v
@@ -54,7 +53,4 @@
     a0  con 255 -> m
 
     a0  and %sum, %m -> code
-
-    f   conform %code
-
     f   sys 0

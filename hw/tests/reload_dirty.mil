@@ -30,6 +30,4 @@
     m   load %q, 0x140, 8, zero, 60 -> z
     a0  con 0 -> code
 
-    f   conform %code
-
     f   sys 0

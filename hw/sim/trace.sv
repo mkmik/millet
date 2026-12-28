@@ -98,6 +98,10 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
         x <= `C.flush ? '0 : r;
         y <= `C.flush ? '0 : x;
         z <= !`C.y_ok || `C.y_evs && !`C.y_after ? '0 : y;
+        if (`C.y_mis) begin                  // the belt is not the one from D, but what D goes back to
+            z.lo <= `C.snap2[`C.SW-17 -: 16];
+            for (int i = 0; i < 16; i++) z.bo[i] <= {`C.snap2[`C.SW-16 + i], `C.snap2[`C.SW-160 + 8*i +: 8]};
+        end
         if (z.own || z.call) cyc <= cyc + 1;
         if (max != 0 && cyc == max) tb_core.stop("limit");
         if (z.call) begin

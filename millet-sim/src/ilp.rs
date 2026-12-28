@@ -14,10 +14,11 @@
 //!   and in the bundle they drop in if it is a store, a spill or an F op, or
 //!   if the operand is a constant (the phases of a bundle);
 //! - one F op per bundle, in program order; a branch, `retn` or exit waits
-//!   until everything issued before it has retired (no value is in flight
-//!   across an edge, E9), and nothing issued after it may be in flight at it;
-//! - a `conform` or `rescue` waits until everything before it has dropped, and
-//!   what comes after it goes in later bundles;
+//!   until everything issued before it has retired, also where the program has
+//!   results in flight there, and nothing issued after it may be in flight at it;
+//! - a branch with a list takes a memory slot, too;
+//! - a `rescue` waits until everything before it has dropped, and what comes
+//!   after it goes in later bundles;
 //! - a store, `call` or `sys` stays after the branches before it; loads and
 //!   ALU ops may move above a branch that was not taken (they are speculable);
 //! - memory and scratchpad: a load after a store to an overlapping address
@@ -60,7 +61,8 @@ pub enum Ctl {
 }
 
 /// An operand: the recorded op that dropped it (1-based; 0 if it came from
-/// outside the frame), and where it sat on the belt when the visit began.
+/// outside the frame), and where it sat on the belt when the visit began. If it
+/// was made in this visit: which result of its op it is.
 #[derive(Clone, Copy, Debug)]
 pub struct Dep {
     pub id: u32,
@@ -79,6 +81,8 @@ pub struct IlpOp {
     /// Address, length, store.
     pub mem: Option<(u64, u32, bool)>,
     pub ctl: Ctl,
+    /// How many values a branch lists.
+    pub lists: usize,
     /// mul, div, divu, rem, remu.
     pub mul: bool,
     pub spill: bool,
@@ -132,11 +136,11 @@ pub fn schedule(ops: &[IlpOp], visits: &[Vec<usize>], w: Width) -> Result {
     res
 }
 
-type Src = std::result::Result<usize, usize>;
+type Src = std::result::Result<(usize, u8), usize>;
 
-/// Where an operand comes from: `Ok(op)` for an op of this visit, `Err(pos)`
-/// for a value on the belt at entry. Fills that are left out are looked
-/// through. A value that reaches the visit through the scratchpad is taken
+/// Where an operand comes from: `Ok` with the op and which result of it, if the
+/// op is from this visit; `Err(pos)` for a value on the belt at entry. Fills that are left out are looked
+/// through. A value that waited in the scratchpad when the visit began is taken
 /// to be an entry value at b0.
 fn source(ops: &[IlpOp], mut d: Dep, region: u32, free: &[bool]) -> Src {
     let mut through = false;
@@ -147,14 +151,15 @@ fn source(ops: &[IlpOp], mut d: Dep, region: u32, free: &[bool]) -> Src {
         }
         match ops[p].alias {
             Some(a) => {
-                through = true;
+                let by = ops[p].spilled_by as usize;
+                through = by == 0 || ops[by - 1].region != region;
                 d = a;
             }
             None => break,
         }
     }
     if d.id != 0 && ops[d.id as usize - 1].region == region {
-        Ok(d.id as usize - 1)
+        Ok((d.id as usize - 1, d.pos))
     } else if through {
         Err(0)
     } else {
@@ -178,7 +183,7 @@ fn place(ops: &[IlpOp], idx: &[usize], w: Width, issue: &mut [usize], free: &[bo
     let mut mems: Vec<(usize, usize)> = Vec::new(); // placed memory ops: op, issue
     let mut barrier: Option<usize> = None; // last call or sys
     let mut any = false;
-    let mut after = 0; // what follows a `conform` comes in a later bundle
+    let mut after = 0; // what follows a `rescue` comes in a later bundle
     // A constant is placed together with its first reader, in the latest free
     // slot up to it: where it would be written, rather than at the top where
     // it would ride the belt down.
@@ -191,11 +196,11 @@ fn place(ops: &[IlpOp], idx: &[usize], w: Width, issue: &mut [usize], free: &[bo
             continue;
         }
         let o = &ops[i];
-        let conform = is_conform(o);
+        let rescue = is_rescue(o);
         let mut t = after;
         let mut consts = Vec::new();
         for d in &o.deps {
-            if let Ok(p) = source(ops, *d, region, free) {
+            if let Ok((p, _)) = source(ops, *d, region, free) {
                 if waiting.contains(&p) {
                     if !consts.contains(&p) {
                         consts.push(p);
@@ -209,7 +214,7 @@ fn place(ops: &[IlpOp], idx: &[usize], w: Width, issue: &mut [usize], free: &[bo
             if let Some(f) = last_f {
                 t = t.max(f + 1);
             }
-            if (o.ctl == Ctl::Transfer || conform) && any {
+            if (o.ctl == Ctl::Transfer || rescue) && any {
                 t = t.max(retire_max);
             }
         }
@@ -248,7 +253,7 @@ fn place(ops: &[IlpOp], idx: &[usize], w: Width, issue: &mut [usize], free: &[bo
             if used.len() <= t {
                 used.resize(t + 1, [0; 3]);
             }
-            if used[t][c] >= cap[c] {
+            if used[t][c] >= cap[c] || o.lists > 0 && used[t][1] >= cap[1] {
                 t += 1;
                 continue;
             }
@@ -256,9 +261,11 @@ fn place(ops: &[IlpOp], idx: &[usize], w: Width, issue: &mut [usize], free: &[bo
                 t = b + 1;
                 continue;
             }
+            used[t][c] += 1;
+            used[t][1] += usize::from(o.lists > 0);
             let mut put = Vec::new();
             for &p in &consts {
-                match (0..=t).rev().find(|&s| used[s][0] < cap[0]) {
+                match (after..=t).rev().find(|&s| used[s][0] < cap[0]) {
                     Some(s) => {
                         used[s][0] += 1;
                         put.push((p, s));
@@ -270,6 +277,8 @@ fn place(ops: &[IlpOp], idx: &[usize], w: Width, issue: &mut [usize], free: &[bo
                 for (_, s) in put {
                     used[s][0] -= 1;
                 }
+                used[t][c] -= 1;
+                used[t][1] -= usize::from(o.lists > 0);
                 t += 1;
                 continue;
             }
@@ -279,14 +288,13 @@ fn place(ops: &[IlpOp], idx: &[usize], w: Width, issue: &mut [usize], free: &[bo
             }
             break;
         }
-        used[t][c] += 1;
         issue[i] = t;
         any = true;
         retire_max = retire_max.max(t + lat - 1);
         if o.class == Class::F {
             last_f = Some(t);
         }
-        if conform {
+        if rescue {
             after = t + 1;
         }
         if o.ctl == Ctl::Transfer {
@@ -302,7 +310,7 @@ fn place(ops: &[IlpOp], idx: &[usize], w: Width, issue: &mut [usize], free: &[bo
     }
     // Constants nothing here reads: they leave the visit on the belt.
     for &p in placed.iter().filter(|p| waiting.contains(p)) {
-        let mut t = 0;
+        let mut t = after;
         while used.get(t).is_some_and(|u| u[0] >= cap[0]) {
             t += 1;
         }
@@ -333,8 +341,8 @@ fn gap(from: &IlpOp, to: &IlpOp) -> usize {
     from.lat as usize - usize::from(is_const(from) || is_writer(to))
 }
 
-/// A `conform` or `rescue`: drops from the belt whatever it does not list.
-fn is_conform(o: &IlpOp) -> bool {
+/// A `rescue`: drops from the belt whatever it does not keep.
+fn is_rescue(o: &IlpOp) -> bool {
     o.class == Class::F && o.ctl == Ctl::None
 }
 
@@ -358,7 +366,7 @@ fn sink(
     let mut readers: HashMap<usize, Vec<usize>> = HashMap::new();
     for &i in placed {
         for d in &ops[i].deps {
-            if let Ok(p) = source(ops, *d, region, free) {
+            if let Ok((p, _)) = source(ops, *d, region, free) {
                 readers.entry(p).or_default().push(i);
             }
         }
@@ -403,76 +411,62 @@ fn sink(
     }
 }
 
-/// How deep into the belt the visit reads, plus one. Drops at a bundle's end
-/// are ordered by issue bundle, then class (A, M, F), then program order.
+/// How deep into the belt the visit reads, plus one. It goes through the bundles
+/// with the belt, the newest value last.
 fn reach(ops: &[IlpOp], idx: &[usize], issue: &[usize], bundles: usize, free: &[bool]) -> usize {
     let region = ops[idx[0]].region;
-    let placed: Vec<usize> = idx.iter().copied().filter(|&i| !free[i]).collect();
-    let mut drops: Vec<(usize, usize, Class, usize)> = placed
-        .iter()
-        .filter(|&&i| ops[i].drops > 0)
-        .map(|&i| {
-            (
-                issue[i] + ops[i].lat as usize - 1,
-                issue[i],
-                ops[i].class,
-                i,
-            )
-        })
-        .collect();
-    drops.sort();
-    // before[u]: drops at the ends of bundles 0..u; last[i]: index of op i's
-    // last drop in that order.
-    let mut before = vec![0usize; bundles + 1];
-    let mut last = HashMap::new();
-    let mut n = 0usize;
-    for &(r, _, _, i) in &drops {
-        n += ops[i].drops as usize;
-        last.insert(i, n - 1);
-        before[r + 1] = n;
-    }
-    for u in 1..=bundles {
-        before[u] = before[u].max(before[u - 1]);
-    }
-    // What the F op and the constants of each bundle drop. The F op's results
-    // come after everything its own bundle reads.
-    let mut late = vec![0usize; bundles];
-    let mut consts = vec![Vec::new(); bundles];
-    for &i in &placed {
-        if ops[i].class == Class::F {
-            late[issue[i]] += ops[i].drops as usize;
-        } else if is_const(&ops[i]) {
-            consts[issue[i]].push(i);
+    let mut issued = vec![Vec::new(); bundles];
+    let mut land = vec![Vec::new(); bundles];
+    for &i in idx.iter().filter(|&&i| !free[i]) {
+        issued[issue[i]].push(i);
+        if ops[i].class != Class::F && ops[i].drops > 0 {
+            land[issue[i] + ops[i].lat as usize - 1].push(i);
         }
     }
-    // A `conform` leaves what it lists at the front: a later read of an older
-    // value is a shallow one.
-    let conform = |i: usize| is_conform(&ops[i]);
-    let tidied = placed.iter().filter(|&&i| conform(i)).map(|&i| issue[i]);
-    let tidied = tidied.max();
+    let mut belt: Vec<Src> = Vec::new();
+    // what was there at the start is behind it, until a `rescue` cuts it off
+    let mut cut = false;
     let mut reach = 0;
-    for &i in &placed {
-        let u = issue[i];
-        let own = &consts[u];
-        // how many values have dropped by the time it reads
-        let seen = match is_writer(&ops[i]) {
-            true => before[u + 1] - late[u],
-            false => before[u] + own.len(),
-        };
-        for d in &ops[i].deps {
+    for (t, (now, mut land)) in issued.into_iter().zip(land).enumerate() {
+        let whole = !cut;
+        // `None`: it is not there yet
+        let find = |belt: &[Src], d: &Dep| {
             let src = source(ops, *d, region, free);
-            let dropped = src.map_or(0, |p| issue[p] + ops[p].lat as usize - 1);
-            if tidied.is_some_and(|c| issue[i] > c && dropped <= c) {
-                continue;
+            let at = belt.iter().position(|x| *x == src);
+            let start = src.err().filter(|_| whole).map(|pos| belt.len() + pos + 1);
+            at.map(|p| belt.len() - p).or(start).map(|p| (p, src))
+        };
+        let deep = |belt: &[Src], d: &Dep| find(belt, d).map_or(0, |f| f.0);
+        let mut most = |belt: &[Src], i: usize| {
+            let all = ops[i].deps.iter().map(|d| deep(belt, d));
+            reach = reach.max(all.max().unwrap_or(0)).max(ops[i].lists);
+        };
+        let n = belt.len();
+        belt.extend(
+            now.iter()
+                .filter(|&&i| is_const(&ops[i]))
+                .map(|&i| Ok((i, 0))),
+        );
+        let (late, early): (Vec<usize>, Vec<usize>) =
+            now.into_iter().partition(|&i| is_writer(&ops[i]));
+        early.into_iter().for_each(|i| most(&belt, i));
+        belt.truncate(n);
+        land.sort_by_key(|&i| (issue[i], ops[i].class, i));
+        belt.extend(land.iter().map(|&i| Ok((i, 0))));
+        late.iter().for_each(|&i| most(&belt, i));
+        // slot F comes last
+        for i in late.into_iter().filter(|&i| ops[i].class == Class::F) {
+            if is_rescue(&ops[i]) {
+                // with no spills it also has to keep what is read later
+                let later = idx.iter().filter(|&&j| !free[j] && issue[j] > t);
+                let all = later.flat_map(|&j| &ops[j].deps).chain(&ops[i].deps);
+                let mut kept: Vec<_> = all.filter_map(|d| find(&belt, d)).collect();
+                kept.sort_by_key(|k| std::cmp::Reverse(k.0));
+                kept.dedup();
+                belt = kept.into_iter().map(|k| k.1).collect();
+                cut = true;
             }
-            let pos = match src {
-                Ok(p) if own.contains(&p) && !is_writer(&ops[i]) => {
-                    own.iter().filter(|&&c| c > p).count()
-                }
-                Ok(p) => seen - last[&p] - 1,
-                Err(pos) => pos + seen,
-            };
-            reach = reach.max(pos + 1);
+            belt.extend((0..ops[i].drops).map(|n| Ok((i, n))));
         }
     }
     reach
@@ -555,6 +549,7 @@ mod tests {
             deps: deps.iter().map(|&id| Dep { id, pos: 0 }).collect(),
             mem: None,
             ctl: Ctl::None,
+            lists: 0,
             mul: false,
             spill: false,
             alias: None,
@@ -601,8 +596,8 @@ mod tests {
     }
 
     #[test]
-    fn a_conform_waits_for_what_it_lists() {
-        // a chain of three in two bundles, a `conform` of the last in the
+    fn a_rescue_waits_for_what_it_keeps() {
+        // a chain of three in two bundles, a `rescue` of the last in the
         // second of them, then a branch
         let mut ops = vec![alu(1, &[]), alu(1, &[1]), alu(1, &[2])];
         for ctl in [Ctl::None, Ctl::Transfer] {
@@ -612,6 +607,61 @@ mod tests {
         }
         let r = run(&ops, 2, true);
         assert_eq!((r.bundles, r.reach), (3, 1));
+        // three results behind the `rescue` push it back again
+        for _ in 0..3 {
+            let mut f = alu(1, &[]);
+            (f.class, f.ctl) = (Class::F, Ctl::Sys);
+            ops.insert(4, f);
+        }
+        assert_eq!(run(&ops, 2, true).reach, 4);
+    }
+
+    #[test]
+    fn a_rescue_keeps_the_order() {
+        // two values, a `rescue` of both, three results, and who reads the two
+        let mut ops = vec![alu(1, &[]), alu(1, &[])];
+        let sys = (Ctl::Sys, 1, vec![]);
+        for (ctl, drops, deps) in [
+            (Ctl::None, 0, vec![1, 2]),
+            sys.clone(),
+            sys.clone(),
+            sys,
+            (Ctl::Transfer, 0, vec![1, 2]),
+        ] {
+            let mut f = alu(1, &deps);
+            (f.class, f.ctl, f.drops) = (Class::F, ctl, drops);
+            ops.push(f);
+        }
+        assert_eq!(run(&ops, 2, true).reach, 5);
+        // a second one leaves only the older value
+        let mut f = alu(1, &[1]);
+        (f.class, f.drops) = (Class::F, 0);
+        ops.insert(3, f);
+        ops.last_mut().unwrap().deps.pop();
+        assert_eq!(run(&ops, 2, true).reach, 4);
+    }
+
+    #[test]
+    fn constants_leave_room_for_who_reads_them() {
+        let ops = vec![alu(1, &[]), alu(1, &[]), alu(1, &[1, 2])];
+        assert_eq!(run(&ops, 2, true).bundles, 2);
+        assert_eq!(run(&ops, 3, true).bundles, 1);
+        // the same after a `rescue`, which would throw away what comes before it
+        let mut f = alu(1, &[1]);
+        (f.class, f.drops) = (Class::F, 0);
+        let ops = [alu(1, &[]), f, alu(1, &[]), alu(1, &[]), alu(1, &[3, 4])];
+        assert_eq!(run(&ops, 2, true).bundles, 3);
+    }
+
+    #[test]
+    fn a_list_takes_a_memory_slot() {
+        // a store and a branch, neither of which waits for the other
+        let mut ops = vec![alu(1, &[]), alu(1, &[])];
+        (ops[0].class, ops[0].mem) = (Class::M, Some((0x100, 8, true)));
+        (ops[1].class, ops[1].ctl) = (Class::F, Ctl::Transfer);
+        assert_eq!(run(&ops, 2, true).bundles, 1);
+        ops[1].lists = 1;
+        assert_eq!(run(&ops, 2, true).bundles, 2);
     }
 
     #[test]

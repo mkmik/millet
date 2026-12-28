@@ -13,18 +13,12 @@
 
     a0  eq %c, %eof -> end
     a1  add %n, %one -> n2
+    f   brt %end, done, %n
 
-    f   conform %n, %end, %c, %n2
-
-    f   brt %end, done
-
-    f   conform %c, %n2
-
+    a0  or %c, %c -> c2
     f   sys 4
 
-    f   conform %n2
-
-    f   br loop
+    f   br loop, %n2
 
 .ebb done(n)
     f   sys 0

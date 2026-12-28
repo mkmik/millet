@@ -36,19 +36,24 @@ checked it. But if the machine does it, too, a mistake fails the same way every 
 **A way into a block may bring too many values, but not too few.** A loop often has more on the belt than the next round
 needs, such as the condition of the branch. A warning about that would come up in every loop.
 
-**`conform` and `rescue` read the belt after the drops.** So a value that was made in the same bundle can go
+**`rescue` and the list of a branch read the belt after the drops.** So a value that was made in the same bundle can go
 along. This was the most confusing rule of all, as long as every other operation read the belt from before the bundle.
 Since phases, all of slot F works this way.
 
-**`conform` puts the first value at `b0`, `call` the last one.** `conform` describes the new belt, from the front.
-`call` drops its arguments one after the other, as everything else drops.
+**The list of a branch puts the first value at `b0`, `call` the last one.** The list describes the new belt, from the
+front. `call` drops its arguments one after the other, as everything else drops.
 
-**`conform` has a limit of 6.** That is what fits into 32 bits.
+**Putting the belt in order is a part of the branch.** At first it was an operation of its own, `conform`, as it once was on
+the Mill. That needed one more bundle in front of the branch, in every round of many loops. It also changed the
+belt for both ways out of a branch, although the way that goes on rarely wants the same values. Now the list counts
+only if the branch is taken. Most of the C programs in `cc/` need 1 to 7% fewer bundles since then.
 
-**Reordering is not a part of the branch.** On the Mill it is now, and it would save a bundle in many loops. But the
-Mill's instructions can have any length. Here, it would need 48 to 56 bits, and a slot has 32. The way to do
-it is a flow operation that also takes the bits of slot M. That would lift the limit of 6 as well.
-See [carrying-branch](https://github.com/mkmik/millet/blob/main/docs/map/loops/carrying-branch.md) on the map.
+**The list takes the bits of slot M, and has up to 7 positions.** A branch and its list do not fit into the 32 bits of one slot.
+The Mill's instructions can have any length, but here a bundle is always 16 bytes. The price is that a bundle with a list cannot
+load or store. The order in the word leaves room for no more than 7.
+
+**`rescue` stayed.** It is for bundles where slot M is busy, for more than 7 values, and for making room on the belt when
+nothing branches.
 
 ## Results in flight
 

@@ -28,7 +28,11 @@ fn check_belt(src: &str, belt: usize, want: i32) {
     };
     let a = millet_asm::assemble(&mil.text, &cfg);
     let a = a.unwrap_or_else(|e| panic!("belt {belt}: {:?}\n{}", e.diags, mil.text));
-    let r = run_capture(&a.image, Options::default());
+    let options = Options {
+        max_bundles: 1_000_000,
+        ..Options::default()
+    };
+    let r = run_capture(&a.image, options);
     let ok = matches!(r.stop, Stop::Exit(c) if c == want);
     assert!(ok, "belt {belt}: {:?}, not {want}\n{}", r.stop, mil.text);
 }
@@ -80,6 +84,25 @@ fn two_values_change_places_in_a_loop() {
     );
 }
 
+/// The branch lists a constant from its own bundle. On the way out `k` is still there.
+#[test]
+fn a_loop_hands_on_a_constant() {
+    let src = ".func main(0) -> 0
+    con 3 -> n
+    con 0 -> z
+    br loop(%n, %z, %z)
+.ebb loop(i, sum, k)
+    con 1 -> one
+    con 7 -> seven
+    add %sum, %k -> sum2
+    sub %i, %one -> j
+    brt %j, loop(%j, %sum2, %seven)
+    add %sum2, %k -> r
+    sys 0, %r
+";
+    check(src, 21);
+}
+
 #[test]
 fn a_function_can_start_with_a_loop() {
     // and one with an EBB that has nothing to do
@@ -110,6 +133,91 @@ fn a_function_can_start_with_a_loop() {
 ",
         19,
     );
+}
+
+/// One way to `join` is a conditional branch, and the other one has the values in
+/// another order.
+#[test]
+fn a_conditional_branch_brings_its_own_order() {
+    let src = ".func f(n, a, b) -> 1
+    brt %n, join(%b, %a)
+    br join(%a, %b)
+.ebb join(x, y)
+    sub %x, %y -> d
+    retn %d
+.func main(0) -> 0
+    con 1 -> n
+    con 0 -> z
+    con 30 -> a
+    con 7 -> b
+    call f, %b, %a, %n -> r
+    call f, %b, %a, %z -> s
+    sub %s, %r -> t
+    sys 0, %t
+";
+    check(src, 46);
+    // it goes there directly
+    let mil = specialize(src, Member::default()).unwrap().text;
+    assert!(mil.contains("brt %n, join, b0, %b, %a"), "{mil}");
+}
+
+/// The first block does nothing but go on to the loop, except that `x`, which
+/// has no room on the belt, has to be put away.
+#[test]
+fn a_function_starts_by_putting_its_parameter_away() {
+    let src = ".func f(x, y) -> 1
+    con 0 -> zero
+    con 98 -> n
+    br outer(%x)
+.ebb outer(i)
+    xor %y, %i -> a
+    con 63 -> k
+    eq %k, %x -> b
+.ebb inner(0)
+    eq %zero, %y -> c
+    con 1 -> one
+    or %b, %one -> d
+    remu %c, %d, 4 -> e
+    and %e, %y -> again
+    brt %again, inner
+    sub %a, %n -> g
+    and %g, %y -> more
+    brt %more, outer(%y)
+    retn %b
+.func main(0) -> 0
+    con 63 -> x
+    con 1 -> y
+    call f, %y, %x -> r
+    sys 0, %r
+";
+    check(src, 1);
+}
+
+/// The arguments, which are still needed, and the results take up a belt of 6.
+#[test]
+fn a_call_can_fill_the_whole_belt() {
+    let src = ".func swap(u, v, w) -> 3
+    retn %u, %v, %w
+.func f(n, a, b) -> 1
+    con @swap -> target
+    br loop(%b, %a)
+.ebb loop(i, previous)
+    calli %target, %previous, %i, %n -> first, second, third
+    sub %third, %b -> delta
+    xor %first, %a -> mix
+    sub %i, %n -> left
+    brt %left, loop(%left, %i)
+    sub %second, %mix -> offset
+    sub %delta, %offset -> result
+    retn %result
+.func main(0) -> 0
+    con 4 -> n
+    con 176 -> a
+    con 8 -> b
+    call f, %b, %a, %n -> r
+    sys 0, %r
+";
+    check(src, 176);
 }
 
 #[test]

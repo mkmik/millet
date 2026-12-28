@@ -1,7 +1,7 @@
 ; free_regs_names.mil — which registers are free, where it is hard to tell.
 ;
 ; The core reuses a register once nothing names it. This program makes that
-; hard: `conform` lists a position twice, and later only one of the two names
+; hard: a branch lists a position twice, and later only one of the two names
 ; is gone; the branch in the loop follows no pattern, so many guesses are
 ; wrong, and the names from before have to come back; and the calls go deep
 ; enough to move values to block RAM. The results of slot A0 that nobody needs
@@ -25,7 +25,7 @@
     a1  con   40 -> i
 
     a0  add   %n, %x -> y
-    f   conform %x, %x, %y, %seed, %n, %i
+    f   br    loop, %x, %x, %y, %seed, %n, %i
 
 .ebb loop(x, x2, y, seed, n, i)
     a0  add   %seed, %seed -> s2
@@ -37,8 +37,9 @@
     a0  add   %s4, %seed -> s5
 
     a0  add   %s5, %x -> s                  ; the next seed: 5 * seed + 1001
-    f   conform %x2, %y, %x2, %s, %n, %i1
+    f   br    half, %x2, %y, %x2, %s, %n, %i1
 
+.ebb half(x, y, x2, s, n, i)
     a0  con   64 -> k
 
     a0  and   %s, %k -> odd
@@ -46,34 +47,35 @@
 
 .ebb one(_, _, x, y, x2, seed, n, i)        ; one of the two names of x goes
     a0  con   -1
-    f   conform %y, %x2, %seed, %n, %i
+    f   br    one2, %y, %x2, %seed, %n, %i
 
+.ebb one2(y, x2, seed, n, i)
     a0  con   -2
 
     a0  con   -3
 
     a0  con   -4
-    f   conform %x2, %x2, %y, %seed, %n, %i
+    f   brt   %i, loop, %x2, %x2, %y, %seed, %n, %i
 
-    f   brt   %i, loop
-
-    f   br    done
+    f   br    done, %x2, %x2, %y, %seed, %n, %i
 
 .ebb two(_, _, x, y, x2, seed, n, i)        ; y gets a second name, and loses the first
     a0  con   -5
     a1  con   -5
-    f   conform %x, %y, %y, %seed, %n, %i
+    f   br    two2, %x, %y, %y, %seed, %n, %i
 
+.ebb two2(x, y, y2, seed, n, i)
     a0  con   -6
-    f   conform %x, b3, %seed, %n, %i           ; b3: the second y
+    f   br    two3, %x, %y2, %seed, %n, %i
 
+.ebb two3(x, y, seed, n, i)
     a0  con   -7
     a1  con   -7
 
     a0  con   -8
-    f   conform %x, %x, %y, %seed, %n, %i
+    f   brt   %i, loop, %x, %x, %y, %seed, %n, %i
 
-    f   brt   %i, loop
+    f   br    done, %x, %x, %y, %seed, %n, %i
 
 .ebb done(x, x2, y, seed, n, i)
     a0  con   1 -> one

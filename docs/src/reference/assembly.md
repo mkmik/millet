@@ -57,10 +57,11 @@ A value is written as its position, `b0` to `b15`, or by its name:
 
 - Names are only another way to write positions. The bits are the same.
 - You can use names and positions in the same block.
-- A name is known until the end of its block.
+- A name is known until the end of its block. A result that lands in the next block takes its name along.
 - With names in `.func f(lo, hi)` or `.ebb l(a, b)`, the arity is how many there are.
 - `call f, %x -> lo, hi` names more than one result. In `calli b3 -> lo, hi`, the number of names is also the
   number of results.
+- `brt %x, loop, %a, %b` goes to `loop` and brings `%a` and `%b`: [the list of a branch](rules.md#reshaping-the-belt).
 - `rescue` always takes a mask.
 
 If a name is not on the belt, the assembler says why:

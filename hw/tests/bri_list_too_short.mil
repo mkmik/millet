@@ -1,0 +1,12 @@
+; bri_list_too_short.mil — an indirect branch lists one value for a block that
+; takes two. The belt has two, but only what is listed counts.
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.func main(0) -> 0
+    a0  con 42
+
+    a0  con &needs_two
+    f   bri b0, b1
+
+.ebb needs_two(2)
+    f   sys 0

@@ -8,7 +8,8 @@
 use std::fmt;
 
 pub const MAX_ARGS: usize = 3;
-pub const MAX_CONFORM: usize = 6;
+/// How many belt positions a branch can list (docs: Reshaping the belt).
+pub const MAX_LIST: usize = 7;
 /// How many bundles a division may be given (docs: Latency).
 pub const DIV_DELAY: std::ops::RangeInclusive<u8> = 4..=63;
 /// How many bundles a load may be given (docs: Loads and stores).
@@ -271,10 +272,15 @@ pub enum Op {
         kind: BrKind,
         cond: u8,
         target: u32,
+        /// If the branch is taken, these positions become the whole belt, the
+        /// first one `b0`. Empty: the belt stays as it is.
+        list: Vec<u8>,
     },
     /// Unconditional branch to the EBB-table index held on the belt.
     BrI {
         target: u8,
+        /// As in `Br`.
+        list: Vec<u8>,
     },
     Call {
         target: u16,
@@ -292,7 +298,6 @@ pub enum Op {
     Retn {
         res: Vec<u8>,
     },
-    Conform(Vec<u8>),
     Rescue(u16),
     Sys(u8),
     Halt,
@@ -373,7 +378,8 @@ impl Op {
         }
     }
 
-    /// Belt positions read by this op; `is_writer` says on which belt.
+    /// Belt positions read by this op; `is_writer` says on which belt. A branch
+    /// reads its condition or target first, then what it lists.
     pub fn belt_reads(&self) -> Vec<u8> {
         match self {
             Op::Alu { a, b, .. } | Op::Div { a, b, .. } => vec![*a, *b],
@@ -382,14 +388,13 @@ impl Op {
             Op::Load { addr, .. } => vec![*addr],
             Op::Store { addr, val, .. } => vec![*addr, *val],
             Op::Spill { val, .. } => vec![*val],
-            Op::Br { kind, cond, .. } => {
-                if *kind == BrKind::Always {
-                    vec![]
-                } else {
-                    vec![*cond]
-                }
+            Op::Br {
+                kind, cond, list, ..
+            } => {
+                let cond = (*kind != BrKind::Always).then_some(cond);
+                cond.into_iter().chain(list).copied().collect()
             }
-            Op::BrI { target } => vec![*target],
+            Op::BrI { target, list } => [target].into_iter().chain(list).copied().collect(),
             Op::Call { args, .. } => args.clone(),
             Op::CallI { target, args, .. } => {
                 let mut v = args.clone();
@@ -419,8 +424,12 @@ impl Op {
         !self.allowed_in(Slot::A0) && !matches!(self, Op::Load { .. } | Op::Fill { .. })
     }
 
-    pub fn is_reshape(&self) -> bool {
-        matches!(self, Op::Conform(_) | Op::Rescue(_))
+    /// The positions a branch lists; empty for every other op.
+    pub fn list(&self) -> &[u8] {
+        match self {
+            Op::Br { list, .. } | Op::BrI { list, .. } => list,
+            _ => &[],
+        }
     }
 
     pub fn is_branch(&self) -> bool {
@@ -459,7 +468,7 @@ pub const OP_BRT: u8 = 0x31;
 pub const OP_BRF: u8 = 0x32;
 pub const OP_CALL: u8 = 0x33;
 pub const OP_RETN: u8 = 0x34;
-pub const OP_CONFORM1: u8 = 0x35;
+// 0x35 to 0x3a were `conform`, up to image version 3.
 pub const OP_RESCUE: u8 = 0x3b;
 pub const OP_SYS: u8 = 0x3c;
 pub const OP_HALT: u8 = 0x3d;
@@ -503,6 +512,8 @@ pub fn code_width(code: u32) -> u8 {
     1u8 << code
 }
 
+/// The word of one op. What a branch lists is not in it: that is the word of
+/// slot M (`encode_list`).
 pub fn encode(op: &Op) -> Result<u32, DecodeError> {
     let mut w = 0u32;
     match op {
@@ -597,7 +608,9 @@ pub fn encode(op: &Op) -> Result<u32, DecodeError> {
             put(&mut w, 31, 8, OP_FILL as u32);
             put(&mut w, 23, 6, *slot as u32);
         }
-        Op::Br { kind, cond, target } => {
+        Op::Br {
+            kind, cond, target, ..
+        } => {
             let opc = match kind {
                 BrKind::Always => OP_BR,
                 BrKind::IfTrue => OP_BRT,
@@ -624,7 +637,7 @@ pub fn encode(op: &Op) -> Result<u32, DecodeError> {
             }
             put(&mut w, 9, 10, *target as u32);
         }
-        Op::BrI { target } => {
+        Op::BrI { target, .. } => {
             put(&mut w, 31, 8, OP_BRI as u32);
             put(&mut w, 23, 4, *target as u32);
         }
@@ -653,15 +666,6 @@ pub fn encode(op: &Op) -> Result<u32, DecodeError> {
                 put(&mut w, 21 - 4 * i as u32, 4, *r as u32);
             }
         }
-        Op::Conform(list) => {
-            if list.is_empty() || list.len() > MAX_CONFORM {
-                return Err(DecodeError("conform takes 1..6 positions".into()));
-            }
-            put(&mut w, 31, 8, (OP_CONFORM1 + list.len() as u8 - 1) as u32);
-            for (i, p) in list.iter().enumerate() {
-                put(&mut w, 23 - 4 * i as u32, 4, *p as u32);
-            }
-        }
         Op::Rescue(mask) => {
             put(&mut w, 31, 8, OP_RESCUE as u32);
             put(&mut w, 23, 16, *mask as u32);
@@ -677,6 +681,29 @@ pub fn encode(op: &Op) -> Result<u32, DecodeError> {
     Ok(w)
 }
 
+/// The word that a branch with this list puts in slot M: `1:1 n:3`, and the
+/// positions. No opcode has the highest bit set, so it cannot be mistaken for
+/// a memory op.
+pub fn encode_list(list: &[u8]) -> Result<u32, DecodeError> {
+    if !(1..=MAX_LIST).contains(&list.len()) {
+        return Err(DecodeError(format!(
+            "a branch lists 1..{MAX_LIST} positions, not {}",
+            list.len()
+        )));
+    }
+    let mut w = 1 << 31;
+    put(&mut w, 30, 3, list.len() as u32);
+    for (i, p) in list.iter().enumerate() {
+        put(&mut w, 27 - 4 * i as u32, 4, *p as u32);
+    }
+    Ok(w)
+}
+
+/// Is this word of slot M the list of the branch in slot F?
+pub fn is_list(word: u32) -> bool {
+    word >> 31 == 1
+}
+
 fn check_offset(offset: i16, bits: u32) -> Result<(), DecodeError> {
     if offset < -(1 << (bits - 1)) || offset >= 1 << (bits - 1) {
         return Err(DecodeError(format!(
@@ -686,6 +713,28 @@ fn check_offset(offset: i16, bits: u32) -> Result<(), DecodeError> {
     Ok(())
 }
 
+/// The four ops of a bundle. The list of a branch goes into the branch, and
+/// leaves a `nop` in slot M.
+pub fn decode_bundle(words: &[u32; 4]) -> Result<[Op; 4], DecodeError> {
+    let [a0, a1, m, flow] = *words;
+    let mut flow = decode(flow)?;
+    if !is_list(m) {
+        return Ok([decode(a0)?, decode(a1)?, decode(m)?, flow]);
+    }
+    let (Op::Br { list, .. } | Op::BrI { list, .. }) = &mut flow else {
+        return Err(DecodeError(
+            "slot m has the list of a branch, but slot f has no branch".into(),
+        ));
+    };
+    let n = f(m, 30, 3) as usize;
+    list.extend((0..n).map(|i| f(m, 27 - 4 * i as u32, 4) as u8));
+    if n == 0 || encode_list(list)? != m {
+        return Err(DecodeError(format!("bad list of a branch {m:#010x}")));
+    }
+    Ok([decode(a0)?, decode(a1)?, Op::Nop, flow])
+}
+
+/// The op of one word (`decode_bundle` for a branch and its list).
 pub fn decode(word: u32) -> Result<Op, DecodeError> {
     let opc = (word >> 24) as u8;
     let rest = word & 0x00ff_ffff;
@@ -811,6 +860,7 @@ pub fn decode(word: u32) -> Result<Op, DecodeError> {
                 kind,
                 cond: f(word, 23, 4) as u8,
                 target: f(word, 19, 20),
+                list: vec![],
             }
         }
         OP_CALL => {
@@ -833,6 +883,7 @@ pub fn decode(word: u32) -> Result<Op, DecodeError> {
             unused(0x000f_ffff)?;
             Op::BrI {
                 target: f(word, 23, 4) as u8,
+                list: vec![],
             }
         }
         OP_CALLI => {
@@ -866,19 +917,6 @@ pub fn decode(word: u32) -> Result<Op, DecodeError> {
                 }
             }
             Op::Retn { res }
-        }
-        0x35..=0x3a => {
-            let n = (opc - OP_CONFORM1 + 1) as usize;
-            let mut list = Vec::new();
-            for i in 0..n {
-                list.push(f(word, 23 - 4 * i as u32, 4) as u8);
-            }
-            for i in n..MAX_CONFORM {
-                if f(word, 23 - 4 * i as u32, 4) != 0 {
-                    return Err(DecodeError("unused conform field is nonzero".into()));
-                }
-            }
-            Op::Conform(list)
         }
         OP_RESCUE => {
             unused(0x0000_00ff)?;
@@ -928,11 +966,21 @@ pub fn format_op(op: &Op, ebb: &dyn Fn(u32) -> String, func: &dyn Fn(u16) -> Str
         } => format!("store b{addr}, {offset}, {width}, b{val}"),
         Op::Spill { slot, val } => format!("spill s{slot}, b{val}"),
         Op::Fill { slot } => format!("fill s{slot}"),
-        Op::Br { kind, cond, target } => match kind {
-            BrKind::Always => format!("br {}", ebb(*target)),
-            _ => format!("{} b{}, {}", kind.mnemonic(), cond, ebb(*target)),
-        },
-        Op::BrI { target } => format!("bri b{target}"),
+        Op::Br {
+            kind,
+            cond,
+            target,
+            list,
+        } => {
+            let s = match kind {
+                BrKind::Always => format!("br {}", ebb(*target)),
+                _ => format!("{} b{}, {}", kind.mnemonic(), cond, ebb(*target)),
+            };
+            list.iter().fold(s, |s, p| s + ", " + &b(p))
+        }
+        Op::BrI { target, list } => list
+            .iter()
+            .fold(format!("bri b{target}"), |s, p| s + ", " + &b(p)),
         Op::Call { target, args } => {
             let mut s = format!("call {}", func(*target));
             for a in args {
@@ -954,10 +1002,6 @@ pub fn format_op(op: &Op, ebb: &dyn Fn(u32) -> String, func: &dyn Fn(u16) -> Str
                 s.push_str(&b(r));
             }
             s
-        }
-        Op::Conform(list) => {
-            let parts: Vec<String> = list.iter().map(b).collect();
-            format!("conform {}", parts.join(", "))
         }
         Op::Rescue(mask) => format!("rescue {mask:#06x}"),
         Op::Sys(code) => format!("sys {code}"),
@@ -1026,11 +1070,13 @@ mod tests {
             kind: BrKind::Always,
             cond: 0,
             target: 1023,
+            list: vec![],
         });
         rt(Op::Br {
             kind: BrKind::IfTrue,
             cond: 9,
             target: 3,
+            list: vec![],
         });
         rt(Op::Call {
             target: 7,
@@ -1040,7 +1086,10 @@ mod tests {
             target: 0,
             args: vec![],
         });
-        rt(Op::BrI { target: 15 });
+        rt(Op::BrI {
+            target: 15,
+            list: vec![],
+        });
         rt(Op::CallI {
             nres: 3,
             target: 15,
@@ -1052,11 +1101,41 @@ mod tests {
             args: vec![],
         });
         rt(Op::Retn { res: vec![4, 5] });
-        rt(Op::Conform(vec![1]));
-        rt(Op::Conform(vec![1, 2, 3, 4, 5, 6]));
         rt(Op::Rescue(0xbeef));
         rt(Op::Sys(2));
         rt(Op::Halt);
+    }
+
+    #[test]
+    fn the_list_of_a_branch_is_in_slot_m() {
+        for n in 1..=MAX_LIST as u8 {
+            let list: Vec<u8> = (0..n).map(|i| 15 - i).collect();
+            let m = encode_list(&list).unwrap();
+            let brt = Op::Br {
+                kind: BrKind::IfTrue,
+                cond: 9,
+                target: 3,
+                list: list.clone(),
+            };
+            for op in [brt, Op::BrI { target: 1, list }] {
+                let back = decode_bundle(&[0, 0, m, encode(&op).unwrap()]);
+                assert_eq!(back, Ok([Op::Nop, Op::Nop, Op::Nop, op]));
+            }
+        }
+        assert!(encode_list(&[0; 8]).is_err());
+        assert_eq!(encode_list(&[1, 2, 3]), Ok(0xb123_0000));
+
+        let br = (OP_BR as u32) << 24;
+        for (m, f) in [
+            (1 << 31, br),                   // a list of nothing
+            (1 << 31 | 1 << 28 | 1, br),     // a position after the last one
+            (encode_list(&[0]).unwrap(), 0), // no branch
+            (0, 0x35 << 24),                 // what was `conform`
+            (0, 0x3a << 24),
+            (encode_list(&[0]).unwrap(), 0x3b01_0000), // `rescue`
+        ] {
+            assert!(decode_bundle(&[0, 0, m, f]).is_err(), "{m:#x} {f:#x}");
+        }
     }
 
     #[test]

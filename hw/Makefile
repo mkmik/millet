@@ -121,7 +121,7 @@ reload: tools $(MONHEX) $(B)/obj_top/Vtb_top
 	@mkdir -p $(R)
 	@$(BIN)/mhex tests/reload_dirty.mil $(R)/a && $(BIN)/mhex tests/reload_clean.mil $(R)/b
 	@$(B)/obj_top/Vtb_top +verilator+quiet +img=$(R)/a/prog.rsp +img2=$(R)/b/prog.rsp +out=$(R)/out > /dev/null
-	@if grep -Eqx '.W00;pc:000c#...W00;pc:000c#..' $(R)/out; then echo "ok   reload"; \
+	@if grep -Eqx '.W00;pc:000b#...W00;pc:000a#..' $(R)/out; then echo "ok   reload"; \
 	  else echo "FAIL reload:"; cat $(R)/out; exit 1; fi
 
 # The board RTL with its serial port on a pseudo-terminal, until Ctrl-C:

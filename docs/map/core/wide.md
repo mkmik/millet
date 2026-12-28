@@ -27,9 +27,9 @@ Bundles for one pass of the inner loop with 16 belt positions
 
 | member | life | mandel |
 |---|---|---|
-| 2 ALU + 1 memory (today) | 42 | 48 |
-| 3 ALU + 2 memory | 31 | 37 |
-| 4 ALU + 2 memory | 27 | 37 |
+| 2 ALU + 1 memory (today) | 41 | 48 |
+| 3 ALU + 2 memory | 30 | 37 |
+| 4 ALU + 2 memory | 26 | 37 |
 
 The fourth ALU adds little at this belt length. Programs that are
 mostly branches and calls, such as `fib`, gain nothing from width.

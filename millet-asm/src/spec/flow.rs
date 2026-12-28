@@ -378,6 +378,10 @@ fn remove_unused(f: &mut Func) {
 /// EBB of its own, where the values can be put in order: that costs nothing if
 /// the branch is not taken. A branch back to the top of a loop does without,
 /// unless `own` says that it needs one.
+///
+/// ponytail: the branch could list the values itself. But then they have to be on
+/// the belt earlier, and that made about half of the C programs slower. So it
+/// only does if they are there anyway (`Function::fold`).
 pub fn split(f: &mut Func, own: impl Fn(usize) -> bool) {
     let ways = ways_in(&f.ebbs);
     let l = Loops::new(f);

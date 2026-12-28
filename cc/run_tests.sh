@@ -5,10 +5,13 @@
 #   run_tests.sh [option of mcc ...] [program ...]
 set -eu
 here=$(dirname "$0")
-options='' more=$here/llvm/test.c
+options='' both='' more=$here/llvm/test.c
 while :; do
 	case ${1-} in
 	--qbe) more="$here/tests/*.ssa" ;;
+	-I|-D) both="$both $1 $2" options="$options $1"; shift ;;
+	-I*|-D*) both="$both $1" ;;
+	--member) options="$options $1"; shift ;;
 	-*) ;;
 	*) break ;;
 	esac
@@ -37,9 +40,10 @@ check() { # test directory
 		native=$2/native.s
 		"$here/build/qbe/qbe" -o "$native" "$1" ;;
 	esac
-	cc -w -funsigned-char -o "$2/native" "$native"
+	# shellcheck disable=SC2086 # $both and $options are more than one
+	cc -w -funsigned-char $both -o "$2/native" "$native"
 	run "$2/want" "$2/native"
-	# shellcheck disable=SC2086 # $options is more than one
+	# shellcheck disable=SC2086
 	"$here/mcc" $options -o "$2/prog.mimg" "$1"
 	run "$2/got" "$here/../target/release/msim" --stats --max-bundles 20000000 "$2/prog.mimg"
 	diff "$2/want" "$2/got" || cat "$2/got.err"

@@ -49,17 +49,20 @@ See [Loads and stores](rules.md#loads-and-stores) and [Scratchpad](rules.md#scra
 
 | operation | latency | does |
 |---|---|---|
-| `br label` | | goes to the block |
-| `brt b_cond, label` | | goes there if `b_cond` is not zero |
-| `brf b_cond, label` | | goes there if `b_cond` is zero |
-| `bri b_target` | | goes to the block with this number (`con &label`) |
+| `br label, ...` | | goes to the block |
+| `brt b_cond, label, ...` | | goes there if `b_cond` is not zero |
+| `brf b_cond, label, ...` | | goes there if `b_cond` is zero |
+| `bri b_target, ...` | | goes to the block with this number (`con &label`) |
 | `call func, ...` | 1 | calls the function, 0 to 3 arguments |
 | `calli b_target, ... -> n` | 1 | calls the function with this number (`con @func`), which has `n` results |
 | `retn ...` | | returns 0 to 3 results |
-| `conform ...` | | puts 1 to 6 positions in front, in this order |
 | `rescue mask` | | keeps the positions whose bits are set |
 | `sys code` | 1 | [a system call](rules.md#system-calls) |
 | `halt` | | stops with an error |
+
+The `...` behind a branch is a list of up to 7 positions, and can be left out. If the branch is
+taken, they are the new belt, [in this order](rules.md#reshaping-the-belt). A branch with a list needs
+slot M, too.
 
 `nop` does nothing, and can be in any slot. An empty slot is the same.
 

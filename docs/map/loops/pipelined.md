@@ -10,7 +10,7 @@ refs = ["examples/memcpy_pipelined.mil", "hw/tests/pipeline.mil", "https://millc
 
 [[feature]]
 id = "by-hand"
-title = "memcpy written by hand at 2 bundles per byte instead of 5"
+title = "memcpy written by hand at 2 bundles per byte instead of 4"
 status = "done"
 note = "Load and store share the one memory slot, so 2 is the least on today's member"
 
@@ -45,10 +45,10 @@ why = "For values that a much later iteration needs"
 [[needs]]
 on = "/loops/carrying-branch"
 soft = true
-why = "Saves the conform bundle when the belt has to be reordered"
+why = "Puts the belt in order without a bundle of its own, where the memory slot is free"
 +++
 
-`memcpy.mil` loads a byte, waits for it, stores it and branches. That is 5
+`memcpy.mil` loads a byte, waits for it, stores it and branches. That is 4
 bundles per byte, and most slots are empty.
 
 `memcpy_pipelined.mil` does what the Mill does: the loop body is the steady

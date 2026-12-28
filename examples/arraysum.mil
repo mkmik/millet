@@ -1,10 +1,8 @@
-; arraysum.mil — M3: the classic loop, reshaping the back edge with `rescue`.
+; arraysum.mil — M3: the classic loop.
 ;
-; `rescue` keeps the selected positions in age order (youngest at b0), which
-; is exactly what a loop wants when the carried values happen to be produced
-; in the right order — so the loop's carried set is (acc, n, p), not the
-; (acc, p, n) the caller naturally has. `conform` fixes that up once, at
-; entry; the hot path pays only the cheap op.
+; `as_loop` takes three values in a fixed order. A branch to it lists where
+; they are, wherever the bundles before it left them, and that is how the next
+; round finds them in b0, b1 and b2 again.
 ;
 ; Exits with 10+20+30+40+50 = 150.
 
@@ -27,7 +25,7 @@
 .func sum(2) -> 1               ; b0=p b1=n
     a0  con 0                       ; acc
                                 ; belt: b0=acc b1=p b2=n
-    f   conform b0, b2, b1          ; belt: b0=acc b1=n b2=p
+    f   br as_loop, b0, b2, b1      ; there: b0=acc b1=n b2=p
 
 .ebb as_loop(3)                 ; b0=acc b1=n b2=p
     a0  con 8
@@ -48,10 +46,7 @@
 
     a0  add b0, b5                  ; acc+v
                                 ; belt: b0=acc' b1=v b2=n-1 b3=1 b4=p+8 ...
-    f   rescue 0b10101              ; keep b0, b2, b4 in age order
-                                ; belt: b0=acc' b1=n-1 b2=p+8
+    f   brt b2, as_loop, b0, b2, b4 ; there: b0=acc' b1=n-1 b2=p+8
 
-    f   brt b1, as_loop
-
-.ebb as_done(3)                 ; b0=acc b1=0 b2=p
+                                ; not taken, so nothing has moved
     f   retn b0

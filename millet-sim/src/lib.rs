@@ -4,8 +4,8 @@
 //! clocks the hardware would take. Results drop at bundle end in (issuing
 //! bundle, slot) order. ALU ops and loads read the belt before the bundle with
 //! the bundle's own constants on it; stores, spills and slot F read it after
-//! the drops (docs: Phases). `conform`/`rescue` rewrite the belt
-//! last (docs: Drop order, Reshaping the belt).
+//! the drops (docs: Phases). `rescue`, or the list of a branch that
+//! is taken, rewrites the belt last (docs: Drop order, Reshaping the belt).
 //!
 //! Every belt and scratchpad value carries its metadata tag (docs: None and NaR): a
 //! failed operation drops a NaR rather than stopping the machine, and the
@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 
-use millet_core::isa::{AluOp, BrKind, Op, Slot, decode, format_op};
+use millet_core::isa::{AluOp, BrKind, Op, Slot, decode_bundle, format_op};
 use millet_core::{Config, Image, NarKind, Tag, Value};
 
 pub mod clock;
@@ -39,8 +39,8 @@ pub struct Stats {
     pub slot_ops: [u64; 4],
     pub max_depth: usize,
     pub calls: u64,
-    /// Of `slot_ops`, those that only move values: spill, fill, conform,
-    /// rescue, retire.
+    /// Of `slot_ops`, those that only move values: spill, fill, rescue,
+    /// retire. The list of a branch is not an operation.
     pub moves: u64,
     /// The estimate of `clock`: all clocks, and those without a new bundle, in
     /// the order of `Stall::ALL`.
@@ -81,7 +81,7 @@ impl Stats {
         let (ops, clocks) = (self.ops(), self.clocks);
         s += &format!(
             "ops per bundle   {:.2}\n\
-             ops per clock    {:.2}  (effective ILP; {:.2} without spill, fill, conform, rescue, retire)\n\
+             ops per clock    {:.2}  (effective ILP; {:.2} without spill, fill, rescue, retire)\n\
              clocks           {clocks}  (estimate, {:.2} per bundle)\n\
              stalled          {}  ({:.1}% of the clocks)\n",
             per(ops, self.bundles),
@@ -157,6 +157,9 @@ struct Pending {
 #[derive(Clone, Copy, Debug, Default)]
 struct From {
     id: u32,
+    /// Where it was on the belt when the EBB visit began. If it was made after
+    /// that: which result of its op it is.
+    at: u8,
     reg: Option<u8>,
 }
 
@@ -172,9 +175,8 @@ struct Frame {
     /// What dropped each belt position.
     prov: Vec<From>,
     regs: Registers,
-    /// For `ilp`: the EBB visit being run, drops since it began.
+    /// For `ilp`: the EBB visit being run.
     region: u32,
-    region_drops: usize,
     /// For `ilp`: what each scratchpad slot was last spilled from, and by
     /// which recorded spill.
     scr_prov: Vec<(Dep, u32)>,
@@ -194,7 +196,6 @@ impl Frame {
             prov: vec![From::default(); cfg.belt],
             regs: Default::default(),
             region: 0,
-            region_drops: 0,
             scr_prov: vec![(Dep { id: 0, pos: 0 }, 0); cfg.scratch],
         }
     }
@@ -204,7 +205,6 @@ impl Frame {
         self.belt.insert(0, v);
         self.prov.pop();
         self.prov.insert(0, from);
-        self.region_drops += 1;
         self.live = ((self.live << 1) | 1) & mask(self.belt.len());
     }
 
@@ -234,9 +234,7 @@ impl Frame {
 /// The belt as the ops of one phase see it.
 struct View {
     belt: Vec<Value>,
-    /// As `Frame::prov` and `Frame::region_drops`.
     prov: Vec<From>,
-    drops: usize,
 }
 
 impl View {
@@ -244,7 +242,6 @@ impl View {
         View {
             belt: f.belt.clone(),
             prov: f.prov.clone(),
-            drops: f.region_drops,
         }
     }
     fn push(&mut self, v: Value, from: From) {
@@ -252,18 +249,16 @@ impl View {
         self.belt[0] = v;
         self.prov.rotate_right(1);
         self.prov[0] = from;
-        self.drops += 1;
     }
     /// What each operand of `op` came from, for `ilp`.
     fn deps(&self, op: &Op) -> Vec<Dep> {
         let read = match op {
-            Op::Conform(list) => list.clone(),
             Op::Rescue(m) => (0..16).filter(|i| m >> i & 1 != 0).collect(),
             _ => op.belt_reads(),
         };
         let dep = |&p: &u8| Dep {
             id: self.prov[p as usize].id,
-            pos: (p as usize).saturating_sub(self.drops) as u8,
+            pos: self.prov[p as usize].at,
         };
         read.iter().map(dep).collect()
     }
@@ -448,23 +443,17 @@ impl<'a> Machine<'a> {
         if pc >= img.bundles.len() {
             return Err(Stop::Fault("execution ran off the end of the code".into()));
         }
-        let words = img.bundles[pc];
+        let words = decode_bundle(&img.bundles[pc])
+            .map_err(|e| Stop::Fault(format!("bundle {pc}: {e}")))?;
         let mut ops: Vec<Option<Op>> = Vec::with_capacity(4);
-        for slot in Slot::ALL {
-            let w = words[slot.index()];
-            match decode(w) {
-                Ok(Op::Nop) => ops.push(None),
-                Ok(op) => {
-                    if !op.allowed_in(slot) {
-                        return Err(Stop::Fault(format!(
-                            "bundle {pc}: op in slot {} is not legal there",
-                            slot.tag()
-                        )));
-                    }
-                    ops.push(Some(op))
-                }
-                Err(e) => return Err(Stop::Fault(format!("bundle {pc}: {e}"))),
+        for (slot, op) in Slot::ALL.into_iter().zip(words) {
+            if !op.allowed_in(slot) {
+                return Err(Stop::Fault(format!(
+                    "bundle {pc}: op in slot {} is not legal there",
+                    slot.tag()
+                )));
             }
+            ops.push((op != Op::Nop).then_some(op));
         }
 
         let t = self.frames[depth].time;
@@ -472,7 +461,7 @@ impl<'a> Machine<'a> {
             self.regions += 1;
             let f = &mut self.frames[depth];
             f.region = self.regions;
-            f.region_drops = 0;
+            f.prov.iter_mut().zip(0..).for_each(|(p, i)| p.at = i);
         }
         let entry_belt = self.frames[depth].belt.clone();
         let live_in = self.frames[depth].live;
@@ -684,6 +673,7 @@ impl<'a> Machine<'a> {
                     deps,
                     mem,
                     ctl: Ctl::None,
+                    lists: 0,
                     spill,
                     alias,
                     spilled_by,
@@ -693,7 +683,14 @@ impl<'a> Machine<'a> {
             }
             if let Some(v) = val {
                 if op.is_const() {
-                    view.push(v, From { id, reg: None });
+                    view.push(
+                        v,
+                        From {
+                            id,
+                            at: 0,
+                            reg: None,
+                        },
+                    );
                 }
                 let lat = op.latency().unwrap_or(1) as usize;
                 if let Some(room) = op.room() {
@@ -713,7 +710,7 @@ impl<'a> Machine<'a> {
                     issue: t,
                     slot,
                     vals: vec![v],
-                    from: From { id, reg },
+                    from: From { id, at: 0, reg },
                 });
             }
         }
@@ -765,7 +762,7 @@ impl<'a> Machine<'a> {
                 let ctl = match op {
                     Op::Call { .. } | Op::CallI { .. } => Ctl::Call,
                     Op::Sys(c) if !matches!(c, 0 | 6) => Ctl::Sys,
-                    Op::Conform(_) | Op::Rescue(_) => Ctl::None,
+                    Op::Rescue(_) => Ctl::None,
                     _ => Ctl::Transfer,
                 };
                 self.ilp_ops.push(IlpOp {
@@ -776,6 +773,7 @@ impl<'a> Machine<'a> {
                     deps: view.deps(op),
                     mem: None,
                     ctl,
+                    lists: op.list().len(),
                     spill: false,
                     alias: None,
                     spilled_by: 0,
@@ -830,7 +828,7 @@ impl<'a> Machine<'a> {
                 other => other,
             };
             match op {
-                Op::BrI { target } => {
+                Op::BrI { target, .. } => {
                     if b(*target).is_poison() {
                         return Err(realizes("branch", pc, b(*target)));
                     }
@@ -838,7 +836,9 @@ impl<'a> Machine<'a> {
                     branch_indirect = true;
                     self.clock.indirect();
                 }
-                Op::Br { kind, cond, target } => {
+                Op::Br {
+                    kind, cond, target, ..
+                } => {
                     // Control flow is not speculable: a poisoned condition has
                     // to be resolved here or not at all.
                     if *kind != BrKind::Always && b(*cond).is_poison() {
@@ -916,7 +916,11 @@ impl<'a> Machine<'a> {
                             issue: t,
                             slot: Slot::F,
                             vals: res,
-                            from: From { id: fid, reg: None },
+                            from: From {
+                                id: fid,
+                                at: 0,
+                                reg: None,
+                            },
                             far: false,
                             ready: 0,
                         });
@@ -949,14 +953,18 @@ impl<'a> Machine<'a> {
                             issue: t,
                             slot: Slot::F,
                             vals: vec![Value::val(v)],
-                            from: From { id: fid, reg: None },
+                            from: From {
+                                id: fid,
+                                at: 0,
+                                reg: None,
+                            },
                             far: false,
                             ready: 0,
                         });
                     }
                 }
                 Op::Halt => return Err(Stop::Halt),
-                Op::Conform(_) | Op::Rescue(_) => self.stats.moves += 1,
+                Op::Rescue(_) => self.stats.moves += 1,
                 other => return Err(Stop::Fault(format!("bundle {pc}: unexpected op {other:?}"))),
             }
         }
@@ -965,38 +973,21 @@ impl<'a> Machine<'a> {
         self.land(depth, None, &mut drops);
 
         // -- reshape (post-drop, applied last) --------------------------------
-        match &fop {
-            Some(Op::Conform(list)) => {
-                let f = &mut self.frames[depth];
-                let old = f.belt.clone();
-                let mut nb = vec![Value::NONE; old.len()];
-                let mut np = vec![From::default(); old.len()];
-                for (i, p) in list.iter().enumerate() {
-                    nb[i] = old[*p as usize];
-                    np[i] = f.prov[*p as usize];
-                }
-                f.belt = nb;
-                f.prov = np;
-                f.live = mask(list.len());
+        // What a branch lists counts only if it is taken.
+        let keep: Vec<u8> = match &fop {
+            Some(Op::Rescue(m)) => (0..16).filter(|i| m >> i & 1 != 0).collect(),
+            Some(op) if branch_to.is_some() => op.list().to_vec(),
+            _ => vec![],
+        };
+        if !keep.is_empty() || matches!(fop, Some(Op::Rescue(_))) {
+            let f = &mut self.frames[depth];
+            f.belt.fill(Value::NONE);
+            f.prov.fill(From::default());
+            for (i, &p) in keep.iter().enumerate() {
+                f.belt[i] = view.belt[p as usize];
+                f.prov[i] = view.prov[p as usize];
             }
-            Some(Op::Rescue(m)) => {
-                let f = &mut self.frames[depth];
-                let old = f.belt.clone();
-                let mut nb = vec![Value::NONE; old.len()];
-                let mut np = vec![From::default(); old.len()];
-                let mut k = 0;
-                for i in 0..old.len() {
-                    if m & (1 << i) != 0 {
-                        nb[k] = old[i];
-                        np[k] = f.prov[i];
-                        k += 1;
-                    }
-                }
-                f.belt = nb;
-                f.prov = np;
-                f.live = mask(k);
-            }
-            _ => {}
+            f.live = mask(keep.len());
         }
 
         if self.opts.trace && stopped.is_none() {
@@ -1191,8 +1182,8 @@ impl<'a> Machine<'a> {
         }
         self.clock.landing(far, nones);
         for p in &retiring {
-            for v in &p.vals {
-                self.frames[depth].drop_value(*v, p.from);
+            for (v, at) in p.vals.iter().zip(0..) {
+                self.frames[depth].drop_value(*v, From { at, ..p.from });
                 drops.push((*v, p.slot, t - p.issue));
                 if self.opts.trace {
                     let line = format!(

@@ -27,8 +27,8 @@ All times on this page are counted in bundles, not in clocks.
 `b0` is the value that dropped last, `b15` the oldest one. An operation can only name its inputs
 by belt position. Reading a value does not remove it.
 
-Values leave the belt when 16 newer ones have dropped, or when a block, a `conform` or a `rescue`
-drops them. This is not a fault, and nothing reports it.
+Values leave the belt when 16 newer ones have dropped, or when a block, the list of a branch or a
+`rescue` drops them. This is not a fault, and nothing reports it.
 
 Reading a position that nothing has dropped to gives a [None](#none-and-nar).
 
@@ -184,20 +184,30 @@ Three transfers bring nothing along:
 
 ## Reshaping the belt
 
-`conform` and `rescue` change the order of the belt, to bring the values that a block wants.
+There are two ways to bring the values that a block wants: a list behind the branch, and `rescue`.
 
 | | operands | result |
 |---|---|---|
-| `conform b_x, b_y, ...` | 1 to 6 positions | the first one in the list becomes `b0`, the second `b1`, and so on |
+| `br`, `brt`, `brf` or `bri` with a list | 1 to 7 positions | if the branch is taken, the first one in the list becomes `b0`, the second `b1`, and so on |
 | `rescue mask` | 16 bits, bit *i* for `b_i` | the chosen values keep their order. The newest of them becomes `b0` |
 
 Everything else is removed from the belt.
 
 - They read their positions in phase 3, so they can name what their own bundle made.
 - They change the belt after everything else in the bundle.
-- They are in slot F. So a bundle with one of them cannot branch.
-- The order in `conform` is the opposite of the one in `call` and `retn`, where the *last* value in
-  the list becomes `b0`.
+- What is in flight does not change. It lands on the new belt.
+
+About the list:
+
+- A branch does not need one. Without it, the belt stays as it is.
+- **A branch that is not taken changes nothing.** The next bundle finds the belt as if there were no list.
+- A position can be in the list more than once.
+- The list is stored in the bits of slot M. So a bundle with a list has no `load`, `store`, `spill`
+  or `fill` (`E3`).
+- The order is the opposite of the one in `call` and `retn`, where the *last* value in the list
+  becomes `b0`.
+
+`rescue` is in slot F. So a bundle with a `rescue` cannot branch.
 
 ## Calls and returns
 

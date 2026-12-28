@@ -18,9 +18,9 @@ comments that explain it. In every group, the easy ones come first.
 | file | what it shows |
 |---|---|
 | `strlen.mil` | a loop whose values land in the right order |
-| `arraysum.mil` | a loop that uses `rescue` |
-| `memcpy.mil` | a load with a delay of 4 in a round of 5 bundles |
-| `memcpy_pipelined.mil` | the same copy with 2 bundles per byte, because its rounds overlap |
+| `arraysum.mil` | a loop whose branch puts the belt in order |
+| `memcpy.mil` | a load with a delay of 4 in a round of 4 bundles; the round leaves the belt in the right order |
+| `memcpy_pipelined.mil` | the same copy with 2 bundles per byte, because its rounds overlap; it uses `rescue` |
 
 ## Functions
 

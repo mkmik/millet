@@ -1,7 +1,7 @@
 //! Image to text. Output re-assembles to a byte-identical image.
 
 use millet_core::Image;
-use millet_core::isa::{Op, Slot, decode, format_op};
+use millet_core::isa::{Op, Slot, decode_bundle, format_op};
 
 pub fn ebb_name(img: &Image, i: usize) -> String {
     match img.funcs.iter().position(|f| f.ebb as usize == i) {
@@ -50,8 +50,8 @@ pub fn disassemble(img: &Image) -> Result<String, String> {
             }
         }
         let mut any = false;
-        for slot in Slot::ALL {
-            let op = decode(words[slot.index()]).map_err(|e| format!("bundle {b}: {e}"))?;
+        let ops = decode_bundle(words).map_err(|e| format!("bundle {b}: {e}"))?;
+        for (slot, op) in Slot::ALL.into_iter().zip(ops) {
             if op == Op::Nop {
                 continue;
             }

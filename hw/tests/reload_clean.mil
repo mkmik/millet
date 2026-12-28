@@ -27,7 +27,4 @@
     a0  nop
 
     a0  add %x, %y -> code
-
-    f   conform %code
-
     f   sys 0

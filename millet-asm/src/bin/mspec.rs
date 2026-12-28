@@ -24,7 +24,7 @@ fn main() -> ExitCode {
             .map(str::parse)
             .collect::<Result<Vec<usize>, _>>()
         {
-            Ok(v) if v.len() == 3 && v.iter().all(|&x| x > 0) => run(
+            Ok(v) if v.len() == 3 && v.iter().all(|&x| x > 0) && v[2] > 3 => run(
                 src,
                 Member {
                     alu: v[0],
@@ -32,7 +32,9 @@ fn main() -> ExitCode {
                     belt: v[2],
                 },
             ),
-            _ => Err(format!("--member wants ALU,MEM,BELT, found `{m}`")),
+            _ => Err(format!(
+                "--member wants ALU,MEM,BELT, and a belt of at least 4, found `{m}`"
+            )),
         },
         ["--table", ebb, src] => read(src)
             .and_then(|s| spec::table(&s, ebb))

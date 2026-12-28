@@ -1,5 +1,5 @@
 ; memcpy_pipelined.mil — the copy loop of memcpy.mil with overlapped
-; iterations: 2 bundles per byte instead of 5.
+; iterations: 2 bundles per byte instead of 4.
 ;
 ; memcpy.mil loads a byte, waits for it, stores it and only then starts with
 ; the next one. Here every pass starts the load of one byte and stores the
@@ -55,16 +55,19 @@
 .func memcpy(dst, src, n) -> 0
     a0  con 1 -> one
     a1  add %n, %one -> left        ; passes to go
-    f   conform %dst, %src, %left, %one
+    f   br mp_loop, %dst, %src, %left, b0, b0, b0, %one
 
-.ebb mp_loop(dst, src, left, one)
+; Both bundles need slot m, so there is no place for a list, and the values
+; have to come back to where they were on their own. `rescue` takes off what the
+; next pass must not find. Nobody reads the places called `_`.
+.ebb mp_loop(dst, src, left, _, _, _, one)
     a0  sub %left, %one -> left1
     a1  retire 1                    ; the last pass's load lands here
     m   load %src, 0, 1, zero, 3 -> byte
-    f   conform %left1, %one, %src, %dst, %byte
+    f   rescue 0b100001111          ; left1, byte, dst, src, one
 
     a0  add %src, %one -> src1
-    a1  add %dst, %one -> dst1      ; b0=dst1 b1=src1 b2=left1 b3=one
+    a1  add %dst, %one -> dst1      ; dst1, src1, left1, byte, dst, src, one
     m   store %dst, -1, 1, %byte    ; dst is one ahead: this is the last pass's byte
     f   brt %left1, mp_loop
 

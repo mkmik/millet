@@ -63,8 +63,8 @@ to fit into the 32 KB of block RAM, because the compiler does not use the board'
 DRAM yet.
 
 Use `-Os`. With it, every program in `cc/tests` fits into the 1024 bundles. With
-`-O2`, four of the eleven C programs do not. A program with `printf` in it starts at
-about 510 bundles, one with `puts` at 14.
+`-O2`, all but one do. A program with `printf` in it starts at
+about 480 bundles, one with `puts` at 13.
 
 The simulator does not have these limits. A program whose data, or whose largest
 array on the stack, does not fit into 32 KB gets a megabyte for its heap and stack
@@ -90,7 +90,7 @@ LLVM 22, which is in `cc/build/llvm/bin`. The library has no C++ part, not even
 
 There is a second way from C to `.gm`, with [cproc](https://sr.ht/~mcf/cproc/) and
 [QBE](https://c9x.me/compile/). They are small, build in seconds, and optimize
-little. LLVM's code is [1.75 times as fast](../inside/riscv.md) on the Embench
+little. LLVM's code is [1.8 times as fast](../inside/riscv.md) on the Embench
 programs.
 
 ```
