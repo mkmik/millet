@@ -5,7 +5,7 @@ aka = ["mdb", "gdb", "breakpoints"]
 kind = "tool"
 intent = "goal"
 research = "outline"
-refs = ["millet-asm/src/bin/mdb.rs", "hw/README.md"]
+refs = ["millet-asm/src/bin/mdb.rs", "docs/src/board/running.md"]
 
 [[feature]]
 id = "run"

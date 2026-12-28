@@ -7,7 +7,7 @@ intent = "aspiration"
 research = "outline"
 milestone = "m4"
 status = "todo"
-refs = ["MILL-NOTES.md 2b", "https://millcomputing.com/pptx/threading.02.pptx"]
+refs = ["docs/src/background/mill-notes.md#2b-the-time-of-the-called-function-does-not-count-for-a-load", "https://millcomputing.com/pptx/threading.02.pptx"]
 
 [[needs]]
 on = "/core/spiller"

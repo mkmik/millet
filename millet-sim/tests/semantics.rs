@@ -1,4 +1,4 @@
-//! Focused tests for the rules the PRD calls out as subtle or high-risk.
+//! Focused tests for the rules that are easy to get wrong.
 
 use millet_asm::asm;
 use millet_core::isa::{AluOp, BrKind, Op, encode};
@@ -70,7 +70,7 @@ fn calli_selects_its_target_at_run_time() {
 }
 
 /// The callee of a `calli` is not known until it executes, so the belt's
-/// renumbering comes from the count written at the call site (PRD §3.2).
+/// renumbering comes from the count written at the call site (docs: The belt is static).
 /// The machine is what enforces that the two agree.
 #[test]
 fn calli_result_count_must_match_the_callee() {
@@ -135,7 +135,7 @@ fn indirect_branch_must_deliver_the_entry_arity() {
     }
 }
 
-/// PRD §7.2 — "the highest-risk semantic rule in the document". A value
+/// docs: Reshaping the belt — the easiest rule to get wrong. A value
 /// computed in the same bundle as the reshape can be rescued, named by the
 /// position it occupies *after* this bundle's drops.
 #[test]
@@ -172,7 +172,7 @@ fn conform_names_the_post_drop_belt() {
     );
 }
 
-/// PRD §7.1 — `conform` puts the first-listed operand at b0, the opposite of
+/// docs: Reshaping the belt — `conform` puts the first-listed operand at b0, the opposite of
 /// `call`/`retn`.
 #[test]
 fn conform_is_first_listed_to_b0() {
@@ -194,7 +194,7 @@ fn conform_is_first_listed_to_b0() {
     );
 }
 
-/// PRD §5.3 — a bundle's constants are on the belt when its ALU ops and its
+/// docs: Phases — a bundle's constants are on the belt when its ALU ops and its
 /// load read it, and nothing else that it drops is.
 #[test]
 fn alu_ops_and_loads_see_the_constants_of_their_bundle() {
@@ -233,7 +233,7 @@ fn alu_ops_and_loads_see_the_constants_of_their_bundle() {
     );
 }
 
-/// PRD §5.3 — stores, spills and slot F read the belt after everything has
+/// docs: Phases — stores, spills and slot F read the belt after everything has
 /// dropped that lands at the end of their bundle, their own ALU ops' results
 /// and older ones.
 #[test]
@@ -291,7 +291,7 @@ fn stores_spills_and_slot_f_see_what_lands_in_their_bundle() {
     );
 }
 
-/// PRD §3.1 — a load issued three bundles ago retires *before* an ALU result
+/// docs: Drop order — a load issued three bundles ago retires *before* an ALU result
 /// computed in the current bundle.
 #[test]
 fn drops_sort_by_issuing_bundle_then_slot() {
@@ -353,7 +353,7 @@ fn retire_puts_its_nones_behind_the_real_results() {
     );
 }
 
-/// PRD §8.2 — a load samples memory at issue, so a store inside its delay
+/// docs: Loads and stores — a load samples memory at issue, so a store inside its delay
 /// window is invisible to it.
 #[test]
 fn a_load_does_not_see_a_store_issued_during_its_delay() {
@@ -381,7 +381,7 @@ fn a_load_does_not_see_a_store_issued_during_its_delay() {
     assert_eq!(exit_code(src), 7);
 }
 
-/// PRD §5.4 — a division lands when it says, behind any work issued since. A
+/// docs: Latency — a division lands when it says, behind any work issued since. A
 /// second one in its slot takes its place, which only an image can ask for.
 #[test]
 fn a_division_lands_when_it_says_unless_another_takes_its_place() {
@@ -419,7 +419,7 @@ fn a_division_lands_when_it_says_unless_another_takes_its_place() {
     assert_eq!(stop, Stop::Exit(86));
 }
 
-/// PRD §8.2 — eight loads with a delay over 3 fit in a frame. A ninth takes
+/// docs: Loads and stores — eight loads with a delay over 3 fit in a frame. A ninth takes
 /// the place of the oldest, which only an image can ask for.
 #[test]
 fn a_ninth_slow_load_takes_the_place_of_the_oldest() {
@@ -458,7 +458,7 @@ fn a_ninth_slow_load_takes_the_place_of_the_oldest() {
     assert_eq!(stop, Stop::Exit(9));
 }
 
-/// PRD §6.2 / §8.2 — latencies count bundles of the issuing frame only; a
+/// docs: Latency — latencies count bundles of the issuing frame only; a
 /// callee's execution consumes none of them.
 #[test]
 fn call_latency_is_frame_local() {
@@ -501,7 +501,7 @@ fn call_latency_is_frame_local() {
     );
 }
 
-/// PRD §4 — taking an edge truncates the belt to the target's arity; the
+/// docs: Blocks and edges — taking an edge truncates the belt to the target's arity; the
 /// positions above it read as None (§8.6). The assembler will not let you read
 /// them, so this one is built by hand.
 #[test]
@@ -600,7 +600,7 @@ fn loading_from_an_unbacked_address_faults() {
     ));
 }
 
-// -- operand metadata (PRD §8.6) --------------------------------------------
+// -- operand metadata (docs: None and NaR) --------------------------------------------
 
 /// A load that cannot be satisfied drops a NaR and carries on; the fault is
 /// raised by the store that realizes it, and says where the NaR came from.
@@ -767,7 +767,7 @@ fn halt_is_an_abnormal_stop() {
     );
 }
 
-/// PRD §6.1 — the callee's belt and scratchpad start empty; nothing of the
+/// docs: Frames — the callee's belt and scratchpad start empty; nothing of the
 /// caller's leaks through. "Empty" is now a None rather than a zero (§8.6),
 /// which is what lets the fill say so instead of inventing a value.
 #[test]

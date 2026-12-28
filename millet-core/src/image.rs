@@ -1,5 +1,5 @@
 //! The Millet binary image: a small header plus code, EBB table, function
-//! table and `.data` blobs (PRD §10). Everything is little-endian.
+//! table and `.data` blobs (docs: Bits and files). Everything is little-endian.
 
 use std::fmt;
 

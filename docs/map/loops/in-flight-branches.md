@@ -7,7 +7,7 @@ intent = "induced"
 research = "done"
 milestone = "m2"
 status = "done"
-refs = ["PRD.md section 4", "docs/ISA.md", "millet-asm/src/check.rs", "MILL-NOTES.md Q1"]
+refs = ["docs/src/reference/rules.md#blocks-and-edges", "docs/src/reference/rules.md#results-that-land-after-a-branch", "millet-asm/src/check.rs", "docs/src/background/mill-notes.md#q1-results-in-flight-and-branches"]
 
 [[needs]]
 on = "/isa/ebb"

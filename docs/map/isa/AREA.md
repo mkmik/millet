@@ -4,5 +4,6 @@ band = "isa"
 summary = "Belt, blocks, calls, latencies, and what one bundle may contain"
 +++
 
-`PRD.md` is the specification and `docs/ISA.md` the opcode table. What the
-Mill does, with sources, is in `MILL-NOTES.md`.
+The rules are in the book: [How a program runs](../../src/reference/rules.md)
+and [Operations](../../src/reference/operations.md). What the Mill does, with
+sources, is in [the notes](../../src/background/mill-notes.md).

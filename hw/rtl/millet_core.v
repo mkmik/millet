@@ -1,4 +1,4 @@
-// millet_core — a pipelined implementation of the Millet ISA (docs/ISA.md).
+// millet_core — a pipelined implementation of the Millet ISA (docs/src/reference/).
 //
 // Up to one bundle per clock, all four slots at once, in order:
 //
@@ -20,8 +20,8 @@
 // how many bundles it lands, and bundles go on behind it meanwhile. Only one
 // that was given too few is late; the bundle it lands in waits.
 //
-// The operations of a bundle can use each other's results (docs/ISA.md,
-// "Phases"). The bundle's own constants go to its ALUs and its load as names of
+// The operations of a bundle can use each other's results (docs: Phases). The
+// bundle's own constants go to its ALUs and its load as names of
 // a fourth bank, which stands for the constants themselves. A store, a spill
 // and slot F get their operands a stage after the ALUs did, so they can take
 // what the ALUs of their own bundle just computed. The address of a store and

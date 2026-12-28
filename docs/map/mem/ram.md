@@ -6,7 +6,7 @@ kind = "hw"
 intent = "induced"
 research = "done"
 status = "done"
-refs = ["hw/README.md"]
+refs = ["docs/src/inside/memory.md"]
 +++
 
 A 4 KB page exists once `.data` covers it or something was stored to it. A

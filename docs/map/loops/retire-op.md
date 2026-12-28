@@ -7,7 +7,7 @@ intent = "induced"
 research = "done"
 milestone = "m2"
 status = "done"
-refs = ["docs/ISA.md", "https://millcomputing.com/pptx/pipelining.06.pptx", "MILL-NOTES.md 1c", "https://millcomputing.com/patents/"]
+refs = ["docs/src/reference/rules.md#results-that-land-after-a-branch", "https://millcomputing.com/pptx/pipelining.06.pptx", "docs/src/background/mill-notes.md#1c-loops-retire-stations-and-retire", "https://millcomputing.com/patents/"]
 
 [[needs]]
 on = "/data/metadata#none"

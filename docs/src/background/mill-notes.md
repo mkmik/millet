@@ -1,23 +1,42 @@
-# The Mill CPU: semantics of in-flight operations across branches, calls, and returns
+# How the Mill does it: notes with sources
 
-Research notes supporting the A2/A3 decisions in `QUESTIONS.md`. Based on
-primary sources: Ivan Godard's posts on the millcomputing.com forum (the forum
-has migrated to a Flarum instance at `millcomputing.com/forum/d/<id>-<slug>`;
-the old `millcomputing.com/topic/...` permalinks are dead, but all posts are
-intact), Mill Computing's US patent 9,690,581 "Computer processor with
-deferred operations" (Godard et al.), the Mill docs pages, and secondary
-writeups. Post numbers below are the forum's stable post IDs.
+These are research notes, with quotes. They answer questions about the Mill that
+came up while Millet was designed. They are for people who want to check, not for a first
+read. [Millet and the Mill](mill.md) has the overview.
 
-A key framing fact first: in-flight results on the Mill are not tagged by
+**In short:**
+
+| question | answer |
+|---|---|
+| Does a branch stop what is in flight? | No. It lands in the block that runs next. If the branch also reorders the belt, the specializer lets everything but loads land first |
+| Does a call? | No. For the caller, a call takes no time. What was in flight lands after it, as if there had been no call |
+| Does a return? | What the function still has in flight is thrown away |
+| What do values carry besides their bits? | None or NaR, their width, and how many elements they have. The scratchpad keeps all that, memory does not |
+| How do the operations of one instruction use each other's results? | In five phases: read constants and scratchpad, compute, call, pick, write |
+
+Some words the Mill uses: **belt nesting number** or *frame ID*, which call a value belongs to;
+**retire**, what this book calls landing; **deferral**, the delay of a load; **spiller**, the
+hardware that saves the belts of outer calls; **FU**, a unit that computes.
+
+**About the sources.** Most are posts by Ivan Godard, the Mill's designer, in the forum of
+millcomputing.com. The forum has moved: links look like `millcomputing.com/forum/d/<id>-<slug>`
+now, and the old `millcomputing.com/topic/...` ones are dead, but all posts are still there. The
+numbers of posts below are the forum's own. Other sources are US patent 9,690,581 "Computer processor with deferred
+operations", the Mill's documentation, and texts by others. All are listed [at the
+end](#sources).
+
+---
+
+The most important fact first: in-flight results on the Mill are not tagged by
 EBB — they are tagged by **frame** (the belt "nesting number" created by call)
 and by **issue cycle**. Branches do not create a new frame; calls do. That
 single fact drives almost every answer below.
 
 ---
 
-## Q1: In-flight operations across control transfer (taken branch, entering another EBB)
+## Q1: Results in flight and branches
 
-### 1a. In-flight ops keep counting and retire normally in the successor EBB — with one big caveat about branches that carry belt arguments
+### 1a. They land in the next block, but not across a branch that carries arguments
 
 The single most authoritative statement is Ivan Godard's post #3316 in the
 "Control flow divergence and The Belt" thread
@@ -71,7 +90,7 @@ Precisely:
   operation identifier, which defines the retire point of the original
   operation."
 
-### 1b. Joins and belt congruence (conform / rescue / branch-carried args)
+### 1b. Where ways meet: `conform`, `rescue`, and branches with arguments
 
 From "The Belt" thread (https://millcomputing.com/forum/d/250-the-belt),
 Ivan post #402:
@@ -104,7 +123,7 @@ Note `conform`/`rescue`/branch-carried renumbering only remap
 specializer's forced-retire rule above is what keeps the two mechanisms from
 colliding.
 
-### 1c. Loops, back-edges, retire stations, and the `retire` op
+### 1c. Loops, retire stations, and `retire`
 
 - **Deferred loads across loop back-edges are routine and are the intended
   use.** In a software-pipelined loop, loads from several iterations are
@@ -151,7 +170,7 @@ colliding.
   `leave` performs exactly this abandonment of the loop's still-in-flight
   speculative state; no public sentence spells that out verbatim.
 
-### 1d. Mispredicted branches — wrong-path results discarded by issue-cycle tag, right-path in-flights replayed
+### 1d. Branches that were guessed wrong
 
 Ivan post #1680 in "Execution"
 (https://millcomputing.com/forum/d/634-execution):
@@ -178,9 +197,9 @@ Grab bag thread).
 
 ---
 
-## Q2: In-flight operations across CALL and RETURN
+## Q2: Results in flight, calls and returns
 
-### 2a. Verified: calls take zero time in the caller's schedule; pre-call in-flights retire after return as if the call never happened
+### 2a. A call takes no time for the caller
 
 "The Belt" thread post #3229
 (https://millcomputing.com/forum/d/250-the-belt):
@@ -222,7 +241,7 @@ Execution thread): "we let all operations run to completion, save the
 results, and on restart we inject the saved results with the same timing and
 semantics that would have occurred had the interrupt not happened."
 
-### 2b. Deferred loads across calls: callee time is excluded from the deferral count
+### 2b. The time of the called function does not count for a load
 
 - **Callee execution does not count against the caller's load delay** —
   verified at the model level by 2a ("timed and belted as if the call hadn't
@@ -261,7 +280,7 @@ semantics that would have occurred had the interrupt not happened."
   spiller and the memory hierarchy are able to issue-stall the core if they
   need to catch up" (Ivan, Pipelining thread post #1249).
 
-### 2c. RETURN with the callee's own ops still in flight: legal, results discarded ("dead on creation")
+### 2c. A return throws away what is in flight
 
 Verified, three independent statements:
 
@@ -285,7 +304,7 @@ unexpected in-flight values at return should fault was not adopted —
 operation can be treated as an implicit refuse of the inflight DLOAD
 operation such that the inflight DLOAD operation is discarded."
 
-### 2d. Does callee time count against caller latencies? No.
+### 2d. The same holds for all operations, not only loads
 
 Latency is counted in the issuing frame's own issue cycles. "For scheduling,
 all calls take zero cycles" (#982); in-flights are "replayed when control
@@ -295,16 +314,16 @@ uniform across ALU ops and loads.
 
 ---
 
-## Q3: Operand metadata — what a belt item carries, and whether the scratchpad carries it too
+## Q3: What a value carries besides its bits
 
-Supports the metadata extension (PRD §8.6). Sourcing caveat up front: the
+About the sources of this part: the
 `millcomputing.com/wiki/*` pages that cover this best (Metadata, Scratchpad,
 Speculation) are **404 today** and `web.archive.org` was unreachable from here,
 so the wiki quotes below come from a search index of those pages and their
 wording may differ slightly from the original. The HandWiki quotes were
 fetched directly.
 
-### 3a. Verified: the metadata is status, width and vector count — and it *is* the operand descriptor
+### 3a. Its status, its width, and how many elements it has
 
 From the HandWiki mirror of the deleted Wikipedia article
 (https://handwiki.org/wiki/Mill_architecture), fetched directly:
@@ -321,7 +340,7 @@ other two: on the Mill an operation is width-polymorphic and reads its width
 from the operand, while every Millet op has its width in the encoding, so
 those bits would be carried and never read.
 
-### 3b. Verified: NaR and None are metadata rather than bit patterns, and both propagate
+### 3b. NaR and None are tags, and both propagate
 
 HandWiki, directly:
 
@@ -355,9 +374,10 @@ Precedence and the realizing set, from the wiki/forum via the search index:
 
 So: the realizing set is stores, control flow and IO; everything else, loads
 included, is speculable. Millet implements exactly this, minus vectors, and
-adds the `sys` case explicitly because Millet's IO is one op (PRD §8.6).
+adds the `sys` case explicitly because Millet's IO is one op
+([None and NaR](../reference/rules.md#none-and-nar)).
 
-### 3c. The scratchpad preserves metadata. Memory does not.
+### 3c. The scratchpad keeps the tag, memory does not
 
 The answer is unambiguous, from the (offline) Scratchpad and Metadata wiki
 pages via the search index:
@@ -382,7 +402,7 @@ realizing operation. Millet follows both halves.
 
 ---
 
-## Q4: Phasing — how the ops of one instruction use each other's results
+## Q4: Phasing, or how the operations of one instruction use each other's results
 
 ### 4a. The five phases (read in the slides of the Execution talk)
 
@@ -422,8 +442,8 @@ phasing adds to the cost of a wrong branch guess.
 
 ### 4d. What Millet does
 
-Reader, op and writer phase, for everything but `fill` (`docs/ISA.md`,
-"Phases"). `pick` is an ordinary ALU op, and a store does not see what its
+Reader, op and writer phase, for everything but `fill`
+([Phases](../reference/rules.md#phases)). `pick` is an ordinary ALU op, and a store does not see what its
 bundle's call returns. The address of a store can come from its own bundle; the
 core takes a clock more for it. A wrong guess costs 5 clocks, and cost 4 before.
 

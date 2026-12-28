@@ -5,7 +5,7 @@ aka = ["benchmark", "RISC-V", "VexiiRiscv", "Embench", "CoreMark"]
 kind = "tool"
 intent = "goal"
 research = "done"
-refs = ["bench/README.md", "https://github.com/SpinalHDL/VexiiRiscv"]
+refs = ["docs/src/inside/riscv.md", "https://github.com/SpinalHDL/VexiiRiscv"]
 
 [[feature]]
 id = "clocks"

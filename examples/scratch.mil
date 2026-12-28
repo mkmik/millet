@@ -2,7 +2,7 @@
 ;
 ; `spill` takes effect at the end of its issuing bundle; `fill` samples the
 ; scratchpad at issue and sees only spills from strictly earlier bundles —
-; the exact mirror of the store/load rule (PRD §8.3).
+; the exact mirror of the store/load rule (docs: Scratchpad).
 ;
 ; Computes (6+7) * 7 = 91 and exits with it.
 

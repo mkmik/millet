@@ -276,7 +276,7 @@ function model(D, text) {
     }
     return out;
   };
-  // The belt that the operation in slot s of bundle n reads (docs/ISA.md, "Phases").
+  // The belt that the operation in slot s of bundle n reads (docs: Phases).
   M.sees = (n, s) => {
     const o = M.op(n, s);
     let own = o && o.p ? M.drops(n) : [];

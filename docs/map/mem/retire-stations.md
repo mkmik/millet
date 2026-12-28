@@ -6,7 +6,7 @@ kind = "hw"
 intent = "goal"
 research = "outline"
 milestone = "m1"
-refs = ["https://millcomputing.com/pptx/2013-10-16_mill_cpu_hierarchy_08.pptx", "MILL-NOTES.md 1c"]
+refs = ["https://millcomputing.com/pptx/2013-10-16_mill_cpu_hierarchy_08.pptx", "docs/src/background/mill-notes.md#1c-loops-retire-stations-and-retire"]
 
 [[feature]]
 id = "one"

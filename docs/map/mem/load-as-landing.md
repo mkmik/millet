@@ -6,7 +6,7 @@ kind = "isa"
 intent = "goal"
 research = "done"
 milestone = "m1"
-refs = ["https://millcomputing.com/pptx/2013-10-16_mill_cpu_hierarchy_08.pptx", "MILL-NOTES.md 1d", "PRD.md section 8.2"]
+refs = ["https://millcomputing.com/pptx/2013-10-16_mill_cpu_hierarchy_08.pptx", "docs/src/background/mill-notes.md#1d-branches-that-were-guessed-wrong", "docs/src/reference/rules.md#loads-and-stores"]
 
 [[feature]]
 id = "rule"

@@ -5,7 +5,7 @@ aka = ["msim", "trace", "ilp"]
 kind = "tool"
 intent = "goal"
 research = "done"
-refs = ["millet-sim/src/lib.rs", "millet-sim/src/ilp.rs", "millet-sim/src/clock.rs", "BACKLOG.md"]
+refs = ["millet-sim/src/lib.rs", "millet-sim/src/ilp.rs", "millet-sim/src/clock.rs"]
 
 [[feature]]
 id = "run"
@@ -43,20 +43,17 @@ needs = ["#clocks"]
 id = "trace-on-fault"
 title = "Show only the last n bundles before a fault"
 status = "todo"
-refs = ["BACKLOG.md item 4"]
 
 [[feature]]
 id = "belt-stats"
 title = "How far back reads reach, how full belt and scratchpad get"
 status = "todo"
 note = "These numbers decide the belt length of other members"
-refs = ["BACKLOG.md item 5"]
 
 [[feature]]
 id = "expect"
 title = "Expected output inside each example, instead of a Rust test per example"
 status = "todo"
-refs = ["BACKLOG.md item 6"]
 
 [[feature]]
 id = "debugger"
@@ -70,3 +67,23 @@ exact number comes from the Verilog simulation (`make -C hw test`, and t8y:/tool
 
 There is no instruction cache in the estimate, as there is none in the core:
 t8y:/core/icache.
+
+## Details of what is missing
+
+`#trace-on-fault`: the trace of `fib.mil` is 29 MB, and what one wants to see are
+the 30 bundles before the fault. So `--trace-on-fault <n>` would keep the last n
+records and print them then. The same code could give `--trace-func fib` and
+`--trace-from <cycle>`. About 25 lines.
+
+`#belt-stats`: these are all counters in the loop that runs the bundles, about 60
+lines:
+
+- how far back each read reaches. This says if a belt of 8 could do for a program.
+  It is not the whole answer, because a shorter belt also changes what is still
+  there at a branch
+- the most values on the belt, in the scratchpad and in flight
+- bundles for each function and each block
+
+`#expect`: lines like `; expect: exit 42` and `; expect-out: "6765\n"` in the
+example itself. A test then runs all of `examples/*.mil`. That removes about 70
+lines from `millet-sim/tests/programs.rs`, and a new example needs no Rust.

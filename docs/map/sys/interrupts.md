@@ -6,7 +6,7 @@ kind = "isa"
 intent = "aspiration"
 research = "outline"
 milestone = "m4"
-refs = ["MILL-NOTES.md Q2", "https://millcomputing.com/pptx/threading.02.pptx"]
+refs = ["docs/src/background/mill-notes.md#q2-results-in-flight-calls-and-returns", "https://millcomputing.com/pptx/threading.02.pptx"]
 
 [[feature]]
 id = "timer"

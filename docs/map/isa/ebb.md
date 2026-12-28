@@ -5,7 +5,7 @@ aka = ["EBB", "conform", "rescue", "bri", "extended basic block"]
 kind = "isa"
 intent = "goal"
 research = "done"
-refs = ["PRD.md section 4", "PRD.md section 7"]
+refs = ["docs/src/reference/rules.md#blocks-and-edges", "docs/src/reference/rules.md#reshaping-the-belt"]
 
 [[feature]]
 id = "branches"

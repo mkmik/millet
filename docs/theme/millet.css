@@ -1,0 +1,5 @@
+/* lines drawn with characters meet only if the lines of text are close */
+code.language-text { line-height: 1.25; }
+
+/* the drawings are made for a light background, whatever the page has */
+pre.mermaid { background: #fff; text-align: center; padding: 1em; }

@@ -1,4 +1,4 @@
-# Millet next to a RISC-V core: the same C programs, the same DRAM, clock by clock. README.md explains it.
+# Millet next to a RISC-V core: the same C programs, the same DRAM, clock by clock. docs/src/inside/riscv.md explains it.
 #
 #   make                 compile and run every program, and print the table
 #   make PROGS="crc32 copy" STATS=--stats     only these, and where their clocks went

@@ -1,5 +1,5 @@
-; pick.mil — `pick` is a conditional move: with no operand metadata there is
-; no speculation to hang off it (PRD §11), so this is all it does for now.
+; pick.mil — `pick` takes one of two values, without a branch. What else it is
+; good for is in speculate.mil.
 ;
 ; max(37, 91) — exits with 91.
 

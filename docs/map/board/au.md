@@ -5,7 +5,7 @@ aka = ["FPGA", "openXC7", "Artix-7"]
 kind = "hw"
 intent = "goal"
 research = "done"
-refs = ["hw/README.md", "hw/Makefile"]
+refs = ["docs/src/board/overview.md", "hw/Makefile"]
 
 [[feature]]
 id = "bitstream"

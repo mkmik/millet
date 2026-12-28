@@ -5,7 +5,7 @@ aka = ["context switch", "breakpoint", "result replay", "single step"]
 kind = "hw"
 intent = "induced"
 research = "outline"
-refs = ["MILL-NOTES.md Q2"]
+refs = ["docs/src/background/mill-notes.md#q2-results-in-flight-calls-and-returns"]
 
 [[feature]]
 id = "save"

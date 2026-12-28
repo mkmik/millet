@@ -1,0 +1,17 @@
+[book]
+title = "Millet"
+description = "A small processor without registers, its tools, and how it works"
+authors = ["The Millet authors"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+# where the site is, for the "not found" page; "/" with a domain of its own
+site-url = "/millet/"
+additional-css = ["theme/millet.css"]
+additional-js = ["theme/mermaid.js"]
+git-repository-url = "https://github.com/mkmik/millet"
+edit-url-template = "https://github.com/mkmik/millet/edit/main/docs/{path}"

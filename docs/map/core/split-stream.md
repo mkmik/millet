@@ -7,7 +7,7 @@ intent = "aspiration"
 research = "outline"
 milestone = "m5"
 status = "todo"
-refs = ["https://millcomputing.com/docs/encoding/", "https://millcomputing.com/pdf/mill_cpu_split-stream_encoding.pdf", "PRD.md section 1"]
+refs = ["https://millcomputing.com/docs/encoding/", "https://millcomputing.com/pdf/mill_cpu_split-stream_encoding.pdf", "docs/src/background/mill.md"]
 
 [[needs]]
 on = "/isa/wide-encoding#dense"

@@ -6,7 +6,7 @@ kind = "isa"
 intent = "goal"
 research = "done"
 milestone = "m2"
-refs = ["docs/ISA.md", "https://millcomputing.com/pptx/execution.02.pptx", "MILL-NOTES.md Q4", "hw/tests/phases.mil"]
+refs = ["docs/src/reference/rules.md#phases", "https://millcomputing.com/pptx/execution.02.pptx", "docs/src/background/mill-notes.md#q4-phasing-or-how-the-operations-of-one-instruction-use-each-others-results", "hw/tests/phases.mil"]
 
 [[feature]]
 id = "reader"
@@ -47,7 +47,8 @@ why = "The phases of one bundle run in different clocks, so they are pipeline st
 A bundle has phases, and each sees what the ones before it made. First come
 the bundle's constants, then the ALU ops and loads, then stores, spills and
 slot F. So `a = b + 5` is one bundle, and so is "subtract, and branch on the
-result". The rule is in `docs/ISA.md`.
+result". The rule is in the
+book, under [Phases](../../src/reference/rules.md#phases).
 
 The clock does not get longer, because the phases of one bundle run in clocks
 that follow each other, while the bundle behind it is one phase back.

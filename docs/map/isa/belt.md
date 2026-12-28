@@ -6,7 +6,7 @@ kind = "isa"
 intent = "goal"
 research = "done"
 status = "done"
-refs = ["PRD.md section 3", "https://millcomputing.com/docs/belt/"]
+refs = ["docs/src/reference/rules.md#the-belt", "https://millcomputing.com/docs/belt/"]
 +++
 
 Every result goes to the front of the belt, and the oldest value falls off the

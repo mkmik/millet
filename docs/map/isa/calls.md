@@ -5,7 +5,7 @@ aka = ["call", "retn", "calli", "frames"]
 kind = "isa"
 intent = "goal"
 research = "done"
-refs = ["PRD.md section 6", "MILL-NOTES.md Q2"]
+refs = ["docs/src/reference/rules.md#calls-and-returns", "docs/src/background/mill-notes.md#q2-results-in-flight-calls-and-returns"]
 
 [[feature]]
 id = "direct"

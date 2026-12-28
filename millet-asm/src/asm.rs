@@ -1,6 +1,6 @@
 //! Text (`.mil`) to binary image.
 //!
-//! Syntax (PRD §9.2): one op per line prefixed by its slot tag (`a0`, `a1`,
+//! Syntax (docs: Assembly language): one op per line prefixed by its slot tag (`a0`, `a1`,
 //! `m`, `f`); a blank line or a directive ends the bundle, a comment does not.
 //! Comments start with `;`. Belt operands are literal positions `b0..b15` — the
 //! assembler never invents them, it only checks them (see `check.rs`). They can
@@ -26,7 +26,7 @@ use crate::check::{self, Diag, Prediction};
 
 /// A read operand written as `%name`: `NAMED | i` stands for `SrcOp::names[i]`
 /// until `check.rs` rewrites it to a real position, which it can do because it
-/// already walks the belt (PRD §3.2).
+/// already walks the belt (docs: The belt is static).
 pub const NAMED: u8 = 0x80;
 
 /// An op as written, with its branch/call target still symbolic.
@@ -244,7 +244,7 @@ pub fn assemble(src: &str, cfg: &Config) -> Result<Assembled, AsmError> {
         entry,
     };
 
-    // Static checks (PRD §9.3). The same walk resolves `%name` operands, so it
+    // Static checks (docs: Checks and error codes). The same walk resolves `%name` operands, so it
     // has to run before the encoding, which only speaks belt positions.
     let (mut diags, prediction) = check::check(
         &image,

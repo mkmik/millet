@@ -1,6 +1,6 @@
 //! End-to-end: assemble every example, run it, check what it produced.
 //!
-//! Also the differential check of PRD §9.1 — the assembler's statically
+//! Also the check that `docs/src/contributing.md` describes — the assembler's statically
 //! predicted belt liveness for each bundle against what the simulator
 //! actually had live when it executed that bundle.
 
@@ -172,7 +172,7 @@ fn life_two_rows_at_a_time() {
     );
 }
 
-/// The clocks the Verilog core takes for these are in `hw/README.md`; the
+/// The clocks the Verilog core takes for these are in `docs/src/inside/size.md`; the
 /// estimate has to stay close to them. `fib` calls so deep that the core has to save
 /// registers, which the estimate leaves out.
 #[test]

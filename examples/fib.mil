@@ -2,7 +2,7 @@
 ;
 ; Every call gets a fresh belt and a fresh scratchpad, so nothing has to be
 ; saved across a call — that is the whole reason a 16-position belt is
-; workable at all (PRD §6.1).
+; workable at all (docs: Frames).
 
 .member alu=2 mem=1 flow=1 belt=16 scratch=64
 
