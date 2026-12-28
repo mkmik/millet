@@ -29,5 +29,5 @@ on = "/board/monitor"
 why = "How programs get there"
 +++
 
-The design uses 26.7k LUTs, and the chip is sold with 20.8k. It fits because the
+The design uses 24.5k LUTs, and the chip is sold with 20.8k. It fits because the
 chip is the same silicon as the larger XC7A50T, and nextpnr uses all of it.

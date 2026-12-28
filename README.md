@@ -127,9 +127,9 @@ out are saving registers of deep calls, DRAM refresh, and clearing new DRAM
 pages. Code is always there at once: the core has no instruction cache.
 
 It was compared with the Verilog simulation on the 13 programs from `examples/`
-and `cc/tests` that take over 5000 clocks. It is mostly within 3%, and 9% off for
-`recurse`, which calls so deep that the core has to save registers. The programs
-in `bench/`, with the board's cache, are mostly within 3%, too, and at most 8% off.
+and `cc/tests` that take over 5000 clocks. It is mostly within 3%. It is 7% too low for
+`fib` and 9% for `recurse`, which call so deep that the core has to save registers. The
+programs in `bench/`, with the board's cache, are mostly within 3%, too, and at most 10% off.
 With all data behind a cache of two lines (`make -C hw test-low`) it is up to 11%
 too low, with `--mem-latency 29` to match the DRAM model of that test, which is
 slower than the real one. Short programs are further off, because starting the

@@ -1,10 +1,11 @@
-; free_regs_room.mil — one register is free, and it is the first of a pair.
+; free_regs_room.mil — a call takes a row, and then there is no room for the callee.
 ;
-; `main` takes one register of slot A0, and each of `one` to `three` 16, and `few` 4.
-; In `last` the slot's 64 registers run out. The core moves the oldest frame's to block RAM,
-; and that is `main`'s single one. So the search stands at register 0, which is
-; free now, and register 1 still holds the first value of `one`. The search may
-; take only the first of the two.
+; Every result takes a row of registers, and there are 64. Frames have whole groups of
+; four: `main` and `few` have one each, and `one` to `three` have four, because all their 16
+; results stay on the belt. `last` fills the two that are left. Its call bundle needs one
+; more row. The core moves the oldest frame's values to block RAM for it, but that is
+; `main`, so it frees one group only. The callee would then start in the rows of `one`.
+; They have to go to block RAM, too, before the call.
 ;
 ; Exits with the first and the last value of `one`: 1 + 16 = 17.
 
@@ -160,7 +161,11 @@
     a0  con   60
 
     a0  con   61
+    f   call  leaf
 
+    f   retn
+
+.func leaf(0) -> 0
     a0  con   62
 
     a0  con   63

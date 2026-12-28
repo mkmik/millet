@@ -46,6 +46,6 @@ why = "The programs' data is in there, for both cores"
 
 At the same 50 MHz and with qbe for both, Millet is 41% faster on Embench. With
 LLVM for both, Millet is 0.90 times as fast: LLVM's code keeps more values in use
-than the belt holds. The core's search for free registers costs under 1% of the
+than the belt holds. The core's search for free registers costs 0.15% of the
 clocks (t8y:/core/pipeline). With the memory in play, a second way in
 t8y:/mem/dram helps most.

@@ -69,6 +69,10 @@ last three columns are one time divided by another: how many times as fast
 LLVM's code is as qbe's on Millet, and how many times as fast Millet is as the
 RISC-V core. Above 1, Millet is faster.
 
+Millet's columns were measured just before its core got a new way to find free registers.
+Today's core takes 0.4% fewer clocks on average. The largest changes are 10% fewer for
+`matmult-int` with LLVM and 2% more for `sglib-combined` with LLVM.
+
 | program | Millet, qbe | Millet, LLVM | RISC-V, qbe | RISC-V, clang | LLVM's speed, qbe's = 1 | Millet's speed, RISC-V's = 1: both qbe | both LLVM |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | aha-mont64 | 1,703,522 | 1,583,160 | 2,959,286 | 1,802,820 | 1.08 | 1.74 | 1.14 |
@@ -115,13 +119,14 @@ What this says:
   scratchpad and back. The main block of `nettle-aes` shows it: it takes 62
   bundles. In 54 of them the memory slot is busy, but only 20 of those are the
   program's own loads, the others are spills and fills.
-- **Under 1% of Millet's clocks go to the search for free registers.** The belt is
-  made of registers, and every result needs a free one. The core looks at two
-  registers per slot and clock, round and round. A value that a loop needs all the
-  time sits in one of them, and the core comes by and looks at it in vain. When
-  it looked at one per clock, that cost 4% on Embench, and Embench took 4% more clocks.
-  `matmult-int` with LLVM still loses 10% this way (it was 20%), because it keeps more
-  values in use (t8y:/core/pipeline).
+- **Almost none of Millet's clocks go to the search for free registers.** The belt is
+  made of registers, and every result needs a free one. A value that a loop needs all
+  the time keeps its register, and the core has to look past it to find a free one.
+  The core of this table looked at two registers per slot and clock, and lost under 1%
+  this way, but 10% on `matmult-int` with LLVM, which keeps more values in use.
+  Today's core takes one register number for a whole bundle and looks at four numbers
+  per clock (t8y:/core/pipeline). It loses 0.15%, and `matmult-int` with LLVM
+  takes 875,995 clocks.
 - **The cache needs a second way.** `copy` and `clash` are the same program,
   with arrays of 125 and of 128 KB. With 128 KB, `a[i]`, `b[i]` and `c[i]` all
   belong in the same line of Millet's cache, so each of them throws out the
@@ -165,12 +170,17 @@ Millet's speed with each core at its best clock, and the DRAM as slow as before:
 So on Embench and CoreMark, Millet is a little faster than either of them if each runs
 as fast as it can. It takes more of the FPGA for that.
 
-Take the clocks with care. Before Millet's core looked at two registers per clock, its best
-try was 53.2 MHz, and Embench with LLVM was 1.02 and 1.03. The change did not make the clock
-faster: the 56.4 MHz are luck. For the RISC-V cores, this table uses the times from before.
-Millet was written with these tools at hand, and VexiiRiscv was not: its authors use Vivado, which makes most designs much faster, and
-report 134 MHz for two instructions per clock without caches. We have not
-tried either core in Vivado.
+Take the clocks with care. Millet's 56.4 MHz are luck. Two versions of its core that
+differ only in how they find free registers got less from five tries: the one before
+reached 53.2 MHz, and today's reaches 49.1 to 51.9 MHz, with 24.5k LUTs. The search is
+not what limits the clock in any of today's tries. At 51.9 MHz, Millet's numbers in the
+last table would be up to 8% lower. With LLVM for both, it would then be only about as
+fast as the RISC-V cores on Embench and CoreMark.
+
+For the RISC-V cores, this table uses the times from before. Millet was written with
+these tools at hand, and VexiiRiscv was not: its authors use Vivado, which makes most
+designs much faster, and report 134 MHz for two instructions per clock without caches.
+We have not tried either core in Vivado.
 
 ## Can the numbers be trusted?
 

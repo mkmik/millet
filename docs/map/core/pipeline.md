@@ -30,9 +30,16 @@ note = "So far an estimate from clocks per instruction, at 50 MHz against an ass
 
 [[feature]]
 id = "free-registers"
-title = "Looks at two registers per slot and clock, an even one and the next, to find a free one"
+title = "One free register number per bundle, for all its results. The search looks at four per clock"
 status = "done"
-note = "Waits are under 1% of the clocks on Embench, on average; with one per clock it was 4%. LLVM's matmult-int still waits in 10%. Going from 16 registers to 32 when 5 are in use, not 6, would make that 2%, but frames get larger (not done)"
+note = "Waits are 0.15% of the clocks on average over the programs in bench/. With one number per slot, and two looked at per clock, it was 0.6%. Registers stay empty when a bundle makes one result only, so deep calls spill earlier: fib takes 5% more clocks"
+
+[[feature]]
+id = "dense-frames"
+title = "A frame starts at any register number, not only at every fourth"
+status = "todo"
+note = "Frames would be one or two numbers smaller on average, so deep calls would spill later. The search then has to leave out a part of the first and the last four"
+needs = ["#free-registers"]
 
 [[needs]]
 on = "/core/branch-prediction"
@@ -47,7 +54,7 @@ on = "/mem/ram"
 why = "Loads and stores"
 +++
 
-Clocks per bundle: `fib` 1.85, `life` 1.08, `mandel` 1.01. `fib` was at 1.12
+Clocks per bundle: `fib` 1.93, `life` 1.08, `mandel` 1.01. `fib` was at 1.12
 before t8y:/isa/phasing, but then it needed 2.7 times as many bundles. The aim is to be
 faster than the open486 core. The estimate says yes, but clearly only for
 `life`, and nobody has run that core to check. t8y:/tools/bench has measured times

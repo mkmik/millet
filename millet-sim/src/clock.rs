@@ -43,7 +43,7 @@ pub enum Stall {
     Address,
     /// Several old results land in one bundle, or `retire` drops Nones.
     Landing,
-    /// Its slot has no free register for a result.
+    /// There is no free register for its results.
     Register,
     Sys,
 }
@@ -206,21 +206,35 @@ impl Cache {
     }
 }
 
-/// The registers that a frame has for the results of a slot. The core goes round
-/// and round in 16 of them, looks at two per clock, an even one and the next, and
-/// stops when it has two that are free. From an odd one it looks at that one alone.
-/// If too many of the 16 are in use, it takes 32 from then on.
-///
-/// Even and odd are counted from the frame's start here. The core goes by the
-/// register's real number, and a frame can start at an odd one. Then its pairs
-/// are others, and it looks at one register alone at both ends of the round. So
-/// it can lose a clock per round that is not counted here.
-#[derive(Clone, Debug, Default)]
+/// The registers that a frame has for its results. A bundle takes one number for
+/// all of them, a row: the same register in each slot's group. The core looks at up to
+/// four rows per clock, from the last it looked at to the next multiple of four, and
+/// stops when it has two that are free. It goes round and round in the rows that it
+/// has been through. At the end of a round it goes on to four new ones instead, up
+/// to 32, if there are fewer than 8 yet, a bundle had to wait in this round, or it
+/// found fewer than three.
+#[derive(Clone, Debug)]
 pub struct Registers {
     free: Vec<u8>,
     at: u8,
-    skipped: u8,
-    all: bool,
+    /// How many it has been through, in fours.
+    seen: u8,
+    found: u8,
+    waited: bool,
+}
+
+impl Default for Registers {
+    /// A new frame has two at once. (Its arguments take one or two before them, which
+    /// are left out here.)
+    fn default() -> Registers {
+        Registers {
+            free: vec![0, 1],
+            at: 2,
+            seen: 0,
+            found: 3,
+            waited: false,
+        }
+    }
 }
 
 impl Registers {
@@ -228,35 +242,32 @@ impl Registers {
         (!self.free.is_empty()).then(|| self.free.remove(0))
     }
 
-    /// After a return or a wrong guess the core does not know what it skipped.
+    /// After a return or a wrong guess the core does not know how this round went.
     pub fn back(&mut self) {
-        self.skipped = 0;
+        (self.found, self.waited) = (3, false);
     }
 
-    /// What the core does in one clock.
-    fn look(&mut self, used: u32) {
-        let pair = self.at.is_multiple_of(2);
-        self.look_at_one(used);
-        if pair {
-            self.look_at_one(used);
+    /// What the core does in one clock. `waits`: a bundle needs a row in it.
+    fn look(&mut self, used: u32, waits: bool) {
+        let grow = self.waited || self.found < 3;
+        self.waited |= waits;
+        let group = self.at / 4;
+        while self.free.len() < 2 && self.at / 4 == group {
+            if used >> self.at & 1 == 0 && !self.free.contains(&self.at) {
+                self.free.push(self.at);
+                self.found += 1;
+            }
+            self.at += 1;
         }
-    }
-
-    fn look_at_one(&mut self, used: u32) {
-        if self.free.len() == 2 {
+        if self.at / 4 == group {
             return;
         }
-        if self.at == 15 {
-            self.all |= self.skipped >= 6;
-        }
-        if used >> self.at & 1 == 0 && !self.free.contains(&self.at) {
-            self.free.push(self.at);
-        } else {
-            self.skipped += 1;
-        }
-        self.at = (self.at + 1) % if self.all { 32 } else { 16 };
-        if self.at.is_multiple_of(16) {
-            self.skipped = 0;
+        self.seen = self.seen.max(group + 1);
+        if self.seen >= 2 && group + 1 == self.seen {
+            if self.seen == 8 || !grow {
+                self.at = 0;
+            }
+            (self.found, self.waited) = (0, false);
         }
     }
 }
@@ -318,19 +329,18 @@ impl Clock {
         self.seen_next = self.history;
     }
 
-    /// A register for the result of a slot, if it `takes` one. `used`: those of
-    /// the slot that hold a value.
+    /// A row for the results of a bundle, if it `takes` one. `used`: the rows that
+    /// hold a value.
     pub fn register(&mut self, r: &mut Registers, used: u32, takes: bool) -> Option<u8> {
         for _ in 1..self.passed {
-            r.look(used);
+            r.look(used, false);
         }
         while takes && r.free.is_empty() {
             self.stall(Stall::Register, 1);
-            self.passed += 1; // for the other slots
-            r.look(used);
+            r.look(used, true);
         }
         let got = if takes { r.take() } else { None };
-        r.look(used);
+        r.look(used, false);
         got
     }
 
@@ -376,7 +386,7 @@ impl Clock {
         self.div_free
     }
 
-    pub fn branch(&mut self, bundle: usize, taken: bool, regs: &mut [Registers]) {
+    pub fn branch(&mut self, bundle: usize, taken: bool, regs: &mut Registers) {
         let c = &mut self.counters[(bundle ^ (self.seen as usize) << 2) & 1023];
         let wrong = (*c >= 2) != taken;
         *c = if taken {
@@ -389,7 +399,7 @@ impl Clock {
         if wrong {
             self.mispredicts += 1;
             self.stall(Stall::Mispredict, MISPREDICT);
-            regs.iter_mut().for_each(Registers::back);
+            regs.back();
         }
     }
 
@@ -524,7 +534,7 @@ mod tests {
         let mut c = Clock::new(None);
         for i in 0..1000 {
             c.bundle();
-            c.branch(7, i % 4 != 3, &mut []);
+            c.branch(7, i % 4 != 3, &mut Registers::default());
         }
         assert!(c.mispredicts < 20, "{}", c.mispredicts);
     }
@@ -543,35 +553,22 @@ mod tests {
     }
 
     #[test]
-    fn values_that_stay_cost_a_clock_each_time_round() {
-        // A result per bundle, and some registers of the 16 are never free. Two or
-        // three cost nothing. Of four, a clock finds none twice each time round, and
-        // the two in reserve make up for one of them.
-        let (mut c, mut r) = (Clock::new(None), Registers::default());
-        for (used, each_round) in [(0x30_u32, 0), (0x70, 0), (0xf0, 1)] {
-            (c, r) = (Clock::new(None), Registers::default());
-            let free = 16 - u64::from(used.count_ones());
-            for _ in 0..free * 50 {
+    fn a_frame_takes_more_rows_when_bundles_wait() {
+        // A result per bundle, and some rows are never free. One clock without a find
+        // costs nothing, the two in reserve make up for it. Two cost a wait each time
+        // round, so the frame takes all it can get.
+        for (used, rows, most) in [(0x30_u32, 8, 0), (0xfc, 32, 12)] {
+            let (mut c, mut r) = (Clock::new(None), Registers::default());
+            let mut top = 0;
+            for _ in 0..200 {
                 c.bundle();
                 let got = c.register(&mut r, used, true).unwrap();
-                assert!(got < 16 && used >> got & 1 == 0);
+                assert!(used >> got & 1 == 0);
+                top = top.max(got + 1);
             }
+            assert_eq!(top, rows, "{used:#x}");
             let waits = c.stalls[Stall::Register as usize];
-            // the first bundle waits, too: nothing has been found yet
-            assert!(
-                (each_round * 49..=each_round * 51 + 1).contains(&waits),
-                "{used:#x}: {waits}"
-            );
+            assert!(waits <= most, "{used:#x}: {waits}");
         }
-        // of 32, with too many in use
-        let used = 0xff;
-        for _ in 0..100 {
-            c.bundle();
-            c.register(&mut r, used, true);
-        }
-        assert!((0..32).any(|_| {
-            c.bundle();
-            c.register(&mut r, used, true).unwrap() >= 16
-        }));
     }
 }
