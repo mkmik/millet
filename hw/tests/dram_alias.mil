@@ -1,7 +1,8 @@
 ; dram_alias.mil — a load right behind a store, to an address 32 KB further on
-; in the DRAM: the same line of the cache and the same low 15 bits, but not the
-; same memory. Then the same between the block RAM and the DRAM, both ways.
-; Exits with the sum of what it loads, 0x22 + 0x44 + 0x11.
+; in the DRAM: the same set of the cache and the same low 15 bits, but not the
+; same memory. Once more when the cache has both lines, so that nothing waits.
+; Then the same between the block RAM and the DRAM, both ways.
+; Exits with the sum of what it loads, 0x22 + 0x22 + 0x44 + 0x11.
 
 .member alu=2 mem=1 flow=1 belt=16 scratch=64
 
@@ -24,9 +25,15 @@
 
     m   load %far, 0, 8, zero, 3 -> x
 
+    m   store %base, 0, 8, %v3
+
+    m   load %far, 0, 8, zero, 3 -> w
+
     a0  nop
 
     a0  nop
+
+    a0  add %x, %w -> xw
 
     a0  con 0x100 -> p
     a1  con 0x44 -> v4
@@ -48,7 +55,7 @@
 
     a0  nop
 
-    a0  add %x, %y -> s
+    a0  add %xw, %y -> s
 
     a0  add %s, %z -> code
     f   sys 0

@@ -105,7 +105,7 @@ and `.ssa` files. `.ssa` is QBE's language. With `-o x.ssa` you see what cproc m
 
 ```
 make -C cc bench                                          # with the board's cache
-make -C cc bench MSIM="--cache 32k,4 --mem-latency 60"    # with another one
+make -C cc bench MSIM="--cache 16k,1 --mem-latency 60"    # with another one
 ```
 
 This runs four larger programs in `msim`, and prints

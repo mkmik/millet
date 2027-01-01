@@ -35,8 +35,8 @@ test: llvm
 test-qbe: qbe
 	./run_tests.sh --qbe
 
-# another memory: make bench MSIM="--cache 32k,4 --mem-latency 60"
-MSIM = --cache 16k
+# another memory: make bench MSIM="--cache 16k,1 --mem-latency 60"
+MSIM = --cache 32k
 bench: llvm
 	@for f in bench/*.c; do \
 	  echo "== $$f" && ./mcc -o build/bench.mimg $$f && \

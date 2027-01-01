@@ -42,6 +42,7 @@ for p in "${progs[@]}"; do
     # what these examples are there to show
     [ "$name" != latency ] || ! grep -q division "$d/hw.stats" || why="$why it waits for its division"
     [ "$name" != free_regs ] || ! grep -q "no free register" "$d/hw.stats" || why="$why it waits for a free register"
+    [ "$name" != dram_ways ] || awk '/DRAM/ && $1 > 1000 { exit 1 }' "$d/hw.stats" || why="$why its four lines do not stay in the cache"
     [ "$name" != miss ] || ! grep -q DRAM "$d/hw.stats" || why="$why it waits for the DRAM"
     if [ -z "$why" ]; then
         pass=$((pass+1)); echo "ok   $name ($(wc -l < "$d/ref.trace" | tr -d ' ') bundles, $clocks, $ref)"

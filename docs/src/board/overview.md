@@ -18,7 +18,7 @@ flowchart LR
     subgraph FPGA
         UART <--> CORE["the core"]
         CORE <--> RAM["block RAM<br/>32 KB, fast"]
-        CORE <--> CACHE["cache<br/>16 KB"]
+        CORE <--> CACHE["cache<br/>32 KB"]
         CACHE <--> CTRL["DRAM controller"]
     end
     CTRL <--> DRAM["DRAM chip<br/>256 MB"]

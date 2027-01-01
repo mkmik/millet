@@ -67,7 +67,7 @@ $(B)/obj_core/Vtb_core: $(SIMCORE)
 	mkdir -p $(B)
 	verilator $(VFLAGS) --top-module tb_core $^ --Mdir $(B)/obj_core -o Vtb_core
 
-# The same with DRAM in the place of the block RAM, behind a cache of two lines, and with room for
+# The same with DRAM in the place of the block RAM, behind a cache of eight lines, and with room for
 # 2048 bundles. bench/ measures this core, with the board's cache.
 # (dram*.mil, reload*.mil and miss.mil are left out: their addresses do not exist here.)
 $(B)/obj_low/Vtb_core: $(SIMCORE)
@@ -137,14 +137,14 @@ $(B)/ddr/sim: sim/tb_ddr.sv sim/ddr/sim_defines.vh rtl/dcache.v $(DDROK)
 	iverilog -g2012 -DNO_TEST_MODEL -DSIM_MODEL -s tb_ddr -I sim/ddr -I $(DDRDIR)/testbench -o $@ sim/tb_ddr.sv \
 	  rtl/dcache.v $(DDRDIR)/testbench/ddr3.sv $(DDRDIR)/testbench/models/*.v $(DDR) 2> $(B)/ddr/build.log
 
-# The same accesses, 300,000 of them, on dram_model.sv, ten seconds: with a cache of 2^2 lines and with the board's 2^8.
+# The same accesses, 300,000 of them, on dram_model.sv, ten seconds: with a cache of 2^1 sets of lines and with the board's 2^7.
 $(B)/obj_cache%/Vtb_ddr: sim/tb_ddr.sv rtl/dcache.v sim/dram_model.sv
 	mkdir -p $(B)
 	verilator $(VFLAGS) -DFAST -GLW=$* --timescale 1ps/1ps --top-module tb_ddr $^ --Mdir $(@D) -o Vtb_ddr
 test-cache%: $(B)/obj_cache%/Vtb_ddr
 	$< +verilator+quiet +n=300000 | tee $(B)/cache$*.log
 	@grep -Eq '^ddr: 300000 accesses, [1-9][0-9]* resets, [1-9][0-9]* loads checked, 0 wrong' $(B)/cache$*.log
-test-cache: test-cache2 test-cache8
+test-cache: test-cache1 test-cache7
 
 ddr: $(B)/ddr/sim
 	@printf '%s\n' $(DDRSEEDS) | xargs -P 4 -I{} sim/run_ddr.sh $< {}

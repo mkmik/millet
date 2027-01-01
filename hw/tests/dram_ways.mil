@@ -1,0 +1,54 @@
+; dram_ways.mil — counts in four words 8 KB apart, in turn. They are in the same
+; set of the cache, which has a place for each of them: only the first round
+; may wait for the DRAM (run_tests.sh looks). Exits with one of the counts, 100.
+
+.member alu=2 mem=1 flow=1 belt=16 scratch=64
+
+.data 0x10000000
+.u8 0, 0, 0, 0, 0, 0, 0, 0
+.data 0x10002000
+.u8 0, 0, 0, 0, 0, 0, 0, 0
+.data 0x10004000
+.u8 0, 0, 0, 0, 0, 0, 0, 0
+.data 0x10006000
+.u8 0, 0, 0, 0, 0, 0, 0, 0
+
+.func main(0) -> 0
+    a0  con 1 -> one
+    a1  con 28 -> k28
+
+    a0  shl %one, %k28 -> base
+    a1  con 400 -> n0
+
+    f   br loop, %base, %n0
+
+.ebb loop(base2, n)
+    a0  con 3 -> k3
+    a1  con 13 -> k13
+
+    a0  and %n, %k3 -> k
+
+    a0  shl %k, %k13 -> o
+
+    a0  add %base2, %o -> p
+
+    a0  con 1 -> one2
+    m   load %p, 0, 8, zero, 3 -> x
+
+    a0  sub %n, %one2 -> n1
+
+    a0  nop
+
+    a0  add %x, %one2 -> x1
+
+    m   store %p, 0, 8, %x1
+
+    f   brt %n1, loop, %base2, %n1
+
+    m   load %base2, 0, 8, zero, 3 -> code
+
+    a0  nop
+
+    a0  nop
+
+    f   sys 0

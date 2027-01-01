@@ -1471,6 +1471,7 @@ module millet_core #(
     reg [5:0]        x_t0, x_t1, x_tm, x_slot;
     reg [1:0]        x_w, x_ctr;
     reg [12:0]       x_off;
+    reg [MEM_AW-1:0] x_off8;                          // the same and 8 more
     reg              x_bg;
     reg              x_rd, x_cond, x_brf, x_pred, x_tbad, x_bri, x_call, x_ret, x_ev, x_eva;
     reg [1:0]        x_evw;
@@ -1488,6 +1489,7 @@ module millet_core #(
         {x_ev, x_eva, x_evw, x_evc} <= {r_ev, r_eva, r_evw, r_evc};
         x_cond <= r_cond && r_v && !flush && !rst;
         x_bg <= r_bg;
+        x_off8 <= {{(MEM_AW-13){r_off[12]}}, r_off} + 4'd8;
     end
 
     wire        mul0, mul1;
@@ -1572,7 +1574,8 @@ module millet_core #(
     // ---- memory address ----
     wire [63:0] ea  = x_mx[63:0] + {{51{x_off[12]}}, x_off};
     wire [12:0] xw0 = {1'b0, ea[MEM_AW-1:3]};
-    wire [12:0] xw1 = xw0 + 13'd1;
+    wire [MEM_AW-1:0] ea8 = x_mx[MEM_AW-1:0] + x_off8;
+    wire [12:0] xw1 = {&xw0[11:0], ea8[MEM_AW-1:3]};  // xw0 + 1, but the way to the memories' addresses is short
     wire [2:0]  xo  = ea[2:0];
     wire [3:0]  xnb = 4'd1 << x_w;
 
@@ -1623,8 +1626,8 @@ module millet_core #(
     wire        y_in   = DRAM != 0 && y_ea[63:MEM_AW] == 0 && !(y_cross && y_w1[12]);
     wire        y_dr   = y_ea[63:28] == DRAM && !(y_cross && &y_ea[27:3]);
     wire        y_sel  = DRAM == 0 || y_ea[28];     // which of the two, if it is one of them
-    assign dr_ask   = ds == D_PAGE && s_dr;
-    assign dr_req   = y_ok && y_dr && (y_st || y_ld && !y_mp) || dr_ask;
+    assign dr_ask   = ds == D_PAGE;                   // nothing is in Y then
+    assign dr_req   = y_ok && y_dr && (y_st || y_ld && !y_mp) || dr_ask && s_dr;
     assign dr_st    = y_st && !dr_ask;
     assign dr_bg    = (y_st || y_bg) && !dr_ask;
     assign dr_dst   = {y_ext, y_w, y_tm};
@@ -1683,10 +1686,13 @@ module millet_core #(
     reg  [63:0] z_sd;                                // the store before, for a load right behind it
     reg  [7:0]  z_swe;
     reg  [11:0] z_w0, z_w1;                          // without the carry: DRAM goes on at the next 32 KB
+    reg  [27:MEM_AW] z_hi;
     reg  [2:0]  z_o;
     reg         z_dr;
     wire [63:0] lanes;
     wire        same00 = y_w0[11:0] == z_w0, same01 = y_w0[11:0] == z_w1, same10 = y_w1[11:0] == z_w0;
+    // dr_slow: dr_q has the store already. Otherwise both are within a line of the cache, maybe of two that differ here only.
+    wire        other = y_sel && (dr_slow || y_ea[27:MEM_AW] != z_hi);
     generate for (g = 0; g < 8; g = g + 1) begin : mem
         reg [7:0] m [0:(1<<(MEM_AW-3))-1];
         reg [7:0] q;
@@ -1698,7 +1704,7 @@ module millet_core #(
             q <= m[ra];
             if (we) m[wa] <= wd;
         end
-        wire hit = z_swe[g] && z_dr == y_sel && !(y_sel && dr_slow) && ((g < y_o) == (g < z_o) ? same00 : g < y_o ? same10 : same01);
+        wire hit = z_swe[g] && z_dr == y_sel && !other && ((g < y_o) == (g < z_o) ? same00 : g < y_o ? same10 : same01);
         assign lanes[8*g +: 8] = hit ? z_sd[8*g +: 8] : y_sel ? dr_q[8*g +: 8] : q;
 `ifndef SYNTHESIS
         initial begin : preload
@@ -1778,7 +1784,7 @@ module millet_core #(
         z_s   <= y_ext && !bwin && (y_w == 2'd0 ? y_raw[7] : y_w == 2'd1 ? y_raw[15] : y_raw[31]);
         z_mem <= !y_fi && !y_mp && (y_bak || y_dr && dr_bak || bwin);
         z_alt <= y_fi ? (!smask[y_slot] ? NONEV : scr_h ? z_my : scr_q) : y_mp ? y_mx : nar(2'd1, {{(16-PCW){1'b0}}, y_pc});
-        z_sd <= y_sd; z_w0 <= y_w0[11:0]; z_w1 <= y_w1[11:0]; z_o <= y_o;
+        z_sd <= y_sd; z_w0 <= y_w0[11:0]; z_w1 <= y_w1[11:0]; z_hi <= y_ea[27:MEM_AW]; z_o <= y_o;
         z_swe <= y_swe & {8{y_ok && y_st && (y_in || y_dr)}};
         z_dr <= y_sel;
     end

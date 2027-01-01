@@ -55,12 +55,10 @@ for (let n = 0; n < M.N; n++) {
 }
 // the hardware found a line in the cache: the page must have it there too
 S.reset();
-const line = M.mach.cache && M.mach.cache.line;
 for (const e of M.ev) {
   if (e[1] === 'm' && e[6] === 1) {
     S.seek(e[0] - 1);
-    const a = Math.floor(Number(e[4]) / line);
-    assert.equal(S.tag[a % S.tag.length], a * line, `clock ${e[0]}: that line is not in the page's cache`);
+    assert(S.place(e[4]) >= 0, `clock ${e[0]}: that line is not in the page's cache`);
     seen.hits++;
   }
   if (e[1] === 'l') seen.fills++;

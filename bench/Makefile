@@ -4,7 +4,7 @@
 #   make PROGS="crc32 copy" STATS=--stats     only these, and where their clocks went
 #   make MHZ=55,60       with other clocks than 50 MHz for Millet and the RISC-V core
 #   make RV=fast         another RISC-V core: fast (a higher clock, but less per clock), single (one instruction per
-#                        clock), direct (a data cache like Millet's)
+#                        clock), direct (a data cache with only one place for each address)
 #   make dram            check the DRAM of the simulations against the complete controller and Micron's chip (iverilog)
 #   make fit             place and route both boards: how large they are, and how fast (docker, up to two hours)
 #
@@ -88,7 +88,7 @@ VFLAGS := --binary --timing -O3 -Wno-fatal -Wno-lint -Wno-style --default-langua
 MILLET := $(addprefix $(HW)/,rtl/millet_core.v rtl/alu.v rtl/divider.v rtl/dcache.v sim/tb_core.sv sim/trace.sv)
 $(B)/obj_millet/Vtb_core: $(MILLET) $(HW)/sim/dram_ctrl.sv $(DDROK)
 	mkdir -p $(B)
-	verilator $(VFLAGS) -DDRAM_CTRL -GLOW=1 -GLW=8 --top-module tb_core $(MILLET) $(DRAM) --Mdir $(@D) -o $(@F)
+	verilator $(VFLAGS) -DDRAM_CTRL -GLOW=1 -GLW=6 --top-module tb_core $(MILLET) $(DRAM) --Mdir $(@D) -o $(@F)
 
 RVSIM := rv/core.v rv/mem.v rv/tb_rv.sv
 $(B)/obj_%/Vtb_rv: $(B)/%/VexiiRiscv.v $(RVSIM) $(HW)/sim/dram_ctrl.sv $(DDROK)
@@ -113,7 +113,7 @@ dram: $(B)/dram/Vtb_dram $(B)/dram/real
 # ---- how large, how fast ----
 
 fit: $(B)/$(RV)/VexiiRiscv.v
-	$(MAKE) -C $(HW) fit P=../bench/$(B)/fit_millet CHPARAM="chparam -set CODE_AW 11 -set DRAM 0 millet_core;"
+	$(MAKE) -C $(HW) fit P=../bench/$(B)/fit_millet CHPARAM="chparam -set CODE_AW 11 -set DRAM 0 millet_core; chparam -set LW 6 dcache;"
 	$(MAKE) -C $(HW) fit P=../bench/$(B)/fit_$(RV) \
 	  TOP="$(addprefix ../bench/,rv/core.v rv/mem.v rv/board.v $<) rtl/uart.v"
 

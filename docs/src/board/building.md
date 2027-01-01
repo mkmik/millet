@@ -51,10 +51,10 @@ make fuzz                             # 300 random programs, on both cores (SEED
 make ddr                              # the cache with the real DRAM controller
 ```
 
-`make test-core` runs all 60 programs from `examples/` and `hw/tests/` on the Verilog and
+`make test-core` runs all 61 programs from `examples/` and `hw/tests/` on the Verilog and
 on `msim`. It compares the output, the exit code, and a line for each bundle with all 16
 belt values, which of them are a NaR or a None, and the frame. For a fault, it compares
-which one it was and where. In `make test-low`, the cache has only two lines, so every
+which one it was and where. In `make test-low`, the cache has only eight lines, so a
 program that uses memory often has to wait for it.
 
 Two more things are checked on the way:
