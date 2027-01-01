@@ -359,6 +359,12 @@ class State {
     this.mem.get(k)[Number(a & 4095n)] = v;
   }
   get(a) { const p = this.mem.get(a >> 12n); return p ? p[Number(a & 4095n)] : null; }
+  // where in the cache this line is, or -1
+  place(a) {
+    const c = this.M.mach.cache, l = Math.floor(Number(a) / c.line);
+    for (let i = l % (c.lines / c.ways); i < c.lines; i += c.lines / c.ways) if (this.tag[i] === l * c.line) return i;
+    return -1;
+  }
   seek(t) {
     if (t < this.t) this.reset();
     const E = this.M.all;
@@ -367,17 +373,17 @@ class State {
     return this;
   }
   apply(e) {
-    const [t, k] = e, line = this.M.mach.cache ? this.M.mach.cache.line : 64;
+    const [t, k] = e;
     switch (k) {
       case 'm': {
         const a = BigInt(e[4]);
         this.acc = {t, id: e[2], st: e[3], a, w: e[5], where: e[6]};
         if (e[6] !== 4) this.touch.set(a >> 6n, [t, e[3]]);
-        if (e[6] === 1) this.used[Number(a / BigInt(line)) % this.tag.length] = t;
+        if (e[6] === 1) this.used[this.place(a)] = t;
         break;
       }
       case 'e': this.queue.push({t, id: e[2], st: e[3], a: e[4]}); if (!e[3]) this.off.add(e[2]); break;
-      case 'o': { const q = this.queue.shift(); if (q) this.used[Math.floor(q.a / line) % this.tag.length] = t; break; }
+      case 'o': { const q = this.queue.shift(); if (q) this.used[this.place(q.a)] = t; break; }
       case 'q': this.fetch = {t, a: e[2], i: e[3], back: e[4], old: this.tag[e[3]]}; break;
       case 'l': this.tag[e[3]] = e[2]; this.dirty[e[3]] = e[4]; this.used[e[3]] = t; this.fetch = null; break;
       case 'd': this.dirty[e[2]] = 1; break;
@@ -541,7 +547,7 @@ const tour = (() => {
   if (miss) add(miss[0], 'The cache does not have it', 'The DRAM is outside the chip and slow. The cache asks it for a whole line of 64 bytes, because a program often needs the neighbours next.');
   if (line) { const q = M.spans.find(s => s[2] === 'line'); add(line[0], 'The line arrives', `It took ${plural(q[1] - q[0], 'clock')}. From now on the cache answers for these 64 bytes itself.`); }
   if (hit) add(hit[0], 'The cache has it', 'This line came in with an earlier access. The answer is there at once.');
-  if (back) add(back[0], 'A changed line goes back', 'Two lines want the same place in the cache. The old one was changed, so it is written to the DRAM first.');
+  if (back) add(back[0], 'A changed line goes back', 'The new line needs a place in the cache. The line that is there was changed, so it is written to the DRAM first.');
   add(stop, 'The whole core stops', WHY['the DRAM: a load that is due too soon, or a full queue'][1]);
   const dv = M.spans.find(s => s[2] === 'div');
   if (dv) { add(dv[0], 'A division starts', 'Dividing takes many clocks. It goes on beside the pipeline, while other bundles run.'); add(dv[1], 'The division is done', `After ${plural(dv[1] - dv[0], 'clock')}. The program said when it needs the result, so nobody had to ask.`); }
@@ -821,8 +827,8 @@ const strips = [];
   const lines = pages => i => (pages()[i >> 6] << 12n) + BigInt((i & 63) * 64);
   const memory = (name, sub, n, pages) => add(name, sub, n, i => {
     const a = lines(pages)(i), u = S.touch.get(a >> 6n);
-    return {last: u ? u[0] : null, has: S.mem.has(a >> 12n), mark: mach.cache && S.tag[Number(a / 64n) % S.tag.length] === Number(a)};
-  }, i => { const a = lines(pages)(i), u = S.touch.get(a >> 6n); return `${at16(a)}, 64 bytes\n${u ? `last ${u[1] ? 'written' : 'read'} in ${unit} ${u[0]}` : 'not used so far'}${mach.cache && S.tag[Number(a / 64n) % S.tag.length] === Number(a) ? '\nthe cache has it' : ''}`; },
+    return {last: u ? u[0] : null, has: S.mem.has(a >> 12n), mark: mach.cache && S.place(a) >= 0};
+  }, i => { const a = lines(pages)(i), u = S.touch.get(a >> 6n); return `${at16(a)}, 64 bytes\n${u ? `last ${u[1] ? 'written' : 'read'} in ${unit} ${u[0]}` : 'not used so far'}${mach.cache && S.place(a) >= 0 ? '\nthe cache has it' : ''}`; },
   i => { view = lines(pages)(i); tab = 'Memory'; draw(); });
   const few = (pages, most) => () => { if (pages.length <= most) return pages; const at = S.acc ? pages.indexOf(S.acc.a >> 12n) : 0, from = Math.min(pages.length - most, Math.max(0, Math.floor(at / most) * most)); return pages.slice(from, from + most); };
   if (mach.banks) add('Registers', () => `${mach.banks.length} \u00d7 ${mach.banks[0]} values. The belt only holds their names`, mach.banks.reduce((a, b) => a + b), i => {
@@ -955,10 +961,10 @@ const TABS = {
       }
       rowsH += `<s>${at16(p).padStart(10)}</s>  ${hx} <s>${tx}</s>\n`;
     }
-    const i = mach.cache ? Number(a / BigInt(lineSize)) % S.tag.length : 0, inD = mach.dram && a >= BigInt(mach.dram[0]) && a < BigInt(mach.dram[0]) + BigInt(mach.dram[1]);
+    const i = mach.cache ? S.place(a) : -1, inD = mach.dram && a >= BigInt(mach.dram[0]) && a < BigInt(mach.dram[0]) + BigInt(mach.dram[1]);
     return `<p><span class="btns"><button data-view="-128">\u2212128</button><button data-view="128">+128</button></span> <label>address <input id="addr" value="${at16(a)}" size="11"></label> ${view !== null ? '<button data-view="0">follow the program</button>' : ''}</p><div class="hexd">${rowsH}</div>
       <p>${acc ? `Last access: ${acc.st ? 'a store of' : 'a load of'} ${plural(acc.w, 'byte')} at ${at16(acc.a)}, ${unit} ${acc.t.toLocaleString('en')}.` : 'No load or store so far.'}</p>
-      <p>${inD ? `The first 64 bytes can only be in place ${i} of the cache. ${S.tag[i] === Number(a & ~63n) ? `They are there${S.dirty[i] ? ', and changed: the DRAM still has the old bytes' : ''}.` : S.tag[i] === null ? 'It is empty.' : `Now it holds ${at16(S.tag[i])}.`}` : ''}</p><p><small>These are the bytes as the program sees them. \u00b7\u00b7 means: no memory here, nothing was stored on this page.</small></p>`;
+      <p>${inD ? i < 0 ? 'The cache does not have the first 64 bytes.' : `The first 64 bytes are in place ${i} of the cache${S.dirty[i] ? ', and changed: the DRAM still has the old bytes' : ''}.` : ''}</p><p><small>These are the bytes as the program sees them. \u00b7\u00b7 means: no memory here, nothing was stored on this page.</small></p>`;
   },
   Totals: () => totals ||= (() => {
     const by = {}; for (let c = 0; c < T; c++) by[M.why[M.wh[c]]] = (by[M.why[M.wh[c]]] || 0) + 1;
@@ -987,7 +993,7 @@ const TABS = {
         + (m.frames ? row('Calls', `${m.frames} deep`, `up to ${m.spill} values of functions that wait can move to the spill memory`) : '')
         + (m.predictor ? row('Guesses', `${m.predictor} counters`, `picked by the bundle and by how the last ${m.history} branches went`) : '')
         + row('Block RAM', m.ram ? KB(m.ram) : 'none', m.ram ? 'from address 0' : 'this machine has only the DRAM')
-        + (m.cache ? row('Cache', `${KB(m.cache.lines * m.cache.line)}`, `${m.cache.lines} lines of ${m.cache.line} bytes; every address has one place it can be in`) : '')
+        + (m.cache ? row('Cache', `${KB(m.cache.lines * m.cache.line)}`, `${m.cache.lines} lines of ${m.cache.line} bytes; every address has ${m.cache.ways} places it can be in`) : '')
         + (m.dram ? row('DRAM', KB(m.dram[1]), `from address ${at16(m.dram[0])}; up to ${m.queue} accesses can wait for it`) : '')
         : row('Pipeline', 'none', 'msim runs one bundle after the other. A trace of the hardware (<code>just page</code>) also has the clocks, the cache and the DRAM.'))
       + '</table>';

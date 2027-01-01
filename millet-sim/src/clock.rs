@@ -76,8 +76,8 @@ impl Default for Memory {
     /// The board's.
     fn default() -> Memory {
         Memory {
-            size: 16 << 10,
-            ways: 1,
+            size: 32 << 10,
+            ways: 4,
             line: 64,
             latency: 25,
         }
@@ -118,10 +118,10 @@ struct Line {
     dirty: bool,
 }
 
-/// Write-back, a store fetches its line, the least recently used one goes.
+/// Write-back, a store fetches its line, the one that came first goes.
 struct Cache {
     mem: Memory,
-    /// Of each set, the most recently used line first.
+    /// Of each set, the line that came last first.
     sets: Vec<Vec<Line>>,
     /// When the last access in the queue is done, and the last store in it.
     busy: u64,
@@ -150,20 +150,21 @@ impl Cache {
         }
         let n = self.sets.len() as u64;
         let set = &mut self.sets[(line % n) as usize];
-        let at = set.iter().position(|l| l.tag == line);
-        let mut l = match at {
-            Some(i) => set.remove(i),
-            None => Line {
-                tag: line,
-                dirty: false,
-            },
-        };
-        l.dirty |= store;
-        if at.is_none() && set.len() as u64 == self.mem.ways {
+        if let Some(l) = set.iter_mut().find(|l| l.tag == line) {
+            l.dirty |= store;
+            return true;
+        }
+        if set.len() as u64 == self.mem.ways {
             self.stats.written_back += set.pop().is_some_and(|old| old.dirty) as u64;
         }
-        set.insert(0, l);
-        at.is_some()
+        set.insert(
+            0,
+            Line {
+                tag: line,
+                dirty: store,
+            },
+        );
+        false
     }
 
     /// An access at clock `now`; when it is done. `now` if at once.
@@ -494,6 +495,15 @@ mod tests {
                 (6, misses, back)
             );
         }
+    }
+
+    #[test]
+    fn the_line_that_came_first_goes_also_if_it_was_just_used() {
+        let mut c = cache(128, 2);
+        for addr in [0, 64, 0, 128, 64, 0] {
+            c.load(addr, 8, 30);
+        }
+        assert_eq!(c.cache().unwrap().1.load_misses, 4); // 0, 64, 128, and 0 again
     }
 
     #[test]

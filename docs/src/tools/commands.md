@@ -45,7 +45,7 @@ msim prog.mil                run it
 msim --trace prog.mil        print every bundle: operations, drops, the belt after it
 msim --trace-json prog.mil   the same, one line of JSON per bundle
 msim --stats prog.mil        how long it would take on the FPGA, and why
-msim --cache 16k prog.mil    the same with a data cache and slow memory
+msim --cache 32k prog.mil    the same with a data cache and slow memory
 msim --ilp prog.mil          how many bundles a larger machine would need
 msim --max-bundles 1000 prog.mil    stop after 1000 bundles; 0 is never
 ```

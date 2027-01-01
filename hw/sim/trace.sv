@@ -226,7 +226,7 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
             $fwrite(cf, "{\"machine\":{\"model\":\"millet_core\",");
             $fwrite(cf, "\"stages\":[[\"F\",\"Fetch\"],[\"D\",\"Decode\"],[\"R\",\"Read\"],[\"X\",\"Execute\"],[\"Y\",\"Memory\"],[\"Z\",\"Write\"]],");
             $fwrite(cf, "\"ram\":%0d,\"dram\":[%0d,%0d],", `C.DRAM == 0 ? 0 : 1 << `C.MEM_AW, 64'(`C.DRAM) << 28, 1 << 28);
-            $fwrite(cf, "\"cache\":{\"lines\":%0d,\"line\":64},\"queue\":%0d,", 1 << `Q.LW, 1 << `Q.QD);
+            $fwrite(cf, "\"cache\":{\"lines\":%0d,\"ways\":%0d,\"line\":64},\"queue\":%0d,", `Q.WAYS << `Q.LW, `Q.WAYS, 1 << `Q.QD);
             $fwrite(cf, "\"banks\":[64,64,64],\"frames\":%0d,\"spill\":%0d,", (1 << `C.DEPTH_AW) - 1, 1 << `C.BK_AW);
             $fwrite(cf, "\"predictor\":%0d,\"history\":%0d}}\n", 1 << `C.CODE_AW, `C.HIST);
         end
@@ -249,8 +249,8 @@ module trace(input logic clk, fclk, go);        // the core's clock; the one it 
         end
         if (`Q.b_ok || `Q.b_go) $fwrite(cf, "[\"o\"]\n");
         if (`Q.s == `Q.CHECK && !`Q.dead && !`Q.busy && !`Q.b_ask && !`Q.chit && (`Q.b_st || `Q.pg_q[`Q.cpg[4:0]]))
-            $fwrite(cf, "[\"q\",%0d,%0d,%0d]\n", {8'(`C.DRAM), `Q.cur, 6'd0}, `Q.ci, `Q.tag_q[`Q.TW] && `Q.dirty[`Q.ci]);
-        if (`Q.fill_last) $fwrite(cf, "[\"l\",%0d,%0d,%0d]\n", {8'(`C.DRAM), `Q.cur, 6'd0}, `Q.ci, `Q.b_st && !`Q.dead);
+            $fwrite(cf, "[\"q\",%0d,%0d,%0d]\n", {8'(`C.DRAM), `Q.cur, 6'd0}, {`Q.vy, `Q.ci}, `Q.vtag[`Q.TW] && `Q.dirty[{`Q.vy, `Q.ci}]);
+        if (`Q.fill_last) $fwrite(cf, "[\"l\",%0d,%0d,%0d]\n", {8'(`C.DRAM), `Q.cur, 6'd0}, {`Q.vy, `Q.ci}, `Q.b_st && !`Q.dead);
         if (`Q.set_d && !`Q.dirty[`Q.dirty_wa]) $fwrite(cf, "[\"d\",%0d]\n", `Q.dirty_wa);
         if (`Q.r_v && `Q.r_ack && off.size() != 0) $fwrite(cf, "[\"r\",%0d]\n", off.pop_front());
         // an access starts in the first clock it is in Y

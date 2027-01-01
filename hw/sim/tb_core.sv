@@ -5,12 +5,12 @@
 `timescale 1ns / 1ps
 //
 // LOW=1 puts the DRAM where the block RAM is, and makes room for 2048 bundles.
-// The cache has two lines then: the same programs test the DRAM path instead.
-// With LW=8 it is the board's cache, and with DRAM_CTRL defined the DRAM is as
+// The cache has eight lines then: the same programs test the DRAM path instead.
+// With LW=7 it is the board's cache, and with DRAM_CTRL defined the DRAM is as
 // slow as the board's (dram_ctrl.sv). bench/ measures that one.
 // +bht starts the branch predictor with random counters, for guesses that programs seldom get.
 // +mhz=60 gives the core another clock than 50 MHz; the DRAM's stays what it is.
-module tb_core #(parameter LOW = 0, LW = LOW ? 1 : 8);
+module tb_core #(parameter LOW = 0, LW = LOW ? 1 : 7);
     logic fclk = 0, dclk = 0, rst = 1;
     real  mhz = 50;
     initial void'($value$plusargs("mhz=%f", mhz));

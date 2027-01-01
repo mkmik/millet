@@ -7,16 +7,16 @@ logic. **Flip-flops** store one bit each.
 
 | part | used | XC7A35T has |
 |---|---:|---:|
-| LUTs | 25,200 | 20,800 |
+| LUTs | 25,500 | 20,800 |
 | flip-flops | 7,200 | 41,600 |
-| block RAM (36 Kb) | 41.5 | 50 |
+| block RAM (36 Kb) | 46 | 50 |
 | multipliers | 14 | 90 |
 
 These are more LUTs than the chip is sold with. It still fits. The XC7A35T is the same chip
 inside as the XC7A50T, which has 32,600, and nextpnr uses all of them. AMD does not promise that
 the extra ones work.
 
-- About 5,000 LUTs are the DRAM controller and the cache. The rest is the core.
+- About 6,000 LUTs are the DRAM controller and the cache. The rest is the core.
 - About 3,400 are small memories, mostly registers. A core that starts four operations per clock
   reads many registers at once, and each read at the same time needs its own copy.
 - The memory for programs is twice as large as a program can use. The other half is for the
@@ -27,8 +27,8 @@ the extra ones work.
 The core runs at 50 MHz, half of the board's 100.
 
 nextpnr starts from random positions, so each try gives another result. With some starts the
-result is too slow, and with some it never ends. With six starts, the core reached 45.1 to 54.0
-MHz, and two of the six were good enough. So there is little to spare. If 50 MHz turns out to be too fast on a real
+result is too slow, and with some it never ends. With six starts, the core reached 48.6 to 54.3
+MHz, and four of the six were good enough. So there is little to spare. If 50 MHz turns out to be too fast on a real
 board, `make bit CLKDIV=2` makes it 25.
 
 `make fit` tries this for a number of starts, and prints what each one reached.

@@ -1,8 +1,9 @@
 // dcache — the way to 256 MB of DRAM, which may take 25 clocks or more to answer.
 //
-// A write-back cache, direct mapped, 2^LW lines of 64 bytes, between
+// A write-back cache, 2^LW sets of four lines of 64 bytes, between
 // millet_core and a DRAM controller with a 128-bit Wishbone port on a clock of
-// its own (dclk).
+// its own (dclk). A line can be in any of the four places (ways) of its set.
+// They take turns: the one that was filled first is the next to go.
 //
 // A load or store whose line is here is done at once. Any other is put off:
 // it goes into a queue, and the core goes on. The queue is worked through in
@@ -27,7 +28,7 @@
 // the first in the queue is then given up at the next step where that is safe.
 `default_nettype none
 module dcache #(
-    parameter LW = 8
+    parameter LW = 7                  // at least 1: an access over two lines needs two sets
 ) (
     input  wire        clk,           // runs always; the core's clock is this one, gated with go
     output wire        go,
@@ -64,7 +65,8 @@ module dcache #(
     input  wire        wb_stall, wb_ack,
     input  wire [127:0] wb_rdata
 );
-    localparam AW = LW + 3;           // 8-byte words in the cache
+    localparam WAYS = 4;
+    localparam AW = LW + 3;           // 8-byte words in a way
     localparam TW = 22 - LW;          // tag bits
     localparam [3:0] RUN = 0, LOOK = 1, CHECK = 2, ZERO = 3, EVICT = 4, WAIT = 5, FILL = 6, CLEAR = 7;
     (* fsm_encoding = "none" *) reg [3:0] s = RUN;     // recoding it loses the initial value
@@ -85,6 +87,7 @@ module dcache #(
     reg           b_st, b_ask, b_blk, b_two;           // blk: the core waits for it; two: it goes on in the next line
     reg  [27:0]   b_ea;   reg [8:0] b_dst;    reg [7:0] b_swe;    reg [63:0] b_sd;
     reg  [AW-1:0] b_w1;
+    reg  [1:0]    b_y0, b_y1;                          // `sure`: the ways of its line and of the next
     reg           sure = 0;                            // the next to start is
     reg           b_bak;                               // ... and whether its pages are backed
     reg           dead = 0;                            // a reset took the core away from what b fetches
@@ -110,8 +113,10 @@ module dcache #(
     wire          busy = t != done_s[1];
 
     // ---- tags: read with the address in X, so that Y knows at once ----
-    reg  [TW:0]   tags [0:(1<<LW)-1];                  // {valid, tag}
-    reg  [TW:0]   tag_q;
+    reg  [WAYS*(TW+1)-1:0] tags [0:(1<<LW)-1];         // {valid, tag} of each way
+    reg  [WAYS*(TW+1)-1:0] tag_q;
+    (* ram_style = "distributed" *) reg [1:0] turn [0:(1<<LW)-1];
+    wire [1:0]    vy = turn[ci];                       // the way that cur's line goes into
     // The memories are X's to read when b does not need them, also while b
     // waits for the DRAM. While b cannot give its result away they stand still.
     wire          b_full = s == RUN && b_v && !b_st && !b_blk && r_v && !r_ack;
@@ -122,15 +127,25 @@ module dcache #(
     wire [LW-1:0] tag_wa = s == CLEAR ? zi[LW-1:0] : ci;
     always @(posedge clk) begin
         if (!b_full) tag_q <= tags[for_x ? xw0[AW-1:3] : tag_ra];
-        if (s == CLEAR || fill_last) tags[tag_wa] <= {s != CLEAR, cur[21:LW]};
+        for (int w = 0; w < WAYS; w = w + 1)
+            if (s == CLEAR || fill_last && vy == w) tags[tag_wa][w*(TW+1) +: TW+1] <= {s != CLEAR, cur[21:LW]};
+        if (fill_last) turn[ci] <= vy + 1'b1;
     end
+    // which way has Y's line, and which cur's: one of them at most
+    reg  [WAYS-1:0] hy, hc;
+    always @* for (int w = 0; w < WAYS; w = w + 1) begin
+        hy[w] = tag_q[w*(TW+1) +: TW+1] == {1'b1, ea[27:6+LW]};
+        hc[w] = tag_q[w*(TW+1) +: TW+1] == {1'b1, cur[21:LW]};
+    end
+    wire [1:0]    yy = {hy[3] | hy[2], hy[3] | hy[1]}, cy = {hc[3] | hc[2], hc[3] | hc[1]};
+    wire [TW:0]   vtag = tag_q[vy*(TW+1) +: TW+1];
     wire          two  = span && &ea[5:3];             // it goes on in the next line
     reg           st_p = 0;                            // a store is in the queue, the last one right before st_at
     reg  [QD:0]   st_at;
     wire          idle = s == RUN && qe && !b_v;
     // done at once: a store if nothing is before it, a load if no store is
-    wire          fast = fresh && tag_q == {1'b1, ea[27:6+LW]} && !two && !ask && (st ? idle : !st_p);
-    wire          chit = tag_q == {1'b1, cur[21:LW]};
+    wire          fast = fresh && hy != 0 && !two && !ask && (st ? idle : !st_p);
+    wire          chit = hc != 0;
     wire          b_hit = b_sure || chit && !b_two && !b_ask;
     wire          b_ok  = s == RUN && b_v && b_hit && !b_full;
     wire          b_go  = s == RUN && b_v && b_hit && b_blk;
@@ -182,9 +197,10 @@ module dcache #(
                   r_sw[1:0] != 2'd0 ? rot[15:8] : {8{sx}}, rot[7:0]};
 
     // ---- the lines that differ from the DRAM ----
-    (* ram_style = "distributed" *) reg dirty [0:(1<<LW)-1];
+    wire [1:0]    by = b_sure ? b_y0 : cy;             // the way of b's line
+    (* ram_style = "distributed" *) reg dirty [0:(WAYS<<LW)-1];
     wire          set_d = req && st && fast || b_ok && b_st || s == CHECK && chit && b_st;
-    wire [LW-1:0] dirty_wa = idle ? ea[6 +: LW] : ci;
+    wire [LW+1:0] dirty_wa = idle ? {yy, ea[6 +: LW]} : {fill_last ? vy : by, ci};
     always @(posedge clk) if (set_d || fill_last) dirty[dirty_wa] <= set_d || b_st && !dead;
 
     // ---- pages ----
@@ -198,7 +214,7 @@ module dcache #(
         if (pg_we) pages[pg_wa] <= pg_wd;
     end
 
-    // ---- data: eight byte lanes, as in the core ----
+    // ---- data: eight byte lanes, as in the core, and in each the byte of every way ----
     // A line goes out a word at a time, while the new one is being read, and
     // comes in two at a time: the port that reads can also write.
     wire [127:0]   rb_q;
@@ -213,18 +229,21 @@ module dcache #(
     wire           c_we  = req && st && fast || b_ok && b_st;
     genvar g;
     generate for (g = 0; g < 8; g = g + 1) begin : lane
-        reg  [7:0] m [0:(1<<AW)-1];
-        reg  [7:0] mq;
+        reg  [8*WAYS-1:0] m [0:(1<<AW)-1];
+        reg  [8*WAYS-1:0] mq;
         // this lane may be in the next word
         wire [AW-1:0] ra = for_x ? (g < xo ? xw1 : xw0) : s == EVICT || filling ? line_w : g < h_ea[2:0] ? h_w1 : h_w0;
         wire [AW-1:0] wa = filling ? line_w | 1'b1 : g < c_o ? c_w1 : c_w0;
+        wire [1:0] bgy = b_two && g < b_ea[2:0] ? b_y1 : by;                   // and there in another way
+        wire [1:0] wy = filling ? vy : idle ? yy : bgy;
         wire       we = filling || c_we && c_swe[g];
         always @(posedge clk) if (!b_full) begin
             mq <= m[ra];
-            if (filling) m[ra] <= fd[8*g +: 8];
+            for (int w = 0; w < WAYS; w = w + 1) if (filling && vy == w) m[ra][8*w +: 8] <= fd[8*g +: 8];
         end
-        always @(posedge clk) if (we) m[wa] <= filling ? fd[64+8*g +: 8] : c_sd[8*g +: 8];
-        assign q[8*g +: 8] = mq;
+        always @(posedge clk) for (int w = 0; w < WAYS; w = w + 1)
+            if (we && wy == w) m[wa][8*w +: 8] <= filling ? fd[64+8*g +: 8] : c_sd[8*g +: 8];
+        assign q[8*g +: 8] = mq[8*(fresh ? yy : s == EVICT ? vy : bgy) +: 8];
     end endgenerate
 
     // ---- to the dclk side and back ----
@@ -241,9 +260,10 @@ module dcache #(
         if (n != 0 && ev_n[0]) wbuf[{1'b0, ev_n[2:1]}] <= {q, ev_lo};
     end
 
-    // The line of b that is `cur` is here: on to its next one, or b starts again.
-    task line_done;
+    // The line of b that is `cur` is here, in this way: on to its next one, or b starts again.
+    task line_done(input [1:0] way);
         begin
+            if (second) b_y1 <= way; else b_y0 <= way;
             second <= 1'b1;
             cur <= cur + 1'b1;
             if (dead) s <= RUN;
@@ -276,6 +296,7 @@ module dcache #(
                 second <= chit && !b_ask;              // then it is only the second line that is in question
                 if (b_v && !b_hit && !rst) begin
                     if (chit && !b_ask) cur <= cur + 1'b1;
+                    b_y0 <= cy;
                     s <= LOOK;
                 end
                 if (free_p && idle) s <= CLEAR;
@@ -285,14 +306,14 @@ module dcache #(
                 n <= 0;
                 z <= !pg_q[cpg[4:0]];
                 if (dead) s <= RUN;
-                else if (chit && !b_ask) line_done;
+                else if (chit && !b_ask) line_done(cy);
                 else if (chit || b_ask || !b_st && !pg_q[cpg[4:0]]) again(chit || pg_q[cpg[4:0]]);
                 else if (!busy) begin
                     // ask for the line, and save the one it replaces while waiting
                     if (pg_q[cpg[4:0]]) begin op <= O_READ; oa <= cur; t <= !t; end
-                    ev <= tag_q[TW] && dirty[ci];
-                    ev_a <= {tag_q[TW-1:0], ci};
-                    s <= tag_q[TW] && dirty[ci] ? EVICT : pg_q[cpg[4:0]] ? WAIT : ZERO;
+                    ev <= vtag[TW] && dirty[{vy, ci}];
+                    ev_a <= {vtag[TW-1:0], ci};
+                    s <= vtag[TW] && dirty[{vy, ci}] ? EVICT : pg_q[cpg[4:0]] ? WAIT : ZERO;
                 end
             end
             EVICT: if (n == 4'd8) s <= z ? ZERO : WAIT;
@@ -312,7 +333,7 @@ module dcache #(
                     s <= FILL;
                 end
             end
-            FILL: if (fill_last) line_done;
+            FILL: if (fill_last) line_done(vy);
             CLEAR: begin zi <= zi + 1'b1; if (&zi) s <= RUN; end
             default: s <= RUN;
         endcase
@@ -350,7 +371,8 @@ module dcache #(
 
     integer j;
     initial begin
-        for (j = 0; j < (1<<LW); j = j + 1) begin tags[j] = 0; dirty[j] = 0; end
+        for (j = 0; j < (1<<LW); j = j + 1) begin tags[j] = 0; turn[j] = 0; end
+        for (j = 0; j < (WAYS<<LW); j = j + 1) dirty[j] = 0;
         for (j = 0; j < 2048; j = j + 1) pages[j] = 0;
         for (j = 0; j < 8; j = j + 1) wbuf[j] = 0;
     end

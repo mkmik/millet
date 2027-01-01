@@ -20,7 +20,7 @@ options:
                        clocks on the FPGA core and where they went (stderr)
   --cache <size[,ways[,line]]>
                        --stats with a data cache in front of a slow memory, and
-                       how often it missed; 16k is the board's: 16k,1,64
+                       how often it missed; 32k is the board's: 32k,4,64
   --mem-latency <n>    clocks a miss takes (default 25). Without --cache every
                        load and store takes that long
   --ilp                how many bundles the same work needs on wider members (stderr)
@@ -61,7 +61,7 @@ fn main() -> ExitCode {
                 i += 1;
                 cache = args.get(i).and_then(|v| parse_cache(v));
                 if cache.is_none() {
-                    eprintln!("msim: --cache needs size[,ways[,line]], like 16k or 32k,4,64");
+                    eprintln!("msim: --cache needs size[,ways[,line]], like 32k or 16k,1,64");
                     return ExitCode::from(2);
                 }
             }

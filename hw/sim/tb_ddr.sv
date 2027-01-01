@@ -10,7 +10,7 @@
 // for many more accesses.
 `timescale 1ps / 1ps
 module tb_ddr #(
-    parameter LW = 2                  // 4 lines, so that they push each other out; 8 is the board's
+    parameter LW = 1                  // 8 lines, so that they push each other out; 7 is the board's
 );
     reg cclk = 0, dclk = 1, ck = 1, ck90 = 1, refclk = 1, rst_n = 0;
     always #10000 cclk = !cclk;
@@ -108,7 +108,7 @@ module tb_ddr #(
     reg  [7:0]  zswe;
     reg  [27:0] zea;
     function [24:0] row(input [27:0] ea, input integer g);
-        row = (ea[27:3] + (g < ea[2:0])) & 25'hfff;  // all that millet_core compares
+        row = ea[27:3] + (g < ea[2:0]);
     endfunction
     always @* for (l = 0; l < 8; l = l + 1)
         qf[8*l +: 8] = zst && zswe[l] && !slow && row(yea, l) == row(zea, l) ? zsd[8*l +: 8] : q[8*l +: 8];

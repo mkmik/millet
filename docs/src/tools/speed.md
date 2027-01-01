@@ -7,25 +7,25 @@ has to wait. `msim --stats` says how long, and for what.
 
 ```
 $ cc/mcc -o paths.mimg cc/bench/paths.c
-$ target/release/msim --cache 16k paths.mimg
+$ target/release/msim --cache 32k paths.mimg
 to the other corner 843, to the farthest field 843, 10859 pushes
 msim: 2815692 bundles, 3 calls, max depth 3, slot occupancy 64.1% (a0 2098081 a1 2017003 m 1015268 f 2088336)
 ops per bundle   2.56
-ops per clock    2.25  (effective ILP; 1.58 without spill, fill, rescue, retire)
-clocks           3201983  (estimate, 1.14 per bundle)
-stalled          386291  (12.1% of the clocks)
-        255976    8.0%  memory
-        130075    4.1%  mispredicted branch
+ops per clock    2.43  (effective ILP; 1.70 without spill, fill, rescue, retire)
+clocks           2975307  (estimate, 1.06 per bundle)
+stalled          159615  (5.4% of the clocks)
+         29300    1.0%  memory
+        130075    4.4%  mispredicted branch
              2    0.0%  call and return copies
              1    0.0%  store address from the same bundle
             11    0.0%  several old results at once
              2    0.0%  no free register
            224    0.0%  sys
 branches         335375, 26015 mispredicted (7.8%)
-cache            16384 bytes, 1-way, 64-byte lines; a miss takes 25 clocks
-  loads          403883, 10057 missed (2.5%)
-  stores         146108, 1026 missed (0.7%)
-  written back   4805 lines
+cache            32768 bytes, 4-way, 64-byte lines; a miss takes 25 clocks
+  loads          403883, 1151 missed (0.3%)
+  stores         146108, 747 missed (0.5%)
+  written back   1209 lines
 ```
 
 ## How to read it
@@ -50,9 +50,9 @@ flowchart LR
 | option | meaning |
 |---|---|
 | (none) | memory is always fast, like the board's block RAM |
-| `--cache 16k` | the board's cache: 16 KB, 1 way, lines of 64 bytes |
-| `--cache 32k,4` | 32 KB, 4 ways |
-| `--cache 32k,4,32` | the same, with lines of 32 bytes |
+| `--cache 32k` | the board's cache: 32 KB, 4 ways, lines of 64 bytes |
+| `--cache 16k,1` | 16 KB, 1 way: each address has only one place |
+| `--cache 16k,1,32` | the same, with lines of 32 bytes |
 | `--mem-latency 60` | a miss takes 60 clocks. The default is 25, about what the board's DRAM takes |
 
 `--mem-latency` without `--cache` means that there is no cache, and every load and
@@ -70,8 +70,8 @@ compared with the simulation of the Verilog, which is exact:
 | programs | error |
 |---|---|
 | from `examples/` and `cc/tests`, over 5000 clocks | mostly within 3% |
-| the same, with a cache of only two lines | up to 11% too low |
-| from `bench/`, with the board's cache | mostly within 3%, at most 10% |
+| the same, with a cache of only eight lines | up to 11% too low |
+| from `bench/`, with the board's cache | mostly within 1%, at most 6% |
 | `fib` and `recurse`, which call very deep | 7% and 9% too low |
 
 Left out are saving the registers of deep calls, refreshing the DRAM, and clearing new

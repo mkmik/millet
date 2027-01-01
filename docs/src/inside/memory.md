@@ -62,19 +62,22 @@ Stores never make the core wait, unless 15 accesses are waiting already.
 
 ## The cache
 
-[`dcache.v`](https://github.com/mkmik/millet/blob/main/hw/rtl/dcache.v) holds 16 KB: 256
-lines of 64 bytes. The address says which line is the right one, and it is the only one:
+[`dcache.v`](https://github.com/mkmik/millet/blob/main/hw/rtl/dcache.v) holds 32 KB: 512
+lines of 64 bytes, in 128 sets of four. The address says which set is the right one. There the
+line can be in any of the four places:
 
 ```text
-bits of the address   │ 27 ............. 14 │ 13 ............. 6 │ 5 ......... 0 │
-say                   │ what is in the line │ which of 256 lines │ which byte    │
+bits of the address   │ 27 ............. 13 │ 12 ............. 6 │ 5 ......... 0 │
+say                   │ what is in the line │ which of 128 sets  │ which byte    │
 ```
 
-So two addresses that are 16 KB apart want the same line, and throw each other out. This can be
-[expensive](riscv.md#what-the-numbers-say).
+So four lines that are 8 KB apart can all be there at once. If a fifth one comes, the one that
+came first has to go, also if it was just used. Looking at that would save less than 1% of
+the clocks in `bench/`. With only one place for each address, a program could be
+[four times as slow](riscv.md#what-the-numbers-say).
 
-A store changes only the line in the cache. The DRAM gets it when another address needs that
-line.
+A store changes only the line in the cache. The DRAM gets it when another line needs its
+place.
 
 ## Waiting
 

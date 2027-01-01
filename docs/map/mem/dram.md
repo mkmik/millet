@@ -1,6 +1,6 @@
 +++
 title = "DRAM"
-summary = "The board's 256 MB, behind a 16 KB cache"
+summary = "The board's 256 MB, behind a 32 KB cache"
 aka = ["DDR3", "UberDDR3", "data cache"]
 kind = "hw"
 intent = "goal"
@@ -22,8 +22,8 @@ status = "done"
 [[feature]]
 id = "ways"
 title = "A cache with more than one place for each address"
-status = "todo"
-note = "Three arrays 128 KB apart push each other out of the cache at every access, which costs a factor of four (clash in t8y:/tools/bench)"
+status = "done"
+note = "Four places. With one, three arrays 128 KB apart pushed each other out at every access, which cost a factor of four (clash in t8y:/tools/bench)"
 needs = ["#cache"]
 
 [[needs]]
