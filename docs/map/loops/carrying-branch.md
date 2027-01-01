@@ -32,4 +32,5 @@ branch. Millet did the same.
 bundles, and 1 to 6% fewer clocks. A loop that adds up numbers is one bundle
 per round.
 
-**What it costs.** About 200 LUTs and no flip-flops, by yosys' count.
+**What it costs.** No flip-flops. By yosys' count, about 700 LUTs on the board
+(t8y:/board/au), and 200 in the setup of t8y:/tools/bench.
