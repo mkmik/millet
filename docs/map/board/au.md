@@ -11,7 +11,7 @@ refs = ["docs/src/board/overview.md", "hw/Makefile"]
 id = "bitstream"
 title = "make bit: place, route and write the bitstream"
 status = "done"
-note = "Placed and routed: 50 MHz by the tool's estimate, with little to spare. The last step, writing the file, has not been run for this core."
+note = "It writes the file. 50 MHz by the tool's estimate, with little to spare: with make fit, two of six starts are fast enough"
 
 [[feature]]
 id = "real"
@@ -29,5 +29,5 @@ on = "/board/monitor"
 why = "How programs get there"
 +++
 
-The design uses 24.5k LUTs, and the chip is sold with 20.8k. It fits because the
+The design uses 25.2k LUTs, and the chip is sold with 20.8k. It fits because the
 chip is the same silicon as the larger XC7A50T, and nextpnr uses all of it.
